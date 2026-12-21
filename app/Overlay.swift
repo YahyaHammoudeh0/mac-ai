@@ -1,6 +1,6 @@
-// What MacAI draws on top of the screen: a ring where it clicks (so he can follow its hands), and things it points
+// What Righthand draws on top of the screen: a ring where it clicks (so he can follow its hands), and things it points
 // out when asked to show something (a ring around a control with a few words, a freehand line, a note).
-// The window lets every click through, is never in MacAI's own screenshots, and empties itself.
+// The window lets every click through, is never in Righthand's own screenshots, and empties itself.
 
 import AppKit
 
@@ -30,7 +30,7 @@ final class Overlay {
         p.ignoresMouseEvents = true
         p.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 3)
         p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        if ProcessInfo.processInfo.environment["MACAI_SHOW_IN_CAPTURE"] == nil { p.sharingType = .none }
+        if ProcessInfo.processInfo.environment["RIGHTHAND_SHOW_IN_CAPTURE"] == nil { p.sharingType = .none }
         let v = TopLeftView(frame: NSRect(origin: .zero, size: screen.frame.size))  // top-left origin, like the agent's positions
         v.wantsLayer = true
         p.contentView = v
@@ -42,7 +42,7 @@ final class Overlay {
 
     private var accent: CGColor { NSColor.systemOrange.cgColor }
 
-    /// A ring that spreads and fades where MacAI clicked. `at` is in screen points from the top-left.
+    /// A ring that spreads and fades where Righthand clicked. `at` is in screen points from the top-left.
     func ripple(at p: CGPoint) {
         DispatchQueue.main.async {
             guard let root = self.ensure() else { return }

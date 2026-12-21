@@ -1,5 +1,5 @@
 #!/bin/zsh
-# The mcpfs command line (see mcpfs/cli.py), run with MacAI's Python.
+# The mcpfs command line (see mcpfs/cli.py), run with Righthand's Python.
 here=${0:A:h:h}
-py=$(grep '^MACAI_PYTHON=' ~/.config/mac-ai/machine.env 2>/dev/null | cut -d= -f2- | tr -d '"')
+py=$(grep '^RIGHTHAND_PYTHON=' ~/.config/righthand/machine.env 2>/dev/null | cut -d= -f2- | tr -d '"')
 exec "${py:-$here/.venv/bin/python}" -I "$here/mcpfs/cli.py" "$@"

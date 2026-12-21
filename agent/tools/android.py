@@ -1,4 +1,4 @@
-# macai: platform=android role=node
+# righthand: platform=android role=node
 """Things the assistant can do on an Android phone, through Termux and the Termux:API app.
 
 Needs: the Termux and Termux:API apps (both from F-Droid) and `pkg install termux-api python`.
@@ -84,7 +84,7 @@ def location() -> str:
               "label": {"type": "string", "description": "Optional label"}}, required=["hour", "minute"])
 def set_alarm(hour: int, minute: int, label: str = "") -> str:
     _run(["am", "start", "-a", "android.intent.action.SET_ALARM", "--ei", "android.intent.extra.alarm.HOUR", str(int(hour)),
-          "--ei", "android.intent.extra.alarm.MINUTES", str(int(minute)), "--es", "android.intent.extra.alarm.MESSAGE", label or "MacAI",
+          "--ei", "android.intent.extra.alarm.MINUTES", str(int(minute)), "--es", "android.intent.extra.alarm.MESSAGE", label or "Righthand",
           "--ez", "android.intent.extra.alarm.SKIP_UI", "true"])
     return f"Alarm set for {int(hour):02d}:{int(minute):02d}."
 
@@ -94,7 +94,7 @@ def set_alarm(hour: int, minute: int, label: str = "") -> str:
       required=["minutes"])
 def set_timer(minutes: float, label: str = "") -> str:
     _run(["am", "start", "-a", "android.intent.action.SET_TIMER", "--ei", "android.intent.extra.alarm.LENGTH", str(int(float(minutes) * 60)),
-          "--es", "android.intent.extra.alarm.MESSAGE", label or "MacAI", "--ez", "android.intent.extra.alarm.SKIP_UI", "true"])
+          "--es", "android.intent.extra.alarm.MESSAGE", label or "Righthand", "--ez", "android.intent.extra.alarm.SKIP_UI", "true"])
     return f"Timer started for {minutes} minutes."
 
 

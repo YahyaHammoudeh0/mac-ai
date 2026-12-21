@@ -1,5 +1,5 @@
-# macai: role=hub
-"""Read-only GitHub tools, via the gh CLI and the account named in ~/.config/mac-ai/config.json.
+# righthand: role=hub
+"""Read-only GitHub tools, via the gh CLI and the account named in ~/.config/righthand/config.json.
 
 Only fixed, read-only gh subcommands are run (search, view, list, GET api). Nothing here can comment, merge,
 close or push.
@@ -32,18 +32,18 @@ def _account() -> str:
         return ""
 
 
-# Being signed in to `gh` is not a yes to MacAI reading his repositories (private ones too) every few minutes:
+# Being signed in to `gh` is not a yes to Righthand reading his repositories (private ones too) every few minutes:
 # that is said in Settings > Connections ("github_enabled"). Set up before that switch existed: an account named.
 if not config().get("github_enabled", bool(config().get("github_account"))):
     raise NotConfigured("GitHub is off: turn it on in Settings > Connections")
 ACCOUNT = _account()
 if not ACCOUNT or not Path(GH).exists():
-    raise NotConfigured("install the GitHub command line (gh) and run `gh auth login` to let MacAI read your GitHub work")
+    raise NotConfigured("install the GitHub command line (gh) and run `gh auth login` to let Righthand read your GitHub work")
 REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 _cache: dict = {}
 
 # Everything the owner has open is fetched ahead of time and kept fresh, so nothing has to be looked up mid-meeting.
-STORE_FILE = Path.home() / "Library" / "Caches" / "mac-ai" / "github.json"
+STORE_FILE = Path.home() / "Library" / "Caches" / "righthand" / "github.json"
 REFRESH_S = 600        # background refresh interval
 FRESH_S = 900          # a stored item younger than this is served without touching GitHub
 RECHECK_S = 1800       # unchanged items are still re-fetched this often (CI results do not bump updatedAt)
@@ -391,7 +391,7 @@ def github_repo_activity(repo: str) -> str:
 # pushed to recently, its description, README and the list of its documentation files are fetched ahead of time and
 # kept, so "what does X do", "how is X deployed", "where is that documented" are answered from the project's own
 # words, in a meeting too, without waiting on GitHub. Read-only, like everything here.
-REPOS_FILE = Path.home() / "Library" / "Caches" / "mac-ai" / "github-repos.json"
+REPOS_FILE = Path.home() / "Library" / "Caches" / "righthand" / "github-repos.json"
 REPOS_REFRESH_S = 1800   # how often the list of recent repositories is checked for pushes
 REPOS_KEPT = 15
 README_KEEP = 9000       # characters of README kept per repository

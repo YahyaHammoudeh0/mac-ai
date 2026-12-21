@@ -1,4 +1,4 @@
-# macai: platform=darwin
+# righthand: platform=darwin
 """Things the assistant can do on this Mac. Tools with action=True are only offered when the caller allows actions."""
 from __future__ import annotations
 

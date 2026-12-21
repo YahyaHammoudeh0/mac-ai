@@ -12,6 +12,6 @@
   ],
   "action": true,
   "shell": [
-    "printf %s \"$MACAI_TEXT\" | /usr/bin/pbcopy && echo 'Copied to clipboard.'"
+    "printf %s \"$RIGHTHAND_TEXT\" | /usr/bin/pbcopy && echo 'Copied to clipboard.'"
   ]
 }

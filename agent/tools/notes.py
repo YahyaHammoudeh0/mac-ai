@@ -1,7 +1,7 @@
 """Notes: search and read the user's folders of Markdown notes (Obsidian vaults included). Read-only.
 
 Vaults are the ones Obsidian knows on this Mac (its obsidian.json) plus any folders listed under "vaults" in
-~/.config/mac-ai/config.json, e.g. a vault synced from another machine.
+~/.config/righthand/config.json, e.g. a vault synced from another machine.
 """
 from __future__ import annotations
 

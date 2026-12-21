@@ -1,9 +1,9 @@
-// MacAI's eyes and hands: screenshots and mouse/keyboard input for the agent, done by this app itself so they run
-// under MacAI's own permissions (Accessibility for input, Screen Recording for screenshots), which macOS ties to
+// Righthand's eyes and hands: screenshots and mouse/keyboard input for the agent, done by this app itself so they run
+// under Righthand's own permissions (Accessibility for input, Screen Recording for screenshots), which macOS ties to
 // this signed app and keeps across restarts. The agent (agent/tools/gui.py) calls it on 127.0.0.1:8756.
 //
 //   GET  /status                      -> {"accessibility": bool, "screen": bool}
-//   POST /screenshot {"width": 1024}  -> JPEG of the main display, without MacAI's own windows
+//   POST /screenshot {"width": 1024}  -> JPEG of the main display, without Righthand's own windows
 //   POST /input {"actions": [...]}    -> {"ok": true, "done": n}
 //        {"do":"click","x":0-1000,"y":0-1000,"double"?,"right"?}   {"do":"type","text":"..."}
 //        {"do":"key","keys":"cmd+shift+t"}   {"do":"scroll","direction":"down","amount":5,"x"?,"y"?}   {"do":"wait","seconds":1}
@@ -16,7 +16,7 @@
 //   POST /elements {"app"?: name}     -> {"app", "window", "elements": [{"role","label","value","x","y"}]}  (x,y 0-1000)
 //   POST /menu {"app", "path": "File > New Note"} -> {"ok": true}
 //
-// Every request needs "Authorization: Bearer <~/.config/mac-ai/hands-token>" (a random secret only this user can
+// Every request needs "Authorization: Bearer <~/.config/righthand/hands-token>" (a random secret only this user can
 // read), so neither a web page nor another user's process can drive the Mac through it.
 
 import AppKit
@@ -43,16 +43,16 @@ struct HandsError: Error { let code: Int; let message: String }
 final class Hands {
     static let port: UInt16 = 8756
     private var listener: NWListener?
-    private let q = DispatchQueue(label: "macai.hands")
+    private let q = DispatchQueue(label: "righthand.hands")
     private let token: String
     var onInput: (() -> Bool)?  // called (on the main queue) just before input is posted; true if it had to move focus
-    var onPause: ((Bool) -> Void)?  // (main queue) true while MacAI waits because he is using the mouse or keyboard
+    var onPause: ((Bool) -> Void)?  // (main queue) true while Righthand waits because he is using the mouse or keyboard
     let overlay = Overlay()         // the ring where it clicks, and what it points out for him
 
-    // He always has the Mac: while he moves the mouse or types, MacAI's hands wait, and go on once he pauses.
+    // He always has the Mac: while he moves the mouse or types, Righthand's hands wait, and go on once he pauses.
     private let userLock = NSLock()
     private var userAt = 0.0
-    /// Called for his own (not MacAI's) mouse and keyboard activity.
+    /// Called for his own (not Righthand's) mouse and keyboard activity.
     func noteUser() { userLock.lock(); userAt = Date().timeIntervalSince1970; userLock.unlock() }
     private var sinceUser: Double { userLock.lock(); defer { userLock.unlock() }; return Date().timeIntervalSince1970 - userAt }
 
@@ -189,7 +189,7 @@ final class Hands {
             }
         case ("POST", "/osascript"):
             // Scripts that drive other apps (the agent's skills) run as a child of this app, so macOS asks once
-            // "MacAI wants to control Notes" and remembers it. Run by a background service they hang unseen.
+            // "Righthand wants to control Notes" and remembers it. Run by a background service they hang unseen.
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -200,7 +200,7 @@ final class Hands {
                 stdin.fileHandleForWriting.write(Data((args["source"] as? String ?? "").utf8))
                 try? stdin.fileHandleForWriting.close()
                 let limit = (args["timeout"] as? NSNumber)?.doubleValue ?? 15
-                // A script that has not finished by then is almost always waiting on macOS's "MacAI wants to control
+                // A script that has not finished by then is almost always waiting on macOS's "Righthand wants to control
                 // ..." dialog. The caller is told so now, but the script is left running for three more minutes:
                 // ending it would take the dialog off the screen before he can answer it.
                 var answered = false
@@ -274,8 +274,8 @@ final class Hands {
     private func screenshot(width: Int, window: Bool, maxPixels: Double? = nil, area: [Double]? = nil) async throws -> (Data, CGSize, CGRect) {
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()  // shows the system prompt the first time
-            throw HandsError(code: 403, message: "MacAI is not allowed to see the screen. In System Settings > Privacy & Security > "
-                             + "Screen & System Audio Recording, turn on MacAI, then quit and reopen MacAI.")
+            throw HandsError(code: 403, message: "Righthand is not allowed to see the screen. In System Settings > Privacy & Security > "
+                             + "Screen & System Audio Recording, turn on Righthand, then quit and reopen Righthand.")
         }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
@@ -389,7 +389,7 @@ final class Hands {
     }
 
     /// macOS's own "X wants access to control Y" and password dialogs. They float over everything without their
-    /// process being the app in front, so they are looked for among the windows on screen. MacAI reads them out
+    /// process being the app in front, so they are looked for among the windows on screen. Righthand reads them out
     /// and never answers them.
     private func systemDialog() -> [String: Any] {
         let owners: Set<String> = ["UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent"]
@@ -421,8 +421,8 @@ final class Hands {
 
     private func trusted() throws {
         guard AXIsProcessTrusted() else {
-            throw HandsError(code: 403, message: "MacAI is not allowed to control the Mac. In System Settings > Privacy & Security > "
-                             + "Accessibility, turn on MacAI.")
+            throw HandsError(code: 403, message: "Righthand is not allowed to control the Mac. In System Settings > Privacy & Security > "
+                             + "Accessibility, turn on Righthand.")
         }
     }
 
@@ -617,8 +617,8 @@ final class Hands {
 
     private func input(_ actions: [[String: Any]]) throws -> Int {
         guard AXIsProcessTrusted() else {
-            throw HandsError(code: 403, message: "MacAI is not allowed to control the Mac. In System Settings > Privacy & Security > "
-                             + "Accessibility, turn on MacAI.")
+            throw HandsError(code: 403, message: "Righthand is not allowed to control the Mac. In System Settings > Privacy & Security > "
+                             + "Accessibility, turn on Righthand.")
         }
         guard !actions.isEmpty else { throw HandsError(code: 400, message: "no actions") }
         if let onInput, DispatchQueue.main.sync(execute: onInput) { usleep(120_000) }  // focus is going back to his app

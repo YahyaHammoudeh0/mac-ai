@@ -1,14 +1,14 @@
-"""MacAI meeting recorder for a Linux laptop (PipeWire / PulseAudio tools). Stdlib only.
+"""Righthand meeting recorder for a Linux laptop (PipeWire / PulseAudio tools). Stdlib only.
 
 Watches for another app using the microphone (Zoom, Teams, Meet in a browser, ...). After a few seconds of
-use it starts capturing the microphone and the system audio and streams both to the MacAI hub, where they are
+use it starts capturing the microphone and the system audio and streams both to the Righthand hub, where they are
 transcribed live (captions + copilot at <hub>/#meeting) and turned into notes when the call ends. Nothing is
 stored or processed in the cloud; audio only goes to the user's own Mac over the tailnet.
 
 When the notes are ready they are written into the Obsidian vault's `meetings/` folder on this machine.
 
-Environment: MACAI_HUB (hub base URL), MACAI_NODE_NAME (this device's name on the hub).
-Settings: ~/.config/mac-ai/recorder.json  {"auto": true, "ignore": ["App name", ...], "max_hours": 4}
+Environment: RIGHTHAND_HUB (hub base URL), RIGHTHAND_NODE_NAME (this device's name on the hub).
+Settings: ~/.config/righthand/recorder.json  {"auto": true, "ignore": ["App name", ...], "max_hours": 4}
 """
 from __future__ import annotations
 
@@ -22,10 +22,10 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-HUB = os.environ.get("MACAI_HUB", "").rstrip("/")  # the Mac that runs MacAI, e.g. http://my-mac.my-tailnet.ts.net
-DEVICE = os.environ.get("MACAI_NODE_NAME", "linux")
-CLIENT = "macai-recorder"                      # how our own capture streams are named, so we never detect ourselves
-SETTINGS = Path.home() / ".config" / "mac-ai" / "recorder.json"
+HUB = os.environ.get("RIGHTHAND_HUB", "").rstrip("/")  # the Mac that runs Righthand, e.g. http://my-mac.my-tailnet.ts.net
+DEVICE = os.environ.get("RIGHTHAND_NODE_NAME", "linux")
+CLIENT = "righthand-recorder"                      # how our own capture streams are named, so we never detect ourselves
+SETTINGS = Path.home() / ".config" / "righthand" / "recorder.json"
 START_AFTER_S, STOP_AFTER_S, POLL_S = 4, 15, 2
 CHUNK = 16000                                  # bytes per upload: 0.5 s of 16 kHz mono 16-bit audio
 # Programs that capture the mic without it being a call: recorders, dictation tools, volume meters.
@@ -89,7 +89,7 @@ def _open_copilot(url: str) -> None:
 def notify(title: str, text: str = "", *, critical: bool = False, action_label: str = "", open_target: str = "") -> None:
     """Show a GNOME notification. With critical=True it bypasses screen-share banner suppression;
     with action_label + open_target it adds a clickable button that opens the URL/file in a background thread."""
-    cmd = ["notify-send", "-a", "MacAI", "-i", "audio-input-microphone"]
+    cmd = ["notify-send", "-a", "Righthand", "-i", "audio-input-microphone"]
     if critical:
         cmd += ["-u", "critical"]
     if action_label and open_target:
@@ -216,7 +216,7 @@ def save_notes(m: Meeting) -> None:
         minutes = max(1, round((time.time() - m.started) / 60))
         title = next((l[2:].strip() for l in out["text"].splitlines() if l.startswith("# ")), "Meeting")
         front = (f"---\ndate: {time.strftime('%Y-%m-%d', start)}\ntime: \"{time.strftime('%H:%M', start)}\"\n"
-                 f"app: {m.app}\ntitle: \"{title.replace(chr(34), chr(39))}\"\nsource: macai\ntags: [meeting]\n---\n\n")
+                 f"app: {m.app}\ntitle: \"{title.replace(chr(34), chr(39))}\"\nsource: righthand\ntags: [meeting]\n---\n\n")
         d = meetings_dir()
         d.mkdir(parents=True, exist_ok=True)
         f = d / f"{time.strftime('%Y-%m-%d_%H-%M-%S', start)}.md"
@@ -228,7 +228,7 @@ def save_notes(m: Meeting) -> None:
 
 
 def main() -> None:
-    log(f"mac-ai recorder: watching the microphone, hub {HUB}")
+    log(f"righthand recorder: watching the microphone, hub {HUB}")
     meeting: Meeting | None = None
     active_since: float | None = None
     last_active = 0.0

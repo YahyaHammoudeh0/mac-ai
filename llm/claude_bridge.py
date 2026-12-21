@@ -1,6 +1,6 @@
-"""Claude for Ask MacAI: a small local server that speaks OpenAI-style chat completions and answers with Claude.
+"""Claude for Ask Righthand: a small local server that speaks OpenAI-style chat completions and answers with Claude.
 
-The assistant (agent/core.py) sends the island's requests here when MACAI_ASSISTANT_LLM_URL points at it; everything
+The assistant (agent/core.py) sends the island's requests here when RIGHTHAND_ASSISTANT_URL points at it; everything
 else on the Mac that uses the local model (meeting notes, the copilot, other tools on 127.0.0.1:8750) is untouched.
 Requests are translated to the Claude Messages API (official SDK) and the answers are sent back in the shape the
 assistant expects, streamed as they are written.
@@ -8,13 +8,13 @@ assistant expects, streamed as they are written.
     127.0.0.1:8757   POST /v1/chat/completions   GET /v1/models   GET /health
 
 Listens on this Mac only. What it is sent leaves the Mac: the question, what is on screen when he asks, pictures of
-the screen, and what the assistant's tools returned. The Anthropic key is read from ~/.config/mac-ai/anthropic-api-key
-(or $ANTHROPIC_API_KEY). Settings (environment, from ~/.config/mac-ai/machine.env): MACAI_CLAUDE_MODEL,
-MACAI_CLAUDE_EFFORT, MACAI_CLAUDE_PORT. Started by launchd as app.macai.claude when MACAI_CLAUDE_MODEL is set
-(scripts/services.py); log in ~/Library/Logs/mac-ai/claude.log.
+the screen, and what the assistant's tools returned. The Anthropic key is read from ~/.config/righthand/anthropic-api-key
+(or $ANTHROPIC_API_KEY). Settings (environment, from ~/.config/righthand/machine.env): RIGHTHAND_ASSISTANT_MODEL,
+RIGHTHAND_ASSISTANT_EFFORT, RIGHTHAND_ASSISTANT_PORT. Started by launchd as app.righthand.assistant when RIGHTHAND_ASSISTANT_VIA is anthropic-key
+(scripts/services.py); log in ~/Library/Logs/righthand/assistant.log.
 
 First written and run on a second Mac by the agent working there, 2026-12-19; taken in here on 2026-12-21.
-The same thing on a Claude subscription instead of a key: claude_code_bridge.py.
+The same thing on a subscription instead of a key (Claude Code, Codex): plan_bridge.py.
 """
 from __future__ import annotations
 
@@ -30,13 +30,13 @@ from typing import Iterator
 
 import anthropic
 
-PORT = int(os.environ.get("MACAI_CLAUDE_PORT", "8757"))
-MODEL = os.environ.get("MACAI_CLAUDE_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("MACAI_CLAUDE_EFFORT", "low")  # the assistant acts step by step, so speed matters most
-# Thinking is always on for this model and counts toward max_tokens, and MacAI asks for limits sized for a small
+PORT = int(os.environ.get("RIGHTHAND_ASSISTANT_PORT", "8757"))
+MODEL = os.environ.get("RIGHTHAND_ASSISTANT_MODEL", "claude-opus-5-5")
+EFFORT = os.environ.get("RIGHTHAND_ASSISTANT_EFFORT", "low")  # the assistant acts step by step, so speed matters most
+# Thinking is always on for this model and counts toward max_tokens, and Righthand asks for limits sized for a small
 # local model (16-1500), so every request gets room on top of what was asked for.
 HEADROOM = 6000
-KEY_FILES = [Path.home() / ".config" / "mac-ai" / "anthropic-api-key"]
+KEY_FILES = [Path.home() / ".config" / "righthand" / "anthropic-api-key"]
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 _client: anthropic.Anthropic | None = None
@@ -106,12 +106,12 @@ def _args(raw) -> dict:
     return out if isinstance(out, dict) else {}
 
 
-# Measured 2026-12-19 on MacAI's own instructions: in 14 of 50 first steps this model wrote no action lines and
-# called a tool only to be given another turn (4 times a made-up one, mac_run_shortcut "__noop__", which MacAI
+# Measured 2026-12-19 on Righthand's own instructions: in 14 of 50 first steps this model wrote no action lines and
+# called a tool only to be given another turn (4 times a made-up one, mac_run_shortcut "__noop__", which Righthand
 # then showed as a failed step). With this sentence added: 0 of 25.
 ISLAND_NOTE = ("\n\nEnding a reply after your action lines does not end the task: you are always shown what happened "
                "and can continue. Never call a tool only to get another turn, and never call a tool that does nothing.")
-# (2026-12-19, on MacAI a78ba97: this wording 50 of 50 first steps with action lines. Two longer wordings that
+# (2026-12-19, on Righthand a78ba97: this wording 50 of 50 first steps with action lines. Two longer wordings that
 # also explained when words end the task did worse: 3 do-nothing calls in 50, and 1 in 25.)
 
 
@@ -131,7 +131,7 @@ def to_claude(payload: dict) -> dict:
         schema = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
         tools.append({"name": str(fn.get("name", "")), "description": str(fn.get("description", "")),
                       "input_schema": {"type": "object", "properties": {}, **schema}})
-    # MacAI's last round of a task comes without tools while earlier tool calls are still in the conversation.
+    # Righthand's last round of a task comes without tools while earlier tool calls are still in the conversation.
     # The API wants tools declared for those, so in that case they are written out as plain text instead.
     as_text = not tools
 
@@ -355,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._error(400, "the request is not valid JSON")
         if not api_key():
-            return self._error(401, "no Anthropic key found (expected in ~/.config/mac-ai/anthropic-api-key)")
+            return self._error(401, "no Anthropic key found (expected in ~/.config/righthand/anthropic-api-key)")
         try:
             call = Call(payload)
         except anthropic.AuthenticationError as e:
@@ -379,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(ev)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass  # MacAI stopped listening (the task was stopped or replaced)
+            pass  # Righthand stopped listening (the task was stopped or replaced)
         except anthropic.APIError as e:
             log(f"error while answering: {e}")
             try:

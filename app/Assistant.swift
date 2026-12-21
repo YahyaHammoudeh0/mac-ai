@@ -59,10 +59,10 @@ final class AssistantModel: ObservableObject {
     @Published var useContext = true
     @Published var turns = 0
     @Published var failures: [String] = [] // steps that did not work, as the tools reported them
-    @Published var notice: String?         // e.g. MacAI cannot see the screen
+    @Published var notice: String?         // e.g. Righthand cannot see the screen
     @Published var allowAll = false        // "Allow All" was chosen for the task in progress
     @Published var acting = false          // actions are running: the island shrinks and stays out of the way
-    @Published var paused = false          // he is using the mouse or keyboard: MacAI's hands wait until he pauses
+    @Published var paused = false          // he is using the mouse or keyboard: Righthand's hands wait until he pauses
     var onAct: (() -> Void)?               // give the keyboard back to his apps before an action runs
     var onReview: (() -> Void)?            // a step waits for his yes: the island takes the keyboard for the card
     private var history: [[String: String]] = []
@@ -184,7 +184,7 @@ final class AssistantModel: ObservableObject {
             }
         } catch {
             if Task.isCancelled { return }
-            await MainActor.run { phase = .failed("Can't reach the assistant (\(error.localizedDescription)). Is app.macai.agent running?") }
+            await MainActor.run { phase = .failed("Can't reach the assistant (\(error.localizedDescription)). Is app.righthand.agent running?") }
         }
     }
 
@@ -281,7 +281,7 @@ struct AssistantView: View {
                     .opacity(m.useContext ? 1 : 0.5)
                 }
                 .buttonStyle(.plain)
-                .help(m.useContext ? "MacAI can see this app. Click to leave it out." : "Click to let MacAI see this app.")
+                .help(m.useContext ? "Righthand can see this app. Click to leave it out." : "Click to let Righthand see this app.")
             }
             Spacer()
             if m.turns > 0 { iconButton("square.and.pencil", "New conversation") { m.reset() } }
@@ -326,7 +326,7 @@ struct AssistantView: View {
 
     private func confirmCard(_ p: PendingAction) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(p.risky ? "Have a look before MacAI does this" : "Allow MacAI to \(toolLabel(p.tool))?",
+            Label(p.risky ? "Have a look before Righthand does this" : "Allow Righthand to \(toolLabel(p.tool))?",
                   systemImage: p.risky ? "exclamationmark.shield" : toolSymbol(p.tool))
                 .font(.system(size: 14, weight: .semibold))
             if !p.summary.isEmpty { Text(p.summary).font(.system(size: 12)).foregroundStyle(.secondary) }
@@ -359,8 +359,8 @@ struct AssistantView: View {
     @ViewBuilder private var answerArea: some View {
         switch m.phase {
         case .idle where m.asked.isEmpty:
-            Text(m.context.isEmpty ? "Ask anything, or tell MacAI what to do." :
-                    "Ask about \(m.context.app), or tell MacAI what to do. Hold Right Option to speak.")
+            Text(m.context.isEmpty ? "Ask anything, or tell Righthand what to do." :
+                    "Ask about \(m.context.app), or tell Righthand what to do. Hold Right Option to speak.")
                 .font(.system(size: 13)).foregroundStyle(.tertiary)
         case .listening:
             Label("Listening… let go of Right Option to send", systemImage: "waveform")
@@ -404,7 +404,7 @@ struct AssistantView: View {
 
     private var inputRow: some View {
         HStack(spacing: 8) {
-            TextField(m.turns > 0 ? "Follow up…" : "Ask MacAI…", text: $m.question, axis: .vertical)
+            TextField(m.turns > 0 ? "Follow up…" : "Ask Righthand…", text: $m.question, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 17)).lineLimit(1...4)
                 .focused($focused)
                 .onSubmit { m.ask() }

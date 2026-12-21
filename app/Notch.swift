@@ -1,4 +1,4 @@
-// MacAI's island: a black, notch-shaped panel that grows out of the camera notch (or, in floating style, a dark
+// Righthand's island: a black, notch-shaped panel that grows out of the camera notch (or, in floating style, a dark
 // bar under the menu bar). It hosts the meeting copilot (compact status in the notch's "ears", the full copilot
 // on hover or when a new suggestion arrives) and the ask-anything assistant.
 //
@@ -111,7 +111,7 @@ struct IslandView: View {
                     Image(systemName: "sparkle")
                         .symbolEffect(.pulse, isActive: assistant.busy)
                         .foregroundStyle(Color.accentColor)
-                    Text("MacAI").foregroundStyle(.white.opacity(0.85))
+                    Text("Righthand").foregroundStyle(.white.opacity(0.85))
                 } else {
                     Circle().fill(active ? Color.red : Color.gray).frame(width: 7, height: 7)
                     Text(active ? clock(live.state?.elapsed ?? 0) : "Copilot").monospacedDigit().foregroundStyle(.white.opacity(0.85))

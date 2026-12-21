@@ -1,6 +1,6 @@
 # Security
 
-MacAI can see your screen and work your mouse and keyboard, so mistakes here matter. If you find a way to make
+Righthand can see your screen and work your mouse and keyboard, so mistakes here matter. If you find a way to make
 it do something its owner did not ask for, please report it privately before writing about it in public.
 
 ## Reporting
@@ -19,28 +19,30 @@ person's project: expect an answer within a week or so, not within hours.
 - Nothing is reachable from another machine unless you publish it yourself with `tailscale serve`. Then the
   request must come under this Mac's tailnet name with your own Tailscale login, and the model's address also
   needs a key.
-- The service that moves the mouse and types (inside MacAI.app, port 8756) needs a secret kept in
-  `~/.config/mac-ai/hands-token`, readable only by your account.
+- The service that moves the mouse and types (inside Righthand.app, port 8756) needs a secret kept in
+  `~/.config/righthand/hands-token`, readable only by your account.
 - The assistant's own service (port 8753) trusts programs on this Mac and has no secret. Any program already
-  running as you can therefore ask MacAI to act. That is the same trust such a program already has over your
+  running as you can therefore ask Righthand to act. That is the same trust such a program already has over your
   files.
 - Before a step that looks like sending, posting, paying or deleting, the island asks for your yes; callers that
   cannot ask (the command line, the phone page) have such steps refused. The check is a set of rules about
   button words, keys and the app in front. It is a backstop, not a guarantee.
-- MacAI is built not to answer macOS permission or password dialogs.
+- Righthand is built not to answer macOS permission or password dialogs.
 - Keys (Anthropic, another cloud service), settings and logs are kept in folders only your account can read,
   never in the repository.
-- On a Claude subscription, MacAI runs the Claude Code you signed in to, with its own tools (shell, files, web)
-  switched off and none of your Claude Code settings loaded. MacAI never reads or stores that sign-in.
+- On a subscription, Righthand runs the tool you signed in to (Claude Code or Codex) with that tool's own
+  abilities (shell, files, web) switched off. Righthand never reads or stores the sign-in. Claude Code loads
+  none of your own settings; Codex still reads your `~/.codex/AGENTS.md`, which then goes to OpenAI as it does
+  whenever you use Codex.
 - The installer fetches its tools by version, and checks the model server's file against a known checksum.
   Models come from Hugging Face by name, without a pinned revision.
 
 ## What is worth reporting
 
-- A web page, document, email or message on screen that makes MacAI act on its instructions instead of yours
+- A web page, document, email or message on screen that makes Righthand act on its instructions instead of yours
   (prompt injection), especially past the "asks for your yes" check.
 - A way for another user of the Mac, a web page in your browser, or another machine to reach one of the services.
-- Anything that leaks what MacAI sees or hears to somewhere you did not choose.
+- Anything that leaks what Righthand sees or hears to somewhere you did not choose.
 - A key or token written somewhere it should not be (a log, a world-readable file).
 
 ## Known limits
@@ -49,7 +51,7 @@ person's project: expect an answer within a week or so, not within hours.
 - The "asks for your yes" check misses what its rules do not describe: a Send button that is only an icon, or
   the Return key in a chat on a web page.
 - A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check.
-- With Claude or another cloud model, what you ask, what is on your screen when you ask, and what MacAI looks up
+- With Claude or another cloud model, what you ask, what is on your screen when you ask, and what Righthand looks up
   to answer go to that service.
 - An Android phone set up as a device of yours (optional, by hand) listens on all of the phone's addresses,
   guarded by a token sent over the tailnet.

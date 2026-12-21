@@ -1,4 +1,4 @@
-"""MacAI agent tools for discovering and calling mounted mcpfs servers on demand (minimal prompt tokens)."""
+"""Righthand agent tools for discovering and calling mounted mcpfs servers on demand (minimal prompt tokens)."""
 from __future__ import annotations
 
 import json
@@ -8,12 +8,12 @@ from pathlib import Path
 
 from core import tool
 
-MCPFS_DIR = Path(os.environ.get("MACAI_MCPFS_DIR", str(Path.home() / ".local" / "state" / "mac-ai" / "mcpfs")))
+MCPFS_DIR = Path(os.environ.get("RIGHTHAND_MCPFS_DIR", str(Path.home() / ".local" / "state" / "righthand" / "mcpfs")))
 
 
-if not (Path.home() / ".config" / "mac-ai" / "mcpfs.json").exists():
+if not (Path.home() / ".config" / "righthand" / "mcpfs.json").exists():
     from core import NotConfigured
-    raise NotConfigured("no ~/.config/mac-ai/mcpfs.json; see mcpfs/ to mount other MCP servers' tools")
+    raise NotConfigured("no ~/.config/righthand/mcpfs.json; see mcpfs/ to mount other MCP servers' tools")
 
 
 def _catalog() -> dict | None:
@@ -54,7 +54,7 @@ def mcpfs_search(query: str = "") -> str:
     tokens = [w for w in (query or "").strip().lower().split() if w]
     lines = []
     for e in cat.get("entries") or []:
-        if e.get("server") == "macai":
+        if e.get("server") == "righthand":
             continue  # his own tools, which the model already has: finding them here sent it round in circles
         hay = f"{e.get('server', '')} {e.get('name', '')} {e.get('path', '')} {e.get('description', '')}".lower()
         if all(w in hay for w in tokens):
@@ -91,7 +91,7 @@ def mcpfs_help(tool: str) -> str:
 )
 def mcpfs_run(tool: str, arguments: dict | None = None) -> str:
     own = tool.strip().lstrip("/").removeprefix("tools/")
-    if any(e.get("server") == "macai" and e.get("name") == own for e in (_catalog() or {}).get("entries") or []):
+    if any(e.get("server") == "righthand" and e.get("name") == own for e in (_catalog() or {}).get("entries") or []):
         return (f"error: {own} is one of your own tools, not another service's: call it directly, and to open an app "
                 "write an action line ('> open Notes')")
     p = _resolve_tool(tool)

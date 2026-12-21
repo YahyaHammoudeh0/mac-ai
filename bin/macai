@@ -1,9 +1,0 @@
-#!/bin/zsh
-# macai start|stop|panel|settings  - control the MacAI menu-bar app
-# macai ask "question"            - ask the local assistant (LLM + tools)
-case ${1:-} in
-  ask) shift; exec /usr/bin/python3 "${0:A:h}/macai-ask.py" "$@" ;;
-  start) n=app.macai.startMeeting ;; stop) n=app.macai.stopMeeting ;; panel) n=app.macai.togglePanel ;; settings) n=app.macai.openSettings ;;
-  *) echo "usage: macai start|stop|panel|settings | macai ask \"question\""; exit 1 ;;
-esac
-exec "${0:A:h}/macai-post" $n

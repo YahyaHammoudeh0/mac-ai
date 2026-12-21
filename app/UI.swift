@@ -1,4 +1,4 @@
-// Native-looking UI for MacAI: copilot panel, settings window, dictation HUD, main menu.
+// Native-looking UI for Righthand: copilot panel, settings window, dictation HUD, main menu.
 // System materials, colors and SF Symbols only, so everything follows light/dark mode and the accent color.
 
 import AppKit
@@ -23,8 +23,8 @@ func vibrantHost<V: View>(_ view: V, material: NSVisualEffectView.Material) -> N
     return fx
 }
 
-/// Set MACAI_SHOW_IN_CAPTURE=1 to let screenshots see the copilot (for testing); normally it is hidden from sharing.
-let SHOW_IN_CAPTURE = ProcessInfo.processInfo.environment["MACAI_SHOW_IN_CAPTURE"] == "1"
+/// Set RIGHTHAND_SHOW_IN_CAPTURE=1 to let screenshots see the copilot (for testing); normally it is hidden from sharing.
+let SHOW_IN_CAPTURE = ProcessInfo.processInfo.environment["RIGHTHAND_SHOW_IN_CAPTURE"] == "1"
 
 // MARK: - Copilot panel
 
@@ -272,7 +272,7 @@ final class CopilotPanel: NSPanel {
         if let screen = NSScreen.main?.visibleFrame {
             p.setFrameOrigin(NSPoint(x: screen.maxX - 376, y: screen.maxY - 556))
         }
-        p.setFrameAutosaveName("MacAICopilot")
+        p.setFrameAutosaveName("RighthandCopilot")
         return p
     }
 }
@@ -346,9 +346,9 @@ func openPrivacyPane(_ anchor: String) {
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!)
 }
 
-/// Login start is handled by the app.macai.app launch agent; this flips its enabled state.
+/// Login start is handled by the app.righthand.app launch agent; this flips its enabled state.
 enum LoginAgent {
-    static let label = "app.macai.app"
+    static let label = "app.righthand.app"
     static var domain: String { "gui/\(getuid())" }
 
     static func launchctl(_ args: [String]) -> String {
@@ -389,11 +389,11 @@ final class SettingsModel: ObservableObject {
     @Published var scriptsOff: [String] = []
     @Published var agentUp = true
     @Published var cloudModel = ""
-    @Published var assistantModel = ""   // set when Ask MacAI has a model of its own (Claude): "claude-haiku-5-5 at Anthropic"
+    @Published var assistantModel = ""   // set when Ask Righthand has a model of its own (Claude): "claude-haiku-5-5 at Anthropic"
     @Published var assistantDetail = ""
     @Published var assistantUp = false
     @Published var assistantShown = false
-    @Published var assistantRow = "Ask MacAI's model"   // "Claude" when it is the model for everything
+    @Published var assistantRow = "Ask Righthand's model"   // "Claude" when it is the model for everything
 
     private func agentPost(_ path: String, _ body: [String: Any], then: (([String: Any]) -> Void)? = nil) {
         var req = URLRequest(url: AGENT.appendingPathComponent(path))
@@ -408,14 +408,14 @@ final class SettingsModel: ObservableObject {
 
     /// Where what he asks and shows goes: said in full wherever the model is named.
     var modelNote: String {
-        let change = "To change this, run ./install.sh --reconfigure in MacAI's folder."
+        let change = "To change this, run ./install.sh --reconfigure in Righthand's folder."
         if !cloudModel.isEmpty {
-            return "The model is in the cloud (\(cloudModel)): your questions, what is on your screen when you ask, what MacAI looks up to answer (notes, meetings, GitHub), and the text of your meetings are sent there. \(change)"
+            return "The model is in the cloud (\(cloudModel)): your questions, what is on your screen when you ask, what Righthand looks up to answer (notes, meetings, GitHub), and the text of your meetings are sent there. \(change)"
         }
         if !assistantModel.isEmpty {
-            return "Ask MacAI uses \(assistantModel): what you ask, what is on your screen when you ask, and what it looks up to answer (notes, past meetings, GitHub) are sent there. Dictation and meeting notes use the model on this Mac and stay here. \(change)"
+            return "Ask Righthand uses \(assistantModel): what you ask, what is on your screen when you ask, and what it looks up to answer (notes, past meetings, GitHub) are sent there. Dictation and meeting notes use the model on this Mac and stay here. \(change)"
         }
-        return "The model runs on this Mac: nothing you ask or show leaves it. To choose another, run ./install.sh --reconfigure in MacAI's folder."
+        return "The model runs on this Mac: nothing you ask or show leaves it. To choose another, run ./install.sh --reconfigure in Righthand's folder."
     }
 
     func refreshConnections() {
@@ -440,7 +440,7 @@ final class SettingsModel: ObservableObject {
                 let a = obj["assistant"] as? [String: Any] ?? [:]
                 if let host = a["host"] as? String {
                     let everything = (a["scope"] as? String) == "all"
-                    self.assistantRow = everything ? "Claude" : "Ask MacAI's model"
+                    self.assistantRow = everything ? "Claude" : "Ask Righthand's model"
                     let model = a["model"] as? String ?? ""
                     let service = a["service"] as? String ?? host
                     let up = a["up"] as? Bool ?? false
@@ -452,10 +452,11 @@ final class SettingsModel: ObservableObject {
                     } else if (a["via"] as? String) == "subscription" {
                         let plan = a["plan"] as? String ?? ""
                         let n = a["requests"] as? Int ?? 0
+                        let codex = (a["tool"] as? String) == "codex"
                         if !(a["key"] as? Bool ?? true) {
-                            self.assistantDetail = "\(model) · Claude Code is not signed in (in Terminal: claude, then /login)"
+                            self.assistantDetail = "\(model) · \(codex ? "Codex is not signed in (in Terminal: codex login)" : "Claude Code is not signed in (in Terminal: claude, then /login)")"
                         } else {
-                            self.assistantDetail = "\(model) · on your Claude \(plan.isEmpty ? "" : plan.capitalized + " ")plan, through Claude Code" + (n > 0 ? " · \(n) requests since it started" : "")
+                            self.assistantDetail = "\(model) · on your \(plan.isEmpty ? "" : plan + " ")plan, through \(codex ? "Codex" : "Claude Code")" + (n > 0 ? " · \(n) requests since it started" : "")
                         }
                     } else if !(a["key"] as? Bool ?? true) {
                         self.assistantDetail = "\(model) · no key"
@@ -490,7 +491,7 @@ final class SettingsModel: ObservableObject {
     func addNotesFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
-        panel.prompt = "Add"; panel.message = "Choose a folder of notes (Markdown files). MacAI only reads them."
+        panel.prompt = "Add"; panel.message = "Choose a folder of notes (Markdown files). Righthand only reads them."
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url { agentPost("connections/notes", ["add": url.path]) }
     }
@@ -576,8 +577,8 @@ struct SettingsView: View {
                     } else if !m.ghError.isEmpty {
                         Text(m.ghError).foregroundStyle(.orange)
                     } else {
-                        Text(m.ghConnected ? "MacAI reads your open pull requests and issues, and what your projects are: each repository's README, documentation and files. It never writes. Turn Off stops MacAI reading it; the Mac's own GitHub command line sign-in, which other tools use too, stays (gh auth logout in Terminal ends that)."
-                                           : "Lets MacAI read your open pull requests and issues and your repositories' documentation, for meetings and questions. It never writes.")
+                        Text(m.ghConnected ? "Righthand reads your open pull requests and issues, and what your projects are: each repository's README, documentation and files. It never writes. Turn Off stops Righthand reading it; the Mac's own GitHub command line sign-in, which other tools use too, stays (gh auth logout in Terminal ends that)."
+                                           : "Lets Righthand read your open pull requests and issues and your repositories' documentation, for meetings and questions. It never writes.")
                     }
                 }
                 // Notes
@@ -598,7 +599,7 @@ struct SettingsView: View {
                 } label: {
                     Text(m.noteFolders.isEmpty ? "Notes" : "More notes")
                     Text(m.noteFolders.isEmpty ? "Any folder of Markdown notes. Obsidian vaults on this Mac are found by themselves."
-                                               : "Any folder of Markdown notes. MacAI only reads them.")
+                                               : "Any folder of Markdown notes. Righthand only reads them.")
                 }
                 // What the meeting copilot may read
                 LabeledContent {
@@ -662,7 +663,7 @@ struct SettingsView: View {
                 }
                 Toggle(isOn: $askBeforeActing) {
                     Text("Ask before acting")
-                    Text("Off (the default): MacAI clicks and types without asking first. Esc stops it. On: an Allow card before every action.")
+                    Text("Off (the default): Righthand clicks and types without asking first. Esc stops it. On: an Allow card before every action.")
                 }
                 Toggle(isOn: $reviewRisky) {
                     Text("Look first before it sends or deletes")
@@ -680,7 +681,7 @@ struct SettingsView: View {
                     Text("Show the pointer moving")
                     Text("The pointer travels to where it acts instead of jumping there. Easier to follow, a tenth of a second slower per step.")
                 }
-            } header: { Text("Ask MacAI") } footer: {
+            } header: { Text("Ask Righthand") } footer: {
                 Text("Sees the app you are in, answers with the local model, and can work your Mac for you: it looks at the screen, clicks, drags, types and uses your apps, and can point things out on screen. Press Esc to stop it.")
             }
 
@@ -727,9 +728,9 @@ struct SettingsView: View {
                     Text(m.modelNote).font(.footnote).foregroundStyle(.secondary)
                 }
                 permission("Microphone", ok: m.micOK, pane: "Privacy_Microphone")
-                permission("Accessibility", ok: m.axOK, pane: "Privacy_Accessibility", note: "Needed for dictation and for Ask MacAI to click and type.")
+                permission("Accessibility", ok: m.axOK, pane: "Privacy_Accessibility", note: "Needed for dictation and for Ask Righthand to click and type.")
                 permission("Screen Recording", ok: m.screenOK, pane: "Privacy_ScreenCapture",
-                           note: "Needed for Ask MacAI to see the screen. Turn on MacAI, then quit and reopen it.")
+                           note: "Needed for Ask Righthand to see the screen. Turn on Righthand, then quit and reopen it.")
                 LabeledContent {
                     Button("Open Settings") { openPrivacyPane("Privacy_ScreenCapture") }
                 } label: { Text("System audio"); Text("Allow under Screen & System Audio Recording to capture calls.") }
@@ -780,12 +781,12 @@ final class SettingsWindow {
     func show() {
         if window == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(m: model)))
-            w.title = "MacAI Settings"
+            w.title = "Righthand Settings"
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.isReleasedWhenClosed = false
             w.setContentSize(NSSize(width: 480, height: 640))
             w.center()
-            w.setFrameAutosaveName("MacAISettings")
+            w.setFrameAutosaveName("RighthandSettings")
             window = w
         }
         model.refresh()
@@ -801,12 +802,12 @@ func installMainMenu(settingsTarget: AnyObject, settingsAction: Selector) {
 
     let appItem = NSMenuItem(); main.addItem(appItem)
     let app = NSMenu()
-    app.addItem(withTitle: "About MacAI", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    app.addItem(withTitle: "About Righthand", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     app.addItem(.separator())
     let s = app.addItem(withTitle: "Settings…", action: settingsAction, keyEquivalent: ","); s.target = settingsTarget
     app.addItem(.separator())
-    app.addItem(withTitle: "Hide MacAI", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-    app.addItem(withTitle: "Quit MacAI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    app.addItem(withTitle: "Hide Righthand", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: "Quit Righthand", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = app
 
     let editItem = NSMenuItem(); main.addItem(editItem)

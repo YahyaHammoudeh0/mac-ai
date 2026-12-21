@@ -1,12 +1,12 @@
-# macai: platform=darwin role=hub
+# righthand: platform=darwin role=hub
 """Skills: small JSON files that become tools (group "skills", name skill_<name>).
 
-Built-ins live in agent/skills/*.json, your own in ~/.config/mac-ai/skills/*.json (same name = yours wins).
+Built-ins live in agent/skills/*.json, your own in ~/.config/righthand/skills/*.json (same name = yours wins).
 Fields: name, description, params ({arg: JSON-schema property}), required, action (true if it changes anything),
 and exactly one of:
   applescript  source using `on run argv`; params arrive as argv in params order (never pasted into the source)
   jxa          JavaScript for Automation using `function run(argv)`, same argv rule
-  shell        zsh source; params are env vars MACAI_<NAME> (upper-case)
+  shell        zsh source; params are env vars RIGHTHAND_<NAME> (upper-case)
   shortcut     name of an Apple Shortcut; the "input" param (if any) is passed as its input
 A script may be a string or a list of lines. Script bodies are re-read from disk on every call, so editing a
 skill's script takes effect at once; adding a skill or changing its params needs the agent to reload tools.
@@ -22,7 +22,7 @@ from pathlib import Path
 from core import TOOLS, call_tool, log, notice, tool
 
 BUILTIN_DIR = Path(__file__).resolve().parent / "skills"
-USER_DIR = Path.home() / ".config" / "mac-ai" / "skills"
+USER_DIR = Path.home() / ".config" / "righthand" / "skills"
 KINDS = ("applescript", "jxa", "shell", "shortcut")
 TIMEOUT = 30
 SCRIPT_TIMEOUT = 10        # AppleScript / JXA: an app that has not answered by then is waiting on a permission dialog
@@ -30,14 +30,14 @@ BLOCKED: dict[str, float] = {}  # skill name -> until when it is not retried (it
 HANDS_URL = "http://127.0.0.1:8756"
 
 
-def _via_macai(language: str, src: str, argv: list[str], limit: float = SCRIPT_TIMEOUT
+def _via_righthand(language: str, src: str, argv: list[str], limit: float = SCRIPT_TIMEOUT
                ) -> tuple[int, str, str, bool] | None:
-    """Run a script as a child of MacAI.app, so that macOS asks about "MacAI" and remembers the answer for it. None
+    """Run a script as a child of Righthand.app, so that macOS asks about "Righthand" and remembers the answer for it. None
     if the app is not running (then the script is run from here)."""
     import urllib.error
     import urllib.request
     try:
-        token = (Path.home() / ".config" / "mac-ai" / "hands-token").read_text().strip()
+        token = (Path.home() / ".config" / "righthand" / "hands-token").read_text().strip()
         req = urllib.request.Request(HANDS_URL + "/osascript", data=json.dumps(
             {"language": language, "source": src, "args": argv, "timeout": limit}).encode(),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
@@ -48,7 +48,7 @@ def _via_macai(language: str, src: str, argv: list[str], limit: float = SCRIPT_T
         return None
 
 
-DIALOG_WAIT = 90  # how long a script waits for him to answer macOS's "MacAI wants to control ..." question
+DIALOG_WAIT = 90  # how long a script waits for him to answer macOS's "Righthand wants to control ..." question
 
 
 def _run_or_wait_for_him(language: str, src: str, argv: list[str], limit: float) -> tuple[int, str, str, bool] | None:
@@ -56,7 +56,7 @@ def _run_or_wait_for_him(language: str, src: str, argv: list[str], limit: float)
     words, and keep THIS run waiting for his answer: starting it again would do the thing twice once he allows."""
     import threading
     box: list = []
-    t = threading.Thread(target=lambda: box.append(_via_macai(language, src, argv, DIALOG_WAIT)), daemon=True)
+    t = threading.Thread(target=lambda: box.append(_via_righthand(language, src, argv, DIALOG_WAIT)), daemon=True)
     t.start()
     t.join(2.5)
     if not t.is_alive():
@@ -101,9 +101,9 @@ def _source(spec: dict) -> str:
 
 def _hint(msg: str) -> str:
     if "-1743" in msg or "not authorized" in msg.lower():
-        return msg + " (macOS blocked it: allow MacAI under System Settings > Privacy & Security > Automation.)"
+        return msg + " (macOS blocked it: allow Righthand under System Settings > Privacy & Security > Automation.)"
     if "-1712" in msg or "timed out" in msg.lower():
-        return msg + (" (macOS is probably asking whether MacAI may control that app: he should click Allow and ask "
+        return msg + (" (macOS is probably asking whether Righthand may control that app: he should click Allow and ask "
                       "again. For now do it with action lines instead, or tell him.)")
     return msg
 
@@ -130,9 +130,9 @@ def _run_skill(path: Path, args: dict) -> str:
             cmd += ["-i", "-"]
     import time
     if kind in ("applescript", "jxa"):
-        # Always as a child of MacAI.app while it is running, never from here first. A script sent from this
+        # Always as a child of Righthand.app while it is running, never from here first. A script sent from this
         # service makes macOS ask about "python3.12" instead, and while that dialog waits, nothing reaches the
-        # app, not even from MacAI, which he has already allowed.
+        # app, not even from Righthand, which he has already allowed.
         # A skill that just hung is probably waiting on a dialog: it is tried again, but only briefly.
         limit = 2 if BLOCKED.get(spec["name"], 0) > time.time() else SCRIPT_TIMEOUT
         r = _run_or_wait_for_him("JavaScript" if kind == "jxa" else "AppleScript", src, list(vals.values()), limit)
@@ -146,7 +146,7 @@ def _run_skill(path: Path, args: dict) -> str:
                 raise RuntimeError(_hint((err or out).strip()[:400] or f"exit {code}"))
             out = (out or err).strip()
             return (out if len(out) <= MAX_OUT else out[:MAX_OUT] + "\n…(truncated)") or f"Done: {spec['name']}."
-    env = {**os.environ, **{f"MACAI_{n.upper()}": v for n, v in vals.items()}}
+    env = {**os.environ, **{f"RIGHTHAND_{n.upper()}": v for n, v in vals.items()}}
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, input=stdin, env=env)
     except subprocess.TimeoutExpired:

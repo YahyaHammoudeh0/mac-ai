@@ -1,4 +1,4 @@
-# macai: role=hub
+# righthand: role=hub
 """Past meeting notes (~/Documents/Meetings/*.md written by the speech service)."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from core import tool
 
-MEETINGS_DIR = Path(os.environ.get("MACAI_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
+MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
 
 
 def _notes() -> list[Path]:

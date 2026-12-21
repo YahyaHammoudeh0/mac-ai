@@ -1,10 +1,10 @@
-"""Local speech service for MacAI: dictation, live meeting copilot, meeting notes.
+"""Local speech service for Righthand: dictation, live meeting copilot, meeting notes.
 
 127.0.0.1:8752, stdlib HTTP. All MLX work runs on one worker thread (MLX is not thread-safe).
 
 Dictation
   POST /dictate?clean=0|1      body: WAV bytes -> {"text", "ms"}
-Meetings (the MacAI app records <session>/mic.pcm and system.pcm: raw int16 LE mono 16 kHz, plus meta.json)
+Meetings (the Righthand app records <session>/mic.pcm and system.pcm: raw int16 LE mono 16 kHz, plus meta.json)
   POST /meeting/start {"dir"}  start live captions + suggestions for that session
   POST /meeting/stop  {"dir"}  stop live work, queue the final transcript + notes
   POST /meeting       {"dir"}  (re)process a finished session
@@ -42,16 +42,16 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 import soundfile as sf
 
-PORT = int(os.environ.get("MACAI_ASR_PORT", "8752"))
-LLM_URL = os.environ.get("MACAI_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
-AGENT_URL = os.environ.get("MACAI_AGENT_URL", "http://127.0.0.1:8753")  # LLM + tools (GitHub, past meetings)
-ASR_MODEL = os.environ.get("MACAI_ASR_MODEL", "mlx-community/Qwen3-ASR-1.7B-8bit")
-BATCH_ASR_MODEL = os.environ.get("MACAI_BATCH_ASR_MODEL", "")  # a folder holding whisper-large-v3-turbo for MLX; the installer sets it
+PORT = int(os.environ.get("RIGHTHAND_ASR_PORT", "8752"))
+LLM_URL = os.environ.get("RIGHTHAND_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
+AGENT_URL = os.environ.get("RIGHTHAND_AGENT_URL", "http://127.0.0.1:8753")  # LLM + tools (GitHub, past meetings)
+ASR_MODEL = os.environ.get("RIGHTHAND_ASR_MODEL", "mlx-community/Qwen3-ASR-1.7B-8bit")
+BATCH_ASR_MODEL = os.environ.get("RIGHTHAND_BATCH_ASR_MODEL", "")  # a folder holding whisper-large-v3-turbo for MLX; the installer sets it
 BATCH_SCRIPT = Path(__file__).resolve().with_name("batch_mlx.py")
-BATCH_TIMEOUT_S = int(os.environ.get("MACAI_BATCH_TIMEOUT_S", "3600"))
+BATCH_TIMEOUT_S = int(os.environ.get("RIGHTHAND_BATCH_TIMEOUT_S", "3600"))
 VAD_MODEL = "mlx-community/silero-vad"
-MEETINGS_DIR = Path(os.environ.get("MACAI_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
-CONFIG_DIR = Path.home() / ".config" / "mac-ai"
+MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
+CONFIG_DIR = Path.home() / ".config" / "righthand"
 HOTWORDS_FILE = CONFIG_DIR / "hotwords.txt"
 CONTEXT_FILE = CONFIG_DIR / "copilot-context.md"
 
@@ -922,7 +922,7 @@ def process_meeting(session: Path) -> Path | None:
     try:
         title, notes = summarize(transcript, app)
     except Exception as e:  # noqa: BLE001
-        notes = f"_Summary unavailable (local LLM error: {e}). Re-run later: `bin/macai-reprocess '{session}'`._"
+        notes = f"_Summary unavailable (local LLM error: {e}). Re-run later: `bin/righthand-reprocess '{session}'`._"
         log(f"{session.name}: summary failed: {e}")
 
     MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1234,7 +1234,7 @@ def main() -> None:
     requeue_pending()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
-    log(f"mac-ai speech service on 127.0.0.1:{PORT}")
+    log(f"righthand speech service on 127.0.0.1:{PORT}")
     srv.serve_forever()
 
 

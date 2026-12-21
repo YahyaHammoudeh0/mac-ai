@@ -1,4 +1,4 @@
-// MacAI: menu-bar app for local dictation, meeting capture and a live meeting copilot.
+// Righthand: menu-bar app for local dictation, meeting capture and a live meeting copilot.
 // Talks to the speech service on 127.0.0.1:8752 (which uses the local LLM on 127.0.0.1:8750).
 //
 // - Hold Right Option to dictate; release to paste the transcript into the frontmost app.
@@ -16,7 +16,7 @@ import Combine
 
 let SPEECH = URL(string: "http://127.0.0.1:8752")!
 let MEETINGS_DIR = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Meetings")
-let CONFIG_DIR = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/mac-ai")
+let CONFIG_DIR = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/righthand")
 let RIGHT_OPTION: UInt16 = 61
 
 func log(_ s: String) {
@@ -26,7 +26,7 @@ func log(_ s: String) {
 
 // MARK: - Typing into other apps
 
-let SYNTH_TAG: Int64 = 0x4D41_4349  // marks key events MacAI itself posts, so its own key monitor ignores them
+let SYNTH_TAG: Int64 = 0x4D41_4349  // marks key events Righthand itself posts, so its own key monitor ignores them
 
 private func postKey(_ key: CGKeyCode, text: [UniChar]? = nil) {
     let src = CGEventSource(stateID: .privateState)  // private state: the held dictation key is not mixed in
@@ -51,7 +51,7 @@ enum Pref {
     static var showCopilot: Bool { get { d.object(forKey: "showCopilot") as? Bool ?? true } set { d.set(newValue, forKey: "showCopilot") } }
     static var cleanDictation: Bool { get { d.object(forKey: "cleanDictation") as? Bool ?? false } set { d.set(newValue, forKey: "cleanDictation") } }
     static var liveDictation: Bool { get { d.object(forKey: "liveDictation") as? Bool ?? true } set { d.set(newValue, forKey: "liveDictation") } }
-    /// Where the meeting copilot shows: "bar" (under the camera, the original) or "notch" (MacAI's island).
+    /// Where the meeting copilot shows: "bar" (under the camera, the original) or "notch" (Righthand's island).
     static var copilotStyle: String { get { d.string(forKey: "copilotStyle") ?? "bar" } set { d.set(newValue, forKey: "copilotStyle") } }
     /// Where the ask-anything assistant opens: "notch" or "bar" (a floating bar under the menu bar).
     static var assistantStyle: String { get { d.string(forKey: "assistantStyle") ?? "notch" } set { d.set(newValue, forKey: "assistantStyle") } }
@@ -119,7 +119,7 @@ func wavData(_ pcm: Data, rate: Int = 16000) -> Data {
 
 final class Mic {
     private let engine = AVAudioEngine()
-    private let q = DispatchQueue(label: "macai.mic")
+    private let q = DispatchQueue(label: "righthand.mic")
     private let dictDown = Downsampler()
     private let meetDown = Downsampler()
     private var running = false
@@ -153,7 +153,7 @@ final class Mic {
 
     func startDictation() { q.sync { dictBuf = Data(); dictating = true }; ensure() }
     /// Self-test: play a 16 kHz mono 16-bit recording into the current dictation in real time, in place of the
-    /// microphone, so dictation can be tested without making a sound (`bin/macai-post app.macai.injectDictation <file>`).
+    /// microphone, so dictation can be tested without making a sound (`bin/righthand-post app.righthand.injectDictation <file>`).
     private var injecting = false
     func inject(_ pcm: Data) {
         q.sync { injecting = true; dictBuf = Data() }
@@ -183,19 +183,19 @@ final class SystemAudio {
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private let down = Downsampler()
-    private let q = DispatchQueue(label: "macai.tap", qos: .userInitiated)
+    private let q = DispatchQueue(label: "righthand.tap", qos: .userInitiated)
     private var sink: FileHandle?
 
     func start(_ h: FileHandle) -> Bool {
         sink = h
         let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-        desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted; desc.name = "MacAI meeting tap"
+        desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted; desc.name = "Righthand meeting tap"
         var st = AudioHardwareCreateProcessTap(desc, &tapID)
         guard st == noErr else { log("tap create failed: \(st)"); return false }
 
         guard let outUID = defaultOutputUID() else { log("no output device"); stop(); return false }
         let agg: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "MacAI-Tap",
+            kAudioAggregateDeviceNameKey: "Righthand-Tap",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceMainSubDeviceKey: outUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -263,7 +263,7 @@ let NON_CALL_APPS = ["com.t3tools.t3code", "com.anthropic.claudefordesktop", "co
                      "com.raycast.macos", "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp"]
 
 /// Part of macOS itself, not an app: a program without a bundle id that lives in a system folder. Some of these
-/// (historicalaudiod on macOS 27) open the microphone whenever anything else does, MacAI's own dictation included,
+/// (historicalaudiod on macOS 27) open the microphone whenever anything else does, Righthand's own dictation included,
 /// and keep it open, which looked like a call that never ended.
 func isSystemDaemon(pid: pid_t) -> Bool {
     var buf = [CChar](repeating: 0, count: 4096)
@@ -460,7 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var liveFrozen = false         // stop touching the app's text (the user typed, clicked or switched apps)
     var liveFinal: Data?           // set on release: the complete recording
     var liveApp: pid_t?
-    let typist = DispatchQueue(label: "macai.typist")
+    let typist = DispatchQueue(label: "righthand.typist")
     var optionDown = false
     var comboUsed = false
     var pressAt = Date()
@@ -499,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hands.onInput = { [weak self] in self?.island.yieldKey() ?? false }  // typing must land in his app, not in the island
         hands.onPause = { [weak self] paused in self?.assistant.paused = paused }
         assistant.onReview = { [weak self] in self?.island.openAssistant() }
-        // His own mouse and keyboard activity (never MacAI's): while it lasts, MacAI's hands wait.
+        // His own mouse and keyboard activity (never Righthand's): while it lasts, Righthand's hands wait.
         var lastMouse = NSEvent.mouseLocation
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel]) { [weak self] e in
             guard let self, self.assistant.busy, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { return }
@@ -522,25 +522,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.detect() }
         // Scriptable control (Shortcuts, Raycast, shell): post these distributed notifications.
         let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(forName: .init("app.macai.startMeeting"), object: nil, queue: .main) { [weak self] _ in
+        dnc.addObserver(forName: .init("app.righthand.startMeeting"), object: nil, queue: .main) { [weak self] _ in
             if self?.meeting == nil { self?.startManual() }
         }
-        dnc.addObserver(forName: .init("app.macai.stopMeeting"), object: nil, queue: .main) { [weak self] _ in self?.stopMeeting() }
-        dnc.addObserver(forName: .init("app.macai.togglePanel"), object: nil, queue: .main) { [weak self] _ in self?.togglePanel() }
-        dnc.addObserver(forName: .init("app.macai.summon"), object: nil, queue: .main) { [weak self] _ in self?.island.toggleAssistant() }
-        dnc.addObserver(forName: .init("app.macai.ask"), object: nil, queue: .main) { [weak self] n in
+        dnc.addObserver(forName: .init("app.righthand.stopMeeting"), object: nil, queue: .main) { [weak self] _ in self?.stopMeeting() }
+        dnc.addObserver(forName: .init("app.righthand.togglePanel"), object: nil, queue: .main) { [weak self] _ in self?.togglePanel() }
+        dnc.addObserver(forName: .init("app.righthand.summon"), object: nil, queue: .main) { [weak self] _ in self?.island.toggleAssistant() }
+        dnc.addObserver(forName: .init("app.righthand.ask"), object: nil, queue: .main) { [weak self] n in
             guard let self, let q = n.object as? String else { return }
             self.island.openAssistant(); self.assistant.ask(q)
         }
-        dnc.addObserver(forName: .init("app.macai.openSettings"), object: nil, queue: .main) { [weak self] _ in self?.openSettings() }
-        dnc.addObserver(forName: .init("app.macai.injectDictation"), object: nil, queue: .main) { [weak self] n in
+        dnc.addObserver(forName: .init("app.righthand.openSettings"), object: nil, queue: .main) { [weak self] _ in self?.openSettings() }
+        dnc.addObserver(forName: .init("app.righthand.injectDictation"), object: nil, queue: .main) { [weak self] n in
             guard let self, self.optionDown, let path = n.object as? String, let pcm = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
             self.mic.inject(pcm)
         }
         if !FileManager.default.fileExists(atPath: MEETINGS_DIR.path) {
             try? FileManager.default.createDirectory(at: MEETINGS_DIR, withIntermediateDirectories: true)
         }
-        log("MacAI running")
+        log("Righthand running")
     }
 
     func applicationWillTerminate(_ n: Notification) { meeting?.stop() }
@@ -551,8 +551,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let name: String, tint: NSColor?
         if mic.dictating { name = "mic.fill"; tint = .systemOrange }
         else if meeting != nil { name = "record.circle.fill"; tint = .systemRed }
-        else { name = "waveform"; tint = nil }
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: "MacAI")
+        else { name = "hand.raised"; tint = nil }  // the open hand of the mark
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: "Righthand")
         if let tint, let img {
             let cfg = NSImage.SymbolConfiguration(paletteColors: [tint])
             status.button?.image = img.withSymbolConfiguration(cfg)
@@ -578,18 +578,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item("Stop Recording", #selector(stopMeeting), symbol: "stop.circle")
             if m.auto, !m.bundle.isEmpty { item("Never Record \(m.app)", #selector(ignoreCurrent), symbol: "nosign") }
         } else {
-            menu.addItem(.sectionHeader(title: "MacAI"))
+            menu.addItem(.sectionHeader(title: "Righthand"))
             item("Record Meeting", #selector(startManual), symbol: "record.circle")
             item("Dictate: Hold Right Option", nil, symbol: "mic")
         }
-        item("Ask MacAI…  (double-tap Right Option)", #selector(summon), symbol: "sparkle")
+        item("Ask Righthand…  (double-tap Right Option)", #selector(summon), symbol: "sparkle")
         item(copilotVisible ? "Hide Copilot" : "Show Copilot", #selector(togglePanel), symbol: "rectangle.topthird.inset.filled")
         item(panel?.isVisible == true ? "Hide Copilot Details" : "Show Copilot Details", #selector(toggleDetails), symbol: "list.bullet.rectangle")
         menu.addItem(.separator())
         item("Open Meetings Folder", #selector(openMeetings), symbol: "folder")
         item("Settings…", #selector(openSettings), symbol: "gearshape", key: ",")
         menu.addItem(.separator())
-        item("Quit MacAI", #selector(quit), key: "q")
+        item("Quit Righthand", #selector(quit), key: "q")
     }
 
     @objc func openSettings() { settings.show() }
@@ -797,7 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func announce(_ m: Meeting) {
         notify("Recording \(m.app)", m.hasSystemAudio ? "Transcribing locally. Copilot is on." :
-               "Mic only: allow MacAI under System Settings > Privacy > Screen & System Audio Recording.")
+               "Mic only: allow Righthand under System Settings > Privacy > Screen & System Audio Recording.")
         if Pref.showCopilot { showPanel() }
     }
 
@@ -885,12 +885,12 @@ struct Main {
     static let delegate = AppDelegate()
     static let opener = NotificationOpener()
     static func main() {
-        if CommandLine.arguments.contains("--check-screen") {  // for scripts: is Screen Recording granted to MacAI?
-            let ok = CGPreflightScreenCaptureAccess()  // true only reflects MacAI itself when started with `open -n`
+        if CommandLine.arguments.contains("--check-screen") {  // for scripts: is Screen Recording granted to Righthand?
+            let ok = CGPreflightScreenCaptureAccess()  // true only reflects Righthand itself when started with `open -n`
             try? "\(ok)".write(to: CONFIG_DIR.appendingPathComponent("screen-check"), atomically: true, encoding: .utf8)
             print(ok); exit(0)
         }
-        let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/mac-ai")
+        let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/righthand")
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         freopen(logs.appendingPathComponent("app.log").path, "a", stderr)
         let app = NSApplication.shared

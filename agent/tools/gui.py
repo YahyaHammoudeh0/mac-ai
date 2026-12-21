@@ -1,4 +1,4 @@
-# macai: platform=darwin role=hub
+# righthand: platform=darwin role=hub
 """See and operate any app on screen, the way a person would.
 
 gui_see lists an app's elements as text (Accessibility tree, via Peekaboo). gui_look hands the model a screenshot:
@@ -8,7 +8,7 @@ so the model sees the result of an action without spending another round on look
 in one go.
 
 Speed (M3 Max): screenshot 0.05 s, a click about 0.7 s all in, the model about 1.2 s per round at 896 px.
-`screen_width` in ~/.config/mac-ai/config.json trades reading small text (1024, 1280) against speed (896, the default).
+`screen_width` in ~/.config/righthand/config.json trades reading small text (1024, 1280) against speed (896, the default).
 
 Needs Accessibility and Screen Recording for Peekaboo's helper. If this Python itself has Screen Recording,
 screenshots use /usr/sbin/screencapture, which is several times faster.
@@ -37,17 +37,17 @@ SETTLE_S = 0.15  # let the app react before the screenshot that follows an actio
 PERM_HELP = ("macOS blocked the GUI action. Grant Accessibility and Screen Recording (System Settings > Privacy & "
              "Security) to Peekaboo and to the agent's Python, "
              "then retry. `peekaboo permissions` shows the current state.")
-SHOT_DIR = Path(tempfile.gettempdir()) / "macai-screen"
+SHOT_DIR = Path(tempfile.gettempdir()) / "righthand-screen"
 SCREEN = {"w": 0.0, "h": 0.0}  # size of the main display in points
 
 
-HANDS_URL = "http://127.0.0.1:8756"  # MacAI.app (app/Hands.swift): screenshots and input under the app's own permissions
+HANDS_URL = "http://127.0.0.1:8756"  # Righthand.app (app/Hands.swift): screenshots and input under the app's own permissions
 SEEN = {"at": 0.0}                   # when the model was last given a screenshot
-NOW = {"text": ""}                   # what MacAI.app read from the system after the last input (front app, focused field)
+NOW = {"text": ""}                   # what Righthand.app read from the system after the last input (front app, focused field)
 
 
 class HandsDown(Exception):
-    """MacAI.app is not running: fall back to Peekaboo."""
+    """Righthand.app is not running: fall back to Peekaboo."""
 
 
 def _hands(path: str, body: dict | None = None, timeout: int = 30):
@@ -71,7 +71,7 @@ def _hands(path: str, body: dict | None = None, timeout: int = 30):
 
 
 def _act(actions: list[dict]) -> bool:
-    """Send input through MacAI.app. False if the app is not running (the caller then uses Peekaboo)."""
+    """Send input through Righthand.app. False if the app is not running (the caller then uses Peekaboo)."""
     try:
         NOW["text"] = str(json.loads(_hands("/input", {"actions": actions})[0]).get("now") or "")
         return True
@@ -84,8 +84,8 @@ READY = {"at": 0.0}
 
 
 def _ready() -> None:
-    """Refuse to act when MacAI cannot see the screen or cannot send input: acting blind is how a wrong 'done'
-    happens. (Skipped when MacAI.app is not running and Peekaboo is doing the work.)"""
+    """Refuse to act when Righthand cannot see the screen or cannot send input: acting blind is how a wrong 'done'
+    happens. (Skipped when Righthand.app is not running and Peekaboo is doing the work.)"""
     if time.time() - READY["at"] < 5:  # permissions do not change in the middle of a task
         return
     try:
@@ -93,19 +93,19 @@ def _ready() -> None:
     except HandsDown:
         return
     if not st.get("screen"):
-        raise RuntimeError("nothing was done: MacAI is not allowed to see the screen, so it will not click or type blind. "
-                           "In System Settings > Privacy & Security > Screen & System Audio Recording, turn on MacAI, "
-                           "then quit and reopen MacAI")
+        raise RuntimeError("nothing was done: Righthand is not allowed to see the screen, so it will not click or type blind. "
+                           "In System Settings > Privacy & Security > Screen & System Audio Recording, turn on Righthand, "
+                           "then quit and reopen Righthand")
     if not st.get("accessibility"):
-        raise RuntimeError("nothing was done: MacAI is not allowed to control the Mac. In System Settings > Privacy & "
-                           "Security > Accessibility, turn on MacAI")
+        raise RuntimeError("nothing was done: Righthand is not allowed to control the Mac. In System Settings > Privacy & "
+                           "Security > Accessibility, turn on Righthand")
     READY["at"] = time.time()
 
 
 def _must_have_seen() -> None:
     if time.time() - SEEN["at"] > 180:
         raise RuntimeError("you have no current screenshot, so a position would be a guess. Call gui_look first; if "
-                           "that fails, stop and tell him MacAI cannot see the screen")
+                           "that fails, stop and tell him Righthand cannot see the screen")
 
 
 def _own_capture_allowed() -> bool:
@@ -193,16 +193,16 @@ def _page_map(bundle: str, view: list, win: list, probe: tuple[float, float, flo
     kx, ky, ox, oy = zoom, zoom, sx, sy + oh - ih * zoom
     sw, sh = SCREEN_PT["w"], SCREEN_PT["h"]
     try:
-        _web_js(bundle, "(() => { window.__macai_mm = null; if (!window.__macai_l) { window.__macai_l = 1; "
-                        "addEventListener('mousemove', e => { window.__macai_mm = [e.clientX, e.clientY]; }, true); } "
+        _web_js(bundle, "(() => { window.__righthand_mm = null; if (!window.__righthand_l) { window.__righthand_l = 1; "
+                        "addEventListener('mousemove', e => { window.__righthand_mm = [e.clientX, e.clientY]; }, true); } "
                         "return 'ok'; })()")
         seen = []
         for f in (0.35, 0.65, 0.5, 0.42, 0.58):  # the first move after the browser comes to the front is often not reported
             px, py = ox + (l + (r - l) * f) * kx, oy + (t + (b - t) * f) * ky  # screen points
-            _web_js(bundle, "window.__macai_mm = null; 'ok'")
+            _web_js(bundle, "window.__righthand_mm = null; 'ok'")
             _act([{"do": "move", "x": min(999, max(1, px / sw * 1000)), "y": min(999, max(1, py / sh * 1000))}])
             time.sleep(0.04)
-            at = json.loads(_web_js(bundle, "JSON.stringify(window.__macai_mm)") or "null")
+            at = json.loads(_web_js(bundle, "JSON.stringify(window.__righthand_mm)") or "null")
             if at:
                 seen.append((px, py, float(at[0]), float(at[1])))
             if len(seen) >= 2 and abs(seen[-1][2] - seen[0][2]) > 20 and abs(seen[-1][3] - seen[0][3]) > 20:
@@ -268,7 +268,7 @@ def _on_screen(x: float, y: float, which: str = "shown") -> tuple[float, float]:
 
 def _capture(width: int | None = None, window: bool = False, max_pixels: int | None = None, rect: tuple | None = None) -> Path:
     """Screenshot of the main display at `screen_width` pixels across, or (window=True) of just the front window at
-    that same scale. MacAI's own island is never in it (its window is excluded from capture)."""
+    that same scale. Righthand's own island is never in it (its window is excluded from capture)."""
     SHOT_DIR.mkdir(exist_ok=True)
     raw, small = SHOT_DIR / "screen.jpg", SHOT_DIR / f"screen-{time.time_ns()}.jpg"
     for old in SHOT_DIR.glob("screen-*.jpg"):
@@ -289,7 +289,7 @@ def _capture(width: int | None = None, window: bool = False, max_pixels: int | N
         SEEN["at"] = time.time()
         return small
     except HandsDown:
-        pass  # MacAI.app is not running: Peekaboo below
+        pass  # Righthand.app is not running: Peekaboo below
     RECT["last"] = (0.0, 0.0, 1000.0, 1000.0)
     done = False
     if FAST_CAPTURE:
@@ -571,7 +571,7 @@ JXA_LOCK = __import__("threading").Lock()
 
 
 JS_OFF: dict[str, float] = {}  # browser -> when it last said that page scripts are switched off
-JS_OFF_HELP = ("{app} has 'Allow JavaScript from Apple Events' switched off, so MacAI reads its pages from pictures: "
+JS_OFF_HELP = ("{app} has 'Allow JavaScript from Apple Events' switched off, so Righthand reads its pages from pictures: "
                "slower, and it misses things. To turn it on: in {app}'s menu bar, View > Developer > Allow JavaScript "
                "from Apple Events (in Safari: Settings > Developer).")
 
@@ -732,8 +732,8 @@ SYSTEM_DIALOGS = {"com.apple.UserNotificationCenter": "UserNotificationCenter", 
 
 def _dialog() -> str:
     """The words of the macOS permission or password dialog on screen, or "" if there is none. Such a dialog asks
-    HIM whether something may be done; MacAI reads it to him and never answers it. (It floats over everything
-    without being the app in front, so MacAI.app looks for its window.)"""
+    HIM whether something may be done; Righthand reads it to him and never answers it. (It floats over everything
+    without being the app in front, so Righthand.app looks for its window.)"""
     try:
         d = json.loads(_hands("/dialog", timeout=4)[0])
     except (HandsDown, RuntimeError, ValueError):
@@ -925,7 +925,7 @@ def _observe(force_full: bool = False, since: str | None = None, brief: bool = F
 
 def _ocr(screen: bool = False) -> list[dict]:
     """The words visible in the front window (or on the whole screen) with their positions (0-1000 on the screen),
-    read by the Mac's own text recognition in MacAI.app: about 0.17 s, no model involved."""
+    read by the Mac's own text recognition in Righthand.app: about 0.17 s, no model involved."""
     return json.loads(_hands("/ocr", {"screen": True} if screen else {})[0]).get("texts", [])
 
 
@@ -1175,12 +1175,12 @@ def _step1(step: str) -> str:
         points = [list(_target(f)[:2]) for f in flat[:200]]
         # a thing picked up by name (a file, a window, a slider) is only taken after a moment's hold
         if not _act([{"do": "drag", "points": points, "hold": 0.3 if named else 0.06}]):
-            raise RuntimeError("MacAI.app is not running, and dragging needs it")
+            raise RuntimeError("Righthand.app is not running, and dragging needs it")
         return f"Dragged from {flat[0]} to {flat[-1]}." if len(flat) == 2 else f"Drew a line through {len(flat)} points."
     if verb == "hover":
         x, y, how = _target(rest)
         if not _act([{"do": "move", "x": x, "y": y}]):
-            raise RuntimeError("MacAI.app is not running, and moving the pointer needs it")
+            raise RuntimeError("Righthand.app is not running, and moving the pointer needs it")
         return f"The pointer is on {rest}{how}."
     if verb in OVERLAY_VERBS:
         return _mark(verb, rest)
@@ -1191,7 +1191,7 @@ def _step1(step: str) -> str:
     if verb in special:
         x, y, how = _target(rest)
         if not _act([{"do": "click", "x": x, "y": y, **special[verb]}]):
-            raise RuntimeError("MacAI.app is not running, and this kind of click needs it")
+            raise RuntimeError("Righthand.app is not running, and this kind of click needs it")
         return f"{verb.capitalize()}ed {rest}{how}."
     if verb in ("click", "doubleclick", "double-click", "rightclick", "right-click", "tap"):
         bundle = _front().get("bundle", "")
@@ -1231,7 +1231,7 @@ def _step1(step: str) -> str:
         time.sleep(0.25)
         return f"Opened {path}."
     if verb in ("open", "launch", "switch"):
-        mac = sys.modules.get("macai_tools_mac")
+        mac = sys.modules.get("righthand_tools_mac")
         if mac is not None:
             rest = mac.resolve_app(rest)  # "T three code" -> "T3 Code (Nightly)"; raises with the nearest names
         subprocess.run(["/usr/bin/open", "-a", rest], capture_output=True, text=True, timeout=20, check=True)
@@ -1318,7 +1318,7 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     _page_loaded(_front().get("bundle", ""))
     before = LAST.get("state")
     if before and float(settle) <= SETTLE_S:
-        out = _observe(since=before, brief=brief)  # MacAI.app waits until the window has reacted (at most 0.15 s), then reads it
+        out = _observe(since=before, brief=brief)  # Righthand.app waits until the window has reacted (at most 0.15 s), then reads it
     else:
         time.sleep(float(settle))
         out = _observe(brief=brief)
@@ -1365,7 +1365,7 @@ def gui_see(app: str = "") -> str:
     try:
         return _elements_text(app)
     except HandsDown:
-        pass  # MacAI.app is not running: Peekaboo below
+        pass  # Righthand.app is not running: Peekaboo below
     out = _peek(["see", *_app(app), "--no-screenshot", "--tree", "--max-elements", "400"], timeout=30)
     d = out["data"]
     els = [e for e in d.get("ui_elements", []) if e.get("is_actionable") or e.get("is_value_settable")]

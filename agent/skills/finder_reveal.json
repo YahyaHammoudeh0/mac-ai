@@ -12,7 +12,7 @@
   ],
   "action": true,
   "shell": [
-    "p=\"${MACAI_PATH/#\\~/$HOME}\"",
+    "p=\"${RIGHTHAND_PATH/#\\~/$HOME}\"",
     "[ -e \"$p\" ] || { echo \"No such path: $p\" >&2; exit 1; }",
     "/usr/bin/open -R \"$p\" && echo \"Revealed $p\""
   ]

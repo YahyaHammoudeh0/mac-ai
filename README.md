@@ -1,18 +1,30 @@
-# MacAI
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo-dark.svg">
+    <img src="docs/brand/logo-light.svg" alt="Righthand" width="360">
+  </picture>
+</p>
 
-A private assistant that lives in your Mac's menu bar and notch. It runs on a model on your own Mac, so what it
-hears and sees stays there. You can choose Claude or another cloud model instead; then what you ask goes to that
-service.
+<p align="center"><b>An assistant in your Mac's notch that sees, listens and does.</b><br>
+Summon it with the Right Option key. Runs on a model on your own Mac, or on a subscription you already have.</p>
 
-- **Ask MacAI**: double-tap **Right Option** anywhere. A small island opens from the notch; type or speak a question
-  or a task. It sees the app you are in and can work the Mac for you: click, type, drag, use menus, open apps,
-  draw in drawing apps, and point things out on screen. Inspired by OpenAI's Skydive, built to run locally.
+---
+
+Righthand is a private assistant that lives in your Mac's menu bar and notch.
+
+- **Ask Righthand**: double-tap **Right Option** anywhere. A small island opens from the notch; type or speak a
+  question or a task. It sees the app you are in and can work the Mac for you: click, type, drag, use menus, open
+  apps, draw in drawing apps, and point things out on screen. Inspired by OpenAI's Skydive, built to run locally.
 - **Dictation**: hold **Right Option** and talk; the words are typed into whatever app you are in.
-- **Meetings**: when a call starts in any app, MacAI records it, shows live suggestions only you can see, and
+- **Meetings**: when a call starts in any app, Righthand records it, shows live suggestions only you can see, and
   writes notes with decisions and action items to `~/Documents/Meetings` when it ends.
 
+With a model on your own Mac, what it hears and sees stays there. You can give the assistant a stronger model
+instead (Claude or ChatGPT, on the subscription you already pay for); then what you ask goes to that company.
+
 This is one person's tool, opened up. It works well on the setup it was built on and is rough elsewhere; see
-[What to expect](#what-to-expect).
+[What to expect](#what-to-expect). It was called MacAI until December 2026; an install under that name is
+carried over by `./install.sh`.
 
 ## What you need
 
@@ -22,33 +34,42 @@ This is one person's tool, opened up. It works well on the setup it was built on
 
   | Choice | Memory | Download | Notes |
   |---|---|---|---|
-  | Qwen4 35B on your Mac | 48 GB or more | 31 GB | What MacAI is built and tested with. |
+  | Qwen4 35B on your Mac | 48 GB or more | 31 GB | What Righthand is built and tested with. Nothing leaves the Mac. |
   | Qwen3.5 9B on your Mac | 16 GB or more | 6 GB | Much less able. In a five-task check it moved around Finder and answered a question about the window, but failed to set a reminder and to point something out. |
-  | Claude, for Ask MacAI only | as above | as above | Added to either choice above: the assistant in the notch runs on Claude, and dictation and meeting notes stay on your Mac's model. Much more able at long tasks. **What you ask, what is on your screen when you ask, and what it looks up to answer (your notes, past meetings, GitHub) are sent to Anthropic.** Runs on your Claude subscription through Claude Code, or on an Anthropic API key paid by use. |
-  | Claude, for everything | any | none | For a Mac without the memory for a local model. **All of the above and the text of your meetings are sent to Anthropic.** |
-  | Another cloud model | any | none | Any OpenAI-compatible service (Ollama Cloud, OpenAI, OpenRouter, your own server). Needs a model that accepts pictures and tool calls. The same things are sent to that service. Not tested with a real service. |
+  | Claude or ChatGPT, for Ask Righthand only | as above | as above | Added to either choice above: the assistant in the notch runs on the stronger model, and dictation and meeting notes stay on your Mac's model. Much more able at long tasks. **What you ask, what is on your screen when you ask, and what it looks up to answer (your notes, past meetings, GitHub) are sent to Anthropic or OpenAI.** |
+  | Claude or ChatGPT, for everything | any | none | For a Mac without the memory for a local model. **All of the above and the text of your meetings are sent.** |
+  | Another cloud model | any | none | Any OpenAI-compatible service (Ollama Cloud, OpenAI's API, OpenRouter, your own server). Needs a model that accepts pictures and tool calls. The same things are sent to that service. Not tested with a real service. |
 
 - About 4 GB more for the speech models, which always run on your Mac: your voice is never sent anywhere.
 
-Claude can be paid for in two ways:
+### Using a subscription you already have
 
-- **Your Claude subscription (Pro or Max).** MacAI runs Claude Code, the command line tool you installed and
-  signed in to yourself, without its window, and with none of its own tools switched on. Nothing is billed by
-  use; it counts against your plan's limits. MacAI never sees your sign-in. Anthropic's terms allow "ordinary,
-  individual usage" of Claude Code on a plan; whether your use is that is for you to judge, and it is not
-  something to build a service for other people on.
-- **An Anthropic API key**, billed by use. In a check of four everyday tasks (a question about the screen, a sum
-  done by clicking Calculator, moving around Finder, a question answered from a README), Claude Haiku 5.5 got
-  all four right for under half a cent in total, and Claude Sonnet 5.5 for about five cents. Settings shows
-  what has been spent since MacAI started.
+Righthand can run the command line tool you installed and signed in to yourself, without its window, and with
+none of that tool's own abilities (shell, files, web) switched on. Nothing is billed by use; it counts against
+your plan's limits. Righthand never sees your sign-in.
 
-The same four tasks on Claude Opus 5.5 through a Max subscription: all four done, 2.6 to 4.2 seconds each.
+| Subscription | Through | Measured on four everyday tasks |
+|---|---|---|
+| Claude Pro or Max | Claude Code | Opus 5.5: all four done, 2.6 to 4.2 s each; first words about 0.9 s after asking |
+| ChatGPT | Codex | Its default model (gpt-6-luna): all four done, 3.6 to 7.2 s each; first words 2.5 to 4.5 s after asking |
+| Gemini | Antigravity | Not built yet |
+
+The four tasks: a question about the screen, a sum done by clicking Calculator, moving around Finder, a question
+answered from a README.
+
+Each company's terms decide whether your plan may be used this way. Anthropic's allow "ordinary, individual
+usage" of Claude Code on a plan. Whether your use is that is for you to judge, and none of this is something to
+build a service for other people on.
+
+Claude also works with **an Anthropic API key**, billed by use: on the same four tasks Claude Haiku 5.5 got all
+four right for under half a cent in total, and Claude Sonnet 5.5 for about five cents. Settings shows what has
+been spent since Righthand started.
 
 ## Install
 
 ```sh
-git clone https://github.com/YahyaHammoudeh0/mac-ai.git
-cd mac-ai
+git clone https://github.com/YahyaHammoudeh0/righthand.git
+cd righthand
 ./install.sh
 ```
 
@@ -58,18 +79,18 @@ the models, builds the app, and starts it. To update: `git pull`, then `./instal
 own developer certificate if you have one and otherwise with one the installer makes, so there is nothing to
 download and unblock.
 
-For Claude on a subscription you need Claude Code installed and signed in (run `claude`, then `/login`). For
-Claude on a key, the installer asks for the key and keeps it in `~/.config/mac-ai/anthropic-api-key`, readable
-only by you.
+For a subscription you need its tool installed and signed in first: Claude Code (run `claude`, then `/login`) or
+Codex (run `codex login`). For Claude on a key, the installer asks for the key and keeps it in
+`~/.config/righthand/anthropic-api-key`, readable only by you.
 
-Then macOS asks for permissions. MacAI cannot work without them:
+Then macOS asks for permissions. Righthand cannot work without them:
 
 | Permission | Used for |
 |---|---|
 | Microphone | Dictation and meeting notes |
 | Accessibility | The dictation key; clicking and typing for you |
 | Screen & System Audio Recording | Seeing your screen when you ask; hearing the other side of calls |
-| "MacAI wants to control ..." | Asked once per app, the first time it works in that app |
+| "Righthand wants to control ..." | Asked once per app, the first time it works in that app |
 
 Remove it with `./uninstall.sh` (`--all` also deletes settings and downloaded models).
 
@@ -78,7 +99,7 @@ Remove it with `./uninstall.sh` (`--all` also deletes settings and downloaded mo
 | Do this | To |
 |---|---|
 | Hold **Right Option**, talk, let go | Dictate into the app in front |
-| Double-tap **Right Option** | Open Ask MacAI and type |
+| Double-tap **Right Option** | Open Ask Righthand and type |
 | Tap, then hold **Right Option** and talk | Ask by voice |
 | **Esc** | Stop whatever it is doing; when it is doing nothing, close the island |
 | Type, speak or summon again while it works | Change what it is doing |
@@ -92,15 +113,15 @@ Things to try: "go to my Downloads folder", "what does this error mean?", "reply
 open), "remind me tomorrow at 9 to call the bank", "draw a flowchart of start, process, end" (in Excalidraw),
 "show me where the share button is".
 
-Settings are under the menu bar icon. Tell it who you are in `~/.config/mac-ai/copilot-context.md` so answers and
-meeting suggestions fit you, and put names it should spell right in `~/.config/mac-ai/hotwords.txt`.
+Settings are under the menu bar icon. Tell it who you are in `~/.config/righthand/copilot-context.md` so answers and
+meeting suggestions fit you, and put names it should spell right in `~/.config/righthand/hotwords.txt`.
 
 ## Safety and privacy
 
-- With a model on your Mac, nothing you ask or show leaves it. MacAI itself has no telemetry and no update
+- With a model on your Mac, nothing you ask or show leaves it. Righthand itself has no telemetry and no update
   check; it goes online only for what you connect (GitHub) or choose (a cloud model), and Settings > Connections
   says what is sent and where.
-- MacAI asks macOS to keep its island, its marks and its meeting suggestions out of screenshots and screen
+- Righthand asks macOS to keep its island, its marks and its meeting suggestions out of screenshots and screen
   sharing. The system screenshot tool leaves them out (checked on macOS 27). Whether every meeting app's screen
   sharing does has not been checked, so try it in yours before you rely on it.
 - It acts without asking first. Before a step that looks like sending, posting, paying or deleting, it stops and
@@ -110,7 +131,7 @@ meeting suggestions fit you, and put names it should spell right in `~/.config/m
 - It is built not to answer macOS permission or password dialogs: it reads them to you and waits.
 - Its services listen only on your Mac and refuse requests that come from a web page. The one that moves the
   mouse and types also needs a secret only your account can read.
-- What you ask and what is on screen are written to `~/Library/Logs/mac-ai/`, readable only by you.
+- What you ask and what is on screen are written to `~/Library/Logs/righthand/`, readable only by you.
 - Meetings are recorded when an app uses the microphone for a few seconds. The people you talk to are not told.
   Check what the law and plain courtesy ask of you, and turn auto-record off in Settings if in doubt.
 
@@ -122,10 +143,10 @@ meeting suggestions fit you, and put names it should spell right in `~/.config/m
 - **Accuracy**: the local model is good at naming and clicking things, filling fields, and short tasks. It is
   unreliable at editing an existing drawing and at long tasks with many dependent steps. It says when a step
   failed instead of claiming success; if it claims something it did not do, that is a bug worth reporting.
-- **What has been tested**: Qwen4 35B on a 64 GB Mac is the setup MacAI was built on. Claude has run Ask MacAI
+- **What has been tested**: Qwen4 35B on a 64 GB Mac is the setup Righthand was built on. Claude has run Ask Righthand
   on that Mac, and everything on a 24 GB one, for a few days. The smaller local model has had a five-task check
   (above). Other cloud services are wired in and the plumbing is tested against a stand-in, but none has been
-  tried with screen control. MacAI has been installed on two Macs so far; expect rough edges on a third.
+  tried with screen control. Righthand has been installed on two Macs so far; expect rough edges on a third.
 - **Claude is better at long tasks** than the local model. Asked to find a conversation inside another app, the
   local model went in circles; Claude Opus 5.5 handled requests of that kind, at about a cent a step. The
   cheaper Claude models have only had the four-task check above.
@@ -140,7 +161,7 @@ meeting suggestions fit you, and put names it should spell right in `~/.config/m
 Set up in Settings > Connections (no terminal or config file needed, except installing `gh` once):
 
 - **GitHub**: off until you press Connect (and type the one-time code on the GitHub page, if this Mac is not
-  signed in yet). MacAI then reads your open pull requests and issues, your organisations' included, and knows
+  signed in yet). Righthand then reads your open pull requests and issues, your organisations' included, and knows
   what your projects are: each repository's README, documentation and files, private ones too, kept ready so it
   can answer "what does X do" or "where is that documented" in a meeting. It never writes. With a cloud model,
   what it looks up there is sent to that model. Needs GitHub's command line tool: `brew install gh`.
@@ -149,17 +170,17 @@ Set up in Settings > Connections (no terminal or config file needed, except inst
 
 Further, by hand:
 
-- **Skills**: small JSON files in `~/.config/mac-ai/skills/` become things it can do (see `agent/skills/` for the
+- **Skills**: small JSON files in `~/.config/righthand/skills/` become things it can do (see `agent/skills/` for the
   built-in ones: Notes, Reminders, Calendar, browser tabs, Finder, Mail drafts, music).
-- **Your own tools**: a Python file in `~/.config/mac-ai/tools/`.
-- **Other devices**: a Linux laptop or an Android phone can offer its own tools to MacAI over Tailscale.
+- **Your own tools**: a Python file in `~/.config/righthand/tools/`.
+- **Other devices**: a Linux laptop or an Android phone can offer its own tools to Righthand over Tailscale.
 
 How it all works, what was measured and what was tried and dropped: [docs/NOTES.md](docs/NOTES.md).
 
 ## Contributing
 
 Bug reports are welcome, most of all "it said it did X and it did not", with the line from
-`~/Library/Logs/mac-ai/agent.log`. Before sharing a log, read it: it contains what you asked and the names of
+`~/Library/Logs/righthand/agent.log`. Before sharing a log, read it: it contains what you asked and the names of
 things on your screen. Changes are welcome too; keep them small, say what you measured, and run
 `python3 mcpfs/test_mcpfs.py` and `./install.sh` before sending them. For anything that touches safety, see
 [SECURITY.md](SECURITY.md).
@@ -170,6 +191,6 @@ things on your screen. Changes are welcome too; keep them small, say what you me
 
 ## Thanks
 
-MacAI stands on [oMLX](https://github.com/jundot/omlx) (the model server), [MLX](https://github.com/ml-explore/mlx)
+Righthand stands on [oMLX](https://github.com/jundot/omlx) (the model server), [MLX](https://github.com/ml-explore/mlx)
 and [mlx-audio](https://github.com/Blaizzy/mlx-audio), and the Qwen models. Each has its own licence; the models
 are downloaded from Hugging Face by the installer, not shipped here.

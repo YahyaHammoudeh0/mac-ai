@@ -1,4 +1,4 @@
-# macai: platform=linux role=node
+# righthand: platform=linux role=node
 """Things the assistant can do on a Linux laptop (GNOME/Wayland). Tools with action=True change something."""
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def find_files(name: str) -> str:
       params={"title": {"type": "string", "description": "Short title"}, "text": {"type": "string", "description": "Message"}},
       required=["title"])
 def notify(title: str, text: str = "") -> str:
-    _run(["notify-send", "-a", "MacAI", title, text])
+    _run(["notify-send", "-a", "Righthand", title, text])
     return "Notification shown."
 
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Batch transcription prototype for MacAI meeting audio using whisperkit-cli.
+"""Batch transcription prototype for Righthand meeting audio using whisperkit-cli.
 
 Standalone and stdlib-only (no mlx, no numpy): it shells out to the Homebrew
 `whisperkit-cli` binary with the local CoreML large-v3 model, so it can transcribe
 a whole saved meeting offline without loading anything into the speech service.
 
-Input:  a 16 kHz mono s16le WAV, or a raw `.pcm` file (the MacAI recorder's
+Input:  a 16 kHz mono s16le WAV, or a raw `.pcm` file (the Righthand recorder's
         `<session>/mic.pcm` / `system.pcm` format). Raw PCM is wrapped in a WAV
         header in a temp dir first, because whisperkit-cli refuses bare PCM.
 Output: list of {"start": float, "end": float, "text": str} (seconds from file start).
@@ -27,9 +27,9 @@ import tempfile
 import time
 from pathlib import Path
 
-CLI = os.environ.get("MACAI_WHISPER_CLI", "/opt/homebrew/bin/whisperkit-cli")
+CLI = os.environ.get("RIGHTHAND_WHISPER_CLI", "/opt/homebrew/bin/whisperkit-cli")
 MODEL_DIR = os.environ.get(
-    "MACAI_WHISPER_MODEL",
+    "RIGHTHAND_WHISPER_MODEL",
     str(
         Path.home()
         / "Documents/huggingface/models/argmaxinc/whisperkit-coreml/openai_whisper-large-v3"
@@ -115,7 +115,7 @@ def transcribe_wav(
 ) -> list[dict]:
     """Transcribe one WAV with whisperkit-cli and return [{"start","end","text"}]."""
     wav_path = Path(wav_path)
-    with tempfile.TemporaryDirectory(prefix="macai-whisper-") as outdir:
+    with tempfile.TemporaryDirectory(prefix="righthand-whisper-") as outdir:
         cmd = [
             CLI, "transcribe",
             "--audio-path", str(wav_path),
@@ -172,7 +172,7 @@ def mmss(seconds: float) -> str:
 def _prepare(path: Path, workdir: Path | None, keep_wav: bool) -> tuple[Path, Path | None]:
     """Return (wav_path, temp_wav_to_delete_or_None) for a wav or pcm input."""
     if path.suffix.lower() == ".pcm":
-        target_dir = workdir if workdir else Path(tempfile.mkdtemp(prefix="macai-whisper-"))
+        target_dir = workdir if workdir else Path(tempfile.mkdtemp(prefix="righthand-whisper-"))
         target_dir.mkdir(parents=True, exist_ok=True)
         wav = pcm_to_wav(path, target_dir / (path.stem + ".wav"))
         return wav, (None if keep_wav else wav)
@@ -180,7 +180,7 @@ def _prepare(path: Path, workdir: Path | None, keep_wav: bool) -> tuple[Path, Pa
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Batch Whisper transcription of MacAI meeting audio")
+    ap = argparse.ArgumentParser(description="Batch Whisper transcription of Righthand meeting audio")
     ap.add_argument("paths", nargs="+", help="WAV or raw 16 kHz mono s16le .pcm files")
     ap.add_argument("--language", default=None, help="ISO code, e.g. ar (default: auto-detect)")
     ap.add_argument("--model-path", default=MODEL_DIR, help="CoreML model directory")

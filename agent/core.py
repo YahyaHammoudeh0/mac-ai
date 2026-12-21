@@ -1,7 +1,7 @@
-"""MacAI agent harness: a tool registry and a tool-calling loop on top of the local LLM (127.0.0.1:8750).
+"""Righthand agent harness: a tool registry and a tool-calling loop on top of the local LLM (127.0.0.1:8750).
 
 Tools are plain functions registered with @tool. Built-ins live in agent/tools/*.py; drop more into
-~/.config/mac-ai/tools/*.py to extend the assistant without touching this repo. Each tool belongs to a group
+~/.config/righthand/tools/*.py to extend the assistant without touching this repo. Each tool belongs to a group
 (e.g. "github", "meetings", "mac"); callers pick the groups a run may use. Tools marked action=True change
 something on the Mac and are only offered when the caller passes actions=True.
 """
@@ -22,19 +22,19 @@ from pathlib import Path
 from typing import Callable
 
 HERE = Path(__file__).resolve().parent
-CONFIG_DIR = Path.home() / ".config" / "mac-ai"
+CONFIG_DIR = Path.home() / ".config" / "righthand"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 USER_TOOLS_DIR = CONFIG_DIR / "tools"
-LLM_URL = os.environ.get("MACAI_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
-# Ask MacAI (the island) may use another model than the rest (meeting notes, the copilot, other programs on this Mac
-# keep the local one): set to the Claude adapter's address when MACAI_CLAUDE_MODEL is chosen (llm/claude_bridge.py).
-ASSISTANT_LLM_URL = os.environ.get("MACAI_ASSISTANT_LLM_URL", "").strip()
+LLM_URL = os.environ.get("RIGHTHAND_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
+# Ask Righthand (the island) may use another model than the rest (meeting notes, the copilot, other programs on this Mac
+# keep the local one): set to the adapter's address when a paid model is chosen for it (llm/claude_bridge.py, llm/plan_bridge.py).
+ASSISTANT_LLM_URL = os.environ.get("RIGHTHAND_ASSISTANT_URL", "").strip()
 _run_state = threading.local()  # per request thread: which model address this run uses (a meeting's requests and
                                 # the island's can be in progress at the same moment and must not mix)
 MAX_RESULT_CHARS = 6000
 
 DEFAULT_CONFIG = {"github_account": "", "owner": ""}  # github_account: empty = whoever `gh` is signed in as
-ROLE = os.environ.get("MACAI_ROLE", "hub")  # "hub": this machine runs the LLM. "node": only offers its tools to a hub.
+ROLE = os.environ.get("RIGHTHAND_ROLE", "hub")  # "hub": this machine runs the LLM. "node": only offers its tools to a hub.
 PLATFORM = ("android" if os.environ.get("PREFIX", "").startswith("/data/data/com.termux")
             else "darwin" if sys.platform == "darwin" else "linux")
 SHARED_GROUPS = {"notes"}  # a node's tools in these groups join the same group on the hub (others get the node's name)
@@ -97,12 +97,12 @@ def tool(*, group: str, description: str, params: dict | None = None, required: 
 
 
 def _wanted(f: Path) -> bool:
-    """A tool file may start with `# macai: platform=linux role=node`; it is only loaded where that matches."""
+    """A tool file may start with `# righthand: platform=linux role=node`; it is only loaded where that matches."""
     try:
         head = f.read_text(errors="replace")[:400]
     except OSError:
         return False
-    m = re.search(r"^# macai:(.*)$", head, flags=re.M)
+    m = re.search(r"^# righthand:(.*)$", head, flags=re.M)
     want = dict(kv.split("=", 1) for kv in m.group(1).split() if "=" in kv) if m else {}
     return want.get("platform", PLATFORM) == PLATFORM and want.get("role", ROLE) == ROLE
 
@@ -119,7 +119,7 @@ def unload_tools(stem: str) -> None:
     """Take a tool file's tools away again (its source was disconnected); load_tools brings them back."""
     for path in [p for p in LOADED if Path(p).stem == stem]:
         LOADED.discard(path)
-    mod = f"macai_tools_{stem}"
+    mod = f"righthand_tools_{stem}"
     for name in [n for n, t in TOOLS.items() if getattr(t.fn, "__module__", "") == mod]:
         TOOLS.pop(name, None)
     sys.modules.pop(mod, None)
@@ -131,7 +131,7 @@ def load_tools() -> None:
             if f.name.startswith("_") or not _wanted(f) or str(f) in LOADED:
                 continue
             try:
-                spec = importlib.util.spec_from_file_location(f"macai_tools_{f.stem}", f)
+                spec = importlib.util.spec_from_file_location(f"righthand_tools_{f.stem}", f)
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules[spec.name] = mod
                 spec.loader.exec_module(mod)
@@ -367,7 +367,7 @@ def user_profile() -> str:
         return ""
 
 
-ASSISTANT_PROMPT = """You are MacAI, {owner}'s private assistant running entirely on his Mac. It is {now}.
+ASSISTANT_PROMPT = """You are Righthand, {owner}'s private assistant running entirely on his Mac. It is {now}.
 
 Use your tools whenever they would give a better answer than guessing: look things up instead of assuming, and \
 do what he asks instead of describing how. Never invent issue numbers, statuses, file names or results. After \
@@ -439,7 +439,7 @@ A whole reply to "open my Documents folder" is these two lines and nothing else:
 > click Documents
 Opened Documents.
 Name what to click by the words written on it and nothing more ("> click Documents", not "> click Documents in \
-the sidebar"), or describe it in two or three words if it has no words on it; MacAI finds it. Click a field by \
+the sidebar"), or describe it in two or three words if it has no words on it; Righthand finds it. Click a field by \
 its name before typing into it. Write the lines you are sure of at once, with nothing before them; only use \
 names you were shown or that he gave you, never guess at controls, and never change settings he did not ask \
 about. Then: \
@@ -469,7 +469,7 @@ def system_prompt(device: str | None = None, screen: bool = False) -> str:
     devices = "mac_* and ui tools act on his MacBook, where you run. Other devices, if any, are listed with his message." \
         if screen else devices_note(device)
     s = ASSISTANT_PROMPT.format(now=now, devices=devices, owner=owner(), profile=user_profile() or "(no profile yet)")
-    if os.environ.get("MACAI_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
+    if os.environ.get("RIGHTHAND_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
         s = s.replace("private assistant running entirely on his Mac", "assistant on his Mac", 1)  # it would not be true
     return s + SCREEN_PROMPT if screen else s
 
@@ -494,7 +494,7 @@ def prewarm(system: str, groups: list[str] | None = None, actions: bool = False,
     token generated here is kept (ACK) and run() puts it back as an assistant message after the observation:
     the question then extends this very prompt and only the question itself is new (first token in about
     0.2 s instead of 0.35 s)."""
-    if os.environ.get("MACAI_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
+    if os.environ.get("RIGHTHAND_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
         return 0  # nothing to warm on someone else's server, and every token there is paid for
     t0 = time.time()
     system = system or system_prompt(device, screen)
@@ -514,7 +514,7 @@ def prewarm(system: str, groups: list[str] | None = None, actions: bool = False,
 def other_service_named(prompt: str) -> bool:
     """Does he name a service connected through the MCP mount (WhatsApp, ...) in what he asks?"""
     try:
-        names = [n for n in json.loads((CONFIG_DIR / "mcpfs.json").read_text()).get("servers", {}) if n != "macai"]
+        names = [n for n in json.loads((CONFIG_DIR / "mcpfs.json").read_text()).get("servers", {}) if n != "righthand"]
     except (OSError, ValueError, AttributeError):
         names = []
     return any(re.search(rf"\b{re.escape(n)}\b", prompt, re.I) for n in names) or bool(re.search(r"\bmcp\b", prompt, re.I))

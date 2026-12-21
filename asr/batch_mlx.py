@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Production batch transcription for MacAI meetings using local MLX Whisper large-v3-turbo.
+"""Production batch transcription for Righthand meetings using local MLX Whisper large-v3-turbo.
 
 Designed to be invoked as a subprocess by `asr/service.py` (so MLX Metal state never
 conflicts with the live Qwen3-ASR worker thread and RAM is freed immediately on exit),
 and also usable standalone as a CLI or importable module.
 
 Key capabilities:
-- Offline-only loading from the folder in `MACAI_BATCH_ASR_MODEL`
-  (override via `MACAI_BATCH_ASR_MODEL` or `--model`).
+- Offline-only loading from the folder in `RIGHTHAND_BATCH_ASR_MODEL`
+  (override via `RIGHTHAND_BATCH_ASR_MODEL` or `--model`).
 - Multi-window language detection (`--language auto` default): samples up to 5 active
   speech windows across the meeting so bilingual Arabic+English calls never silently
   collapse into English translation while English-only meetings stay in English.
@@ -46,10 +46,10 @@ from numpy.lib.stride_tricks import sliding_window_view
 # Local-only: never let HuggingFace Hub try to hit the network.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
-DEFAULT_MODEL_DIR = ""  # set MACAI_BATCH_ASR_MODEL (install.sh does) to the folder holding whisper-large-v3-turbo for MLX
+DEFAULT_MODEL_DIR = ""  # set RIGHTHAND_BATCH_ASR_MODEL (install.sh does) to the folder holding whisper-large-v3-turbo for MLX
 MODEL_DIR = os.environ.get(
-    "MACAI_BATCH_ASR_MODEL",
-    os.environ.get("MACAI_MLX_TURBO_MODEL", DEFAULT_MODEL_DIR),
+    "RIGHTHAND_BATCH_ASR_MODEL",
+    os.environ.get("RIGHTHAND_MLX_TURBO_MODEL", DEFAULT_MODEL_DIR),
 )
 RATE = 16000
 HOP_S = 0.05
@@ -190,7 +190,7 @@ def load_model(model_path: str | Path = MODEL_DIR):
     if not path.is_dir():
         raise FileNotFoundError(
             f"MLX Whisper model directory not found at {path}. "
-            "Set MACAI_BATCH_ASR_MODEL or pass --model."
+            "Set RIGHTHAND_BATCH_ASR_MODEL or pass --model."
         )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -746,7 +746,7 @@ def mmss(seconds: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Batch MLX Whisper turbo transcription for MacAI meetings"
+        description="Batch MLX Whisper turbo transcription for Righthand meetings"
     )
     ap.add_argument("paths", nargs="*", help="Standalone WAV or raw 16 kHz mono s16le .pcm files")
     ap.add_argument("--mic", default=None, help="Mic track (.pcm or .wav) for paired meeting mode")

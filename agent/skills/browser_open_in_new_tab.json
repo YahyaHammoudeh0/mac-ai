@@ -21,7 +21,7 @@
   ],
   "action": true,
   "shell": [
-    "case \"$MACAI_URL\" in http://*|https://*) ;; *) echo 'only http(s) URLs' >&2; exit 1;; esac",
-    "/usr/bin/open -a \"${MACAI_BROWSER:-Brave Browser}\" \"$MACAI_URL\" && echo \"Opened $MACAI_URL\""
+    "case \"$RIGHTHAND_URL\" in http://*|https://*) ;; *) echo 'only http(s) URLs' >&2; exit 1;; esac",
+    "/usr/bin/open -a \"${RIGHTHAND_BROWSER:-Brave Browser}\" \"$RIGHTHAND_URL\" && echo \"Opened $RIGHTHAND_URL\""
   ]
 }

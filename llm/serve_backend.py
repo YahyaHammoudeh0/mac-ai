@@ -7,8 +7,8 @@ mlx-lm releases up to 0.32.2 cannot load qwen4_moe; Unsloth's patch maps it onto
 import os
 import sys
 
-if os.environ.get("MACAI_MLX_EXTRA_PATH"):  # a folder with extra model code (e.g. mlx_qwen4_moe.py)
-    sys.path.insert(0, os.environ["MACAI_MLX_EXTRA_PATH"])
+if os.environ.get("RIGHTHAND_MLX_EXTRA_PATH"):  # a folder with extra model code (e.g. mlx_qwen4_moe.py)
+    sys.path.insert(0, os.environ["RIGHTHAND_MLX_EXTRA_PATH"])
 try:
     from mlx_qwen4_moe import patch_qwen4_moe  # noqa: E402
 except ImportError:  # no patch on this Mac: fine for every model mlx-lm can load by itself
@@ -22,8 +22,8 @@ import mlx.core as mx  # noqa: E402
 # pinned GPU memory lapse after about 10 idle seconds; on a busy Mac the idle 34 GB is then squeezed out and the
 # next request stalls for a minute or more while it comes back. Two parts fix that: a floor on the wired limit
 # (here) and a tiny request every few seconds from proxy.py, which renews the pin. The cost is that other apps
-# get less memory. MACAI_PIN_GB=0 turns the floor off.
-PIN_BYTES = int(float(os.environ.get("MACAI_PIN_GB", "40")) * 2**30)
+# get less memory. RIGHTHAND_PIN_GB=0 turns the floor off.
+PIN_BYTES = int(float(os.environ.get("RIGHTHAND_PIN_GB", "40")) * 2**30)
 if PIN_BYTES:
     _set_wired_limit = mx.set_wired_limit
 
@@ -41,8 +41,8 @@ sys.argv = [
     "--model", model,
     "--host", "127.0.0.1",
     "--port", port,
-    "--chat-template-args", os.environ.get("MACAI_TEMPLATE_ARGS", '{"enable_thinking": false}'),
-    "--prompt-cache-bytes", os.environ.get("MACAI_PROMPT_CACHE", "4G"),  # cap remembered prompts; it grew to tens of GB
+    "--chat-template-args", os.environ.get("RIGHTHAND_TEMPLATE_ARGS", '{"enable_thinking": false}'),
+    "--prompt-cache-bytes", os.environ.get("RIGHTHAND_PROMPT_CACHE", "4G"),  # cap remembered prompts; it grew to tens of GB
     "--log-level", "ERROR",
 ]
 main()

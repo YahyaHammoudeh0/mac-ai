@@ -45,7 +45,7 @@ class BaseMCPClient:
             {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "macai-mcpfs", "version": "0.1.0"},
+                "clientInfo": {"name": "righthand-mcpfs", "version": "0.1.0"},
             },
         )
         self.server_info = res.get("serverInfo") or {}
@@ -145,7 +145,7 @@ class StdioMCPClient(BaseMCPClient):
                     "params": {
                         "protocolVersion": PROTOCOL_VERSION,
                         "capabilities": {},
-                        "clientInfo": {"name": "macai-mcpfs", "version": "0.1.0"},
+                        "clientInfo": {"name": "righthand-mcpfs", "version": "0.1.0"},
                     },
                 }
             )

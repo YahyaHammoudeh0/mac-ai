@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Re-transcribe and re-summarize a recorded meeting: macai-reprocess <session dir under ~/Documents/Meetings/.audio>
+# Re-transcribe and re-summarize a recorded meeting: righthand-reprocess <session dir under ~/Documents/Meetings/.audio>
 set -e
-d=${1:?usage: macai-reprocess <session dir>}
+d=${1:?usage: righthand-reprocess <session dir>}
 d=${d:A}
 # the previous note is replaced (its title, and so its file name, may change)
 old=$(/usr/bin/python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('note') or '')" "$d/done.json" 2>/dev/null || true)

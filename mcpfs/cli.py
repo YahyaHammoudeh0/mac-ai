@@ -351,7 +351,7 @@ def cmd_mount(argv: list[str]) -> int:
     if daemonize:
         # Relaunch without --daemon in background, wait until socket answers status
         fg_argv = [a for a in argv if a not in ("--daemon", "-d")]
-        log_dir = Path.home() / "Library" / "Logs" / "mac-ai"
+        log_dir = Path.home() / "Library" / "Logs" / "righthand"
         log_dir.mkdir(parents=True, exist_ok=True)
         log = open(log_dir / "mcpfs.log", "ab")
         subprocess.Popen(

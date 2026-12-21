@@ -1,5 +1,5 @@
-# macai: platform=darwin role=hub
-"""What MacAI is connected to, for the Connections section of Settings: GitHub, note folders, what the meeting
+# righthand: platform=darwin role=hub
+"""What Righthand is connected to, for the Connections section of Settings: GitHub, note folders, what the meeting
 copilot may read, whether the profile is filled in, and browsers that have page scripts switched off.
 Everything here can be done from the app; nobody should need a terminal or a config file for it."""
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _github() -> dict:
 
 
 def github_enabled() -> bool:
-    """Has he said MacAI may read his GitHub? (Set up before this switch existed: an account named in config.)"""
+    """Has he said Righthand may read his GitHub? (Set up before this switch existed: an account named in config.)"""
     cfg = core.config()
     return bool(cfg.get("github_enabled", bool(cfg.get("github_account"))))
 
@@ -74,7 +74,7 @@ def github_off() -> dict:
 
 def github_login() -> dict:
     """Start GitHub's own sign-in for this Mac (`gh auth login`): it gives a one-time code to type in at
-    github.com/login/device, and finishes by itself once he has. MacAI only ever reads from GitHub.
+    github.com/login/device, and finishes by itself once he has. Righthand only ever reads from GitHub.
     Already signed in (many developers are): pressing Connect is his yes, and nothing more is needed."""
     gh = gh_path()
     if not gh:
@@ -187,14 +187,14 @@ def reload_tools() -> int:
 
 
 def _assistant() -> dict:
-    """What Ask MacAI runs on when it has a model of its own (MACAI_ASSISTANT_LLM_URL): Settings must say where
+    """What Ask Righthand runs on when it has a model of its own (RIGHTHAND_ASSISTANT_URL): Settings must say where
     his questions and his screen go. Empty when the island uses the same model as everything else."""
     from urllib.parse import urlsplit
     url, scope = core.ASSISTANT_LLM_URL, "assistant"
     if not url:
         # the adapter on this Mac as the model for everything: the same cost figure is worth showing
-        url, scope = os.environ.get("MACAI_LLM_CLOUD_URL", "").strip(), "all"
-        if urlsplit(url).hostname not in ("127.0.0.1", "localhost", "::1") or not os.environ.get("MACAI_CLAUDE_MODEL"):
+        url, scope = os.environ.get("RIGHTHAND_LLM_CLOUD_URL", "").strip(), "all"
+        if urlsplit(url).hostname not in ("127.0.0.1", "localhost", "::1") or not os.environ.get("RIGHTHAND_ASSISTANT_VIA"):
             return {}
     u = urlsplit(url)
     out = {"host": u.hostname or "", "up": False, "scope": scope}
@@ -203,9 +203,11 @@ def _assistant() -> dict:
             h = json.loads(r.read())
         out.update(up=True, model=str(h.get("model") or ""), key=bool(h.get("key", True)),
                    spent_usd=h.get("spent_usd"), requests=h.get("requests"), since=h.get("since"),
-                   via=str(h.get("via") or ""), plan=str(h.get("plan") or ""))  # via "subscription": his Claude plan, nothing billed
+                   via=str(h.get("via") or ""), plan=str(h.get("plan") or ""), tool=str(h.get("tool") or ""))  # via "subscription": his Claude plan, nothing billed
         if str(h.get("model") or "").startswith("claude-"):
             out["service"] = "Anthropic"
+        elif h.get("tool") == "codex":
+            out["service"] = "OpenAI"
     except (OSError, ValueError):
         pass
     return out
@@ -214,7 +216,7 @@ def _assistant() -> dict:
 def status() -> dict:
     profile = core.user_profile()
     browsers = []
-    gui = sys.modules.get("macai_tools_gui")
+    gui = sys.modules.get("righthand_tools_gui")
     if gui is not None:
         for bundle, at in getattr(gui, "JS_OFF", {}).items():
             if time.time() - at < 3600:

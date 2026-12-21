@@ -4,5 +4,5 @@ __pycache__/
 app/build/
 *.bak-*
 .DS_Store
-bin/macai-post
+bin/righthand-post
 .venv-llm/

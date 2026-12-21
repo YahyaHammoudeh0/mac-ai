@@ -1,6 +1,6 @@
-"""Stdio MCP bridge for MacAI's agent tools (http://127.0.0.1:8753).
+"""Stdio MCP bridge for Righthand's agent tools (http://127.0.0.1:8753).
 
-Exposes every tool registered on the MacAI hub (GitHub, meetings, Obsidian notes, Mac actions, and
+Exposes every tool registered on the Righthand hub (GitHub, meetings, Obsidian notes, Mac actions, and
 online remote nodes such as a Linux laptop) as a standard MCP server so mcpfs (or any MCP client) can mount it.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-AGENT_URL = os.environ.get("MACAI_AGENT_URL", "http://127.0.0.1:8753").rstrip("/")
+AGENT_URL = os.environ.get("RIGHTHAND_AGENT_URL", "http://127.0.0.1:8753").rstrip("/")
 PROTOCOL_VERSION = "2025-03-26"
 
 
@@ -54,13 +54,13 @@ def main() -> None:
             _reply(rid, {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "macai-tools", "version": "0.1.0"},
+                "serverInfo": {"name": "righthand-tools", "version": "0.1.0"},
             })
         elif method == "tools/list":
             try:
                 raw_tools = _http("/tools", timeout=10.0)
             except Exception as e:  # noqa: BLE001
-                _reply(rid, error={"code": -32000, "message": f"macai agent unavailable: {e}"})
+                _reply(rid, error={"code": -32000, "message": f"righthand agent unavailable: {e}"})
                 continue
             tools = []
             for t in raw_tools:

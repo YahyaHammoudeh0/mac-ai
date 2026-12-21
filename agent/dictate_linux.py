@@ -1,10 +1,10 @@
-"""MacAI live-streaming hold-to-talk dictation daemon for Linux (GNOME/Wayland). Stdlib only.
+"""Righthand live-streaming hold-to-talk dictation daemon for Linux (GNOME/Wayland). Stdlib only.
 
 Zero keyboard grabbing (read-only passive evdev observer only — never uses EVIOCGRAB):
-  - Right Alt is remapped at the kernel/udev hwdb level (90-macai-ralt-f24.hwdb) to inert KEY_F24 (194)
+  - Right Alt is remapped at the kernel/udev hwdb level (90-righthand-ralt-f24.hwdb) to inert KEY_F24 (194)
     so holding Right Alt sets zero modifier bits in GNOME while every other key stays 100% native.
   - Hold Right Alt -> shows floating "Listening" pill (dictate_hud_linux.py), streams 16 kHz mono PCM
-    every ~0.3 s to the MacAI hub's /speech/dictate/stream (Qwen3-ASR on your Mac), and types/pastes
+    every ~0.3 s to the Righthand hub's /speech/dictate/stream (Qwen3-ASR on your Mac), and types/pastes
     confirmed words live as you speak (Backspace + wl-copy + Shift+Insert, works for Arabic + English
     regardless of active US/Arabic keyboard layout).
   - Release Right Alt -> switches pill to "Transcribing", sends final 150 ms tail, applies final diff,
@@ -31,10 +31,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
-HUB = os.environ.get("MACAI_HUB", "").rstrip("/")  # the Mac that runs MacAI, e.g. http://my-mac.my-tailnet.ts.net
-MIC_SOURCE = os.environ.get("MACAI_MIC_SOURCE", "@DEFAULT_SOURCE@")
-CLEAN = os.environ.get("MACAI_DICTATE_CLEAN", "0")
-PID_FILE = Path("/tmp/macai-dictate.pid")
+HUB = os.environ.get("RIGHTHAND_HUB", "").rstrip("/")  # the Mac that runs Righthand, e.g. http://my-mac.my-tailnet.ts.net
+MIC_SOURCE = os.environ.get("RIGHTHAND_MIC_SOURCE", "@DEFAULT_SOURCE@")
+CLEAN = os.environ.get("RIGHTHAND_DICTATE_CLEAN", "0")
+PID_FILE = Path("/tmp/righthand-dictate.pid")
 MAX_RECORD_S = 120
 HOLD_HUD_DELAY_S = 0.20
 MIN_HOLD_S = 0.25
@@ -52,9 +52,9 @@ EV_SYN, EV_KEY = 0x00, 0x01
 KEY_BACKSPACE = 14
 KEY_LEFTSHIFT = 42
 KEY_INSERT = 110
-KEY_F24 = 194  # Right Alt remapped via /etc/udev/hwdb.d/90-macai-ralt-f24.hwdb
+KEY_F24 = 194  # Right Alt remapped via /etc/udev/hwdb.d/90-righthand-ralt-f24.hwdb
 
-TRIGGER_KEYS = {int(x) for x in os.environ.get("MACAI_DICTATE_KEYS", str(KEY_F24)).split(",") if x.strip()}
+TRIGGER_KEYS = {int(x) for x in os.environ.get("RIGHTHAND_DICTATE_KEYS", str(KEY_F24)).split(",") if x.strip()}
 EVENT_FMT = "qqHHi"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
 
@@ -123,7 +123,7 @@ class UInputPaster:
         fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
         for k in range(1, 248):
             fcntl.ioctl(self.fd, UI_SET_KEYBIT, k)
-        setup = struct.pack("HHHH80sI", 0x03, 0x1234, 0x5678, 1, b"MacAI Dictation", 0)
+        setup = struct.pack("HHHH80sI", 0x03, 0x1234, 0x5678, 1, b"Righthand Dictation", 0)
         fcntl.ioctl(self.fd, UI_DEV_SETUP, setup)
         fcntl.ioctl(self.fd, UI_DEV_CREATE)
         time.sleep(0.15)
@@ -163,7 +163,7 @@ class UInputPaster:
 
 
 class Capture:
-    """In-memory streaming 16 kHz mono s16le capture via parec (ignored by macai-recorder)."""
+    """In-memory streaming 16 kHz mono s16le capture via parec (ignored by righthand-recorder)."""
 
     def __init__(self, source: str) -> None:
         self.buf = bytearray()
@@ -172,7 +172,7 @@ class Capture:
         self.proc = subprocess.Popen(
             [
                 "parec",
-                "--client-name=macai-dictate",
+                "--client-name=righthand-dictate",
                 f"--device={source}",
                 "--format=s16le",
                 "--rate=16000",
@@ -248,11 +248,11 @@ class HubStream:
         return None
 
 
-# Clipboard through the macai-hud GNOME Shell extension. wl-copy/wl-paste open a hidden
+# Clipboard through the righthand-hud GNOME Shell extension. wl-copy/wl-paste open a hidden
 # window on GNOME (no data-control protocol), which flashes in the dock on every call.
 # Falls back to wl-clipboard if the extension isn't loaded.
 _SHELL_CLIP = ["busctl", "--user", "--json=short", "--", "call",
-               "org.gnome.Shell", "/app/macai/Hud", "app.macai.Hud"]
+               "org.gnome.Shell", "/app/righthand/Hud", "app.righthand.Hud"]
 
 
 def _wl_paste() -> bytes | None:
@@ -315,7 +315,7 @@ def _wl_copy(data: bytes, *, primary: bool = False, timeout: float = 2.0) -> boo
 
 
 class StreamingSession:
-    """One live-streaming dictation session — mirrors MacAI.swift's liveTick / applyLive."""
+    """One live-streaming dictation session — mirrors Righthand.swift's liveTick / applyLive."""
 
     def __init__(self, paster: UInputPaster, hud: HUDClient) -> None:
         self.paster = paster
@@ -440,7 +440,7 @@ def _typing_keyboard_paths() -> list[str]:
         b = os.path.basename(p)
         name_p = Path(f"/sys/class/input/{b}/device/name")
         name = name_p.read_text(errors="ignore").strip() if name_p.exists() else ""
-        if name == "MacAI Dictation":
+        if name == "Righthand Dictation":
             continue
         ev_p = Path(f"/sys/class/input/{b}/device/capabilities/ev")
         rel_p = Path(f"/sys/class/input/{b}/device/capabilities/rel")
@@ -494,7 +494,7 @@ def main() -> None:
     # Read-only passive evdev observer (NEVER uses EVIOCGRAB)
     fds: dict[int, str] = {}
     last_scan = 0.0
-    log(f"mac-ai passive live-streaming dictation ready (hub {HUB}, source={MIC_SOURCE}, keys={sorted(TRIGGER_KEYS)}, pid={os.getpid()})")
+    log(f"righthand passive live-streaming dictation ready (hub {HUB}, source={MIC_SOURCE}, keys={sorted(TRIGGER_KEYS)}, pid={os.getpid()})")
     try:
         while not stop.is_set():
             now = time.monotonic()

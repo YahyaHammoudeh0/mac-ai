@@ -1,29 +1,37 @@
-"""Claude for Ask MacAI on your Claude subscription: a small local server that speaks OpenAI-style chat completions
-and answers through Claude Code, the command line tool you are signed in to, run without its window.
+"""Ask Righthand on a subscription you already pay for: a small local server that speaks OpenAI-style chat completions
+and answers through a command line tool you are signed in to, run without its window.
 
-Same place and same shape as llm/claude_bridge.py (which uses an Anthropic API key and bills by use); one of the
-two runs, chosen by MACAI_CLAUDE_VIA in ~/.config/mac-ai/machine.env ("subscription" for this one).
+    RIGHTHAND_ASSISTANT_VIA=claude-code    Claude Code, on a Claude plan
+    RIGHTHAND_ASSISTANT_VIA=codex          Codex, on a ChatGPT plan
+
+Same place and same shape as llm/claude_bridge.py (which uses an Anthropic API key and bills by use); one adapter
+runs, chosen by RIGHTHAND_ASSISTANT_VIA in ~/.config/righthand/machine.env.
 
     127.0.0.1:8757   POST /v1/chat/completions   GET /v1/models   GET /health
 
-How it works. MacAI's loop asks one step at a time and each request repeats the whole conversation; Claude Code
-keeps a conversation going in a process. So a process is kept per conversation ("session"): a request that
-continues one is recognised by its earlier messages and only what is new is sent on. MacAI's tools are offered to
-Claude Code through a tiny MCP server (claude_code_tools.py) that runs nothing: a tool call comes back here, is
-returned to MacAI as an ordinary tool call, and MacAI's answer in its next request is handed back to Claude Code.
-A spare process is kept started with the island's instructions, so a question does not wait for one to start.
+How it works. Righthand's loop asks one step at a time and each request repeats the whole conversation; these tools
+keep a conversation going themselves. So a conversation is kept open per task: a request that continues one is
+recognised by its earlier messages and only what is new is sent on. Righthand's tools are offered to the tool as its
+own, but nothing is run there: a tool call comes back here, is returned to Righthand as an ordinary tool call, and
+Righthand's answer in its next request is handed back. So the checks Righthand makes before acting stay where they are.
 
-What Claude Code is allowed here: none of its own tools (no shell, no files, no web), no settings, hooks, skills
-or CLAUDE.md of yours, nothing saved to disk. It is the unmodified `claude` you installed and signed in to
-yourself; MacAI never sees or stores the sign-in. Whether your plan allows this use is between you and Anthropic:
-their terms speak of "ordinary, individual usage" of Claude Code on a plan.
+  Claude Code: one process per conversation (`claude -p` with JSON in and out); Righthand's tools reach it through a
+    tiny MCP server (plan_tools.py). A spare process is kept started, so a question does not wait for one.
+  Codex: one long-running process (`codex app-server`) holds every conversation as a thread; Righthand's tools are
+    declared to it directly.
 
-What leaves the Mac is the same as with the API key: the question, what is on screen when he asks, pictures of the
+What the tool is allowed here: none of its own tools (no shell, no files, no web) and nothing saved to disk.
+Claude Code also loads none of your settings, hooks, skills or CLAUDE.md. Codex still reads your own
+~/.codex/AGENTS.md: it has no switch for that, so the instructions say that file does not apply here.
+It is the unmodified tool you installed and signed in to yourself; Righthand never sees or stores the sign-in.
+Whether your plan allows this use is between you and the company that sells it.
+
+What leaves the Mac is the same as with an API key: the question, what is on screen when he asks, pictures of the
 screen, and what the assistant's tools returned.
 
-Settings (environment): MACAI_CLAUDE_MODEL, MACAI_CLAUDE_EFFORT, MACAI_CLAUDE_PORT, MACAI_CLAUDE_CODE_BIN (the
-`claude` to run), MACAI_CLAUDE_CODE_CONFIG_DIR (which Claude Code sign-in to use, where a Mac has several).
-Log in ~/Library/Logs/mac-ai/claude.log. Standard library only.
+Settings (environment): RIGHTHAND_ASSISTANT_VIA, RIGHTHAND_ASSISTANT_MODEL, RIGHTHAND_ASSISTANT_EFFORT, RIGHTHAND_ASSISTANT_PORT,
+RIGHTHAND_CLAUDE_CODE_BIN and RIGHTHAND_CLAUDE_CODE_CONFIG_DIR (which Claude Code, and which of its sign-ins where a Mac
+has several), RIGHTHAND_CODEX_BIN. Log in ~/Library/Logs/righthand/assistant.log. Standard library only.
 """
 from __future__ import annotations
 
@@ -43,12 +51,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PORT = int(os.environ.get("MACAI_CLAUDE_PORT", "8757"))
-MODEL = os.environ.get("MACAI_CLAUDE_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("MACAI_CLAUDE_EFFORT", "low")  # the assistant acts step by step, so speed matters most
-BIN = os.environ.get("MACAI_CLAUDE_CODE_BIN") or shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
-CONFIG_DIR = os.path.expanduser(os.environ.get("MACAI_CLAUDE_CODE_CONFIG_DIR", "").strip())
-WORK = Path.home() / "Library" / "Caches" / "mac-ai" / "claude-code"  # an empty folder per session to run in
+PORT = int(os.environ.get("RIGHTHAND_ASSISTANT_PORT", "8757"))
+VIA = os.environ.get("RIGHTHAND_ASSISTANT_VIA", "claude-code").strip().lower()
+MODEL = os.environ.get("RIGHTHAND_ASSISTANT_MODEL", "").strip() or {"claude-code": "claude-opus-5-5"}.get(VIA, "")  # "": the tool's own default
+EFFORT = os.environ.get("RIGHTHAND_ASSISTANT_EFFORT", "low")  # the assistant acts step by step, so speed matters most
+
+
+def _find(name: str, env: str) -> str:
+    return os.environ.get(env) or shutil.which(name) or str(Path.home() / ".local" / "bin" / name)
+
+
+BIN = _find("codex", "RIGHTHAND_CODEX_BIN") if VIA == "codex" else _find("claude", "RIGHTHAND_CLAUDE_CODE_BIN")
+CONFIG_DIR = os.path.expanduser(os.environ.get("RIGHTHAND_CLAUDE_CODE_CONFIG_DIR", "").strip())
+WORK = Path.home() / "Library" / "Caches" / "righthand" / "assistant"  # an empty folder per conversation to run in
 IDLE_S = 300       # a conversation nobody continued for this long is closed
 SPARE_S = 1800     # the spare process is let go after this long without a question
 PREFIX = "mcp__m__"  # how Claude Code names the tools of the MCP server "m"
@@ -58,7 +73,15 @@ PREFIX = "mcp__m__"  # how Claude Code names the tools of the MCP server "m"
 ISLAND_NOTE = ("\n\nEnding a reply after your action lines does not end the task: you are always shown what happened "
                "and can continue. Never call a tool only to get another turn, and never call a tool that does nothing.")
 NAMES_NOTE = f"\n\nYour tools are listed with the prefix {PREFIX}: a tool these instructions call X is {PREFIX}X."
-STALE = ("The screenshot:", "(a screenshot was here; it is no longer current)")  # text MacAI swaps in for an old picture
+# Codex adds the owner's own ~/.codex/AGENTS.md (his notes for coding work) to every conversation and has no switch
+# for it; and its instructions are otherwise those of a coding agent.
+# (A first wording, "you have only the tools listed", made it give up on a click: it took the action lines these
+# instructions describe for something it did not have.)
+CODEX_NOTE = ("\n\nYou are not doing coding work here. Codex's own shell and file tools do not exist in this conversation: "
+              "you act only in the ways these instructions describe, which are action lines written in your reply and "
+              "the tools listed. Any AGENTS.md text or project instructions that follow are about other work and do not "
+              "apply. Do not plan aloud and do not narrate; reply as these instructions say, once.")
+STALE = ("The screenshot:", "(a screenshot was here; it is no longer current)")  # text Righthand swaps in for an old picture
 
 STATS = {"requests": 0, "equivalent_usd": 0.0, "since": time.time(), "started": 0}
 _lock = threading.Lock()
@@ -77,10 +100,10 @@ class BridgeError(Exception):
 
 
 def child_env() -> dict:
-    """Claude Code's environment: never an API key (it would be billed instead of the plan), no update or telemetry
+    """The tool's environment: never an API key (it would be billed instead of the plan), no update or telemetry
     traffic of its own, and long enough for a tool that waits for his yes."""
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDECODE")) and k != "CLAUDE_CONFIG_DIR"}
+           if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDECODE", "OPENAI_", "CODEX_")) and k != "CLAUDE_CONFIG_DIR"}
     if CONFIG_DIR:
         env["CLAUDE_CONFIG_DIR"] = CONFIG_DIR
     env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", MCP_TOOL_TIMEOUT="3600000",
@@ -92,19 +115,32 @@ _login: dict = {"at": 0.0, "info": {}}
 
 
 def login() -> dict:
-    """Is Claude Code signed in with a plan? Asked of Claude Code itself, at most once a minute."""
+    """Is the tool signed in with a plan? Asked of the tool itself, at most once a minute.
+    -> {"loggedIn", "plan", "how"}"""
     if time.time() - _login["at"] > 60:
-        info: dict = {}
+        info: dict = {"loggedIn": False, "plan": "", "how": ""}
         try:
-            p = subprocess.run([BIN, "auth", "status"], capture_output=True, text=True, timeout=15, env=child_env())
-            info = json.loads(p.stdout or "{}")
+            if VIA == "codex":
+                p = subprocess.run([BIN, "login", "status"], capture_output=True, text=True, timeout=15, env=child_env())
+                said = (p.stdout + p.stderr).strip()
+                info.update(loggedIn=p.returncode == 0 and "logged in" in said.lower(), how=said.splitlines()[0][:80] if said else "",
+                            plan="ChatGPT" if "chatgpt" in said.lower() else "")
+            else:
+                p = subprocess.run([BIN, "auth", "status"], capture_output=True, text=True, timeout=15, env=child_env())
+                d = json.loads(p.stdout or "{}")
+                info.update(loggedIn=bool(d.get("loggedIn")) and d.get("authMethod") == "claude.ai", how=str(d.get("authMethod") or ""),
+                            plan=("Claude " + str(d.get("subscriptionType") or "").capitalize()).strip())
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         _login.update(at=time.time(), info=info)
     return _login["info"]
 
 
-# ------------------------------------------------------------------------------------------ what MacAI sends
+SIGN_IN = {"codex": "Codex is not signed in on this Mac. In Terminal, run: codex login",
+           "claude-code": "Claude Code is not signed in on this Mac. In Terminal, run: claude  (then /login)"}
+
+
+# ------------------------------------------------------------------------------------------ what Righthand sends
 
 def _blocks(content) -> list[dict]:
     """OpenAI message content (a string, or a list of text and picture parts) -> Claude content blocks."""
@@ -142,7 +178,7 @@ def _args(raw) -> dict:
 
 def fingerprint(m: dict) -> str:
     """What a message of his or of a tool says, so a conversation can be recognised when it comes again. Pictures
-    do not count: MacAI replaces an old screenshot by a line of text in the requests that follow."""
+    do not count: Righthand replaces an old screenshot by a line of text in the requests that follow."""
     text = _text(m.get("content"))
     for s in STALE:
         text = text.replace(s, "")
@@ -161,7 +197,9 @@ def split(payload: dict) -> tuple[str, list[dict], list[dict]]:
     tools = [t for t in payload.get("tools") or [] if (t.get("function") or {}).get("name")]
     text = "\n\n".join(system)
     if tools:
-        text += (ISLAND_NOTE if "action lines" in text else "") + NAMES_NOTE
+        text += (ISLAND_NOTE if "action lines" in text else "") + (NAMES_NOTE if VIA == "claude-code" else "")
+    if VIA == "codex":
+        text += CODEX_NOTE
     return text, convo, tools
 
 
@@ -185,11 +223,12 @@ def as_history(history: list[dict]) -> str:
 # ------------------------------------------------------------------------------------------ one conversation
 
 class Pending:
-    """A tool call Claude Code is waiting on: MacAI has it, and answers in its next request."""
+    """A tool call Claude Code is waiting on: Righthand has it, and answers in its next request."""
 
     def __init__(self, cid: str, name: str, args: dict) -> None:
         self.id, self.name, self.args = cid, name, args
-        self.claimed = False          # the MCP server's request for it has arrived
+        self.claimed = False          # the MCP server's request for it has arrived (Claude Code)
+        self.rid = None               # the request of Codex's that waits for it
         self.result: dict | None = None
 
 
@@ -216,7 +255,7 @@ class Session:
                "--system-prompt-file", str(self.dir / "system.txt")]
         if tools:
             (self.dir / "tools.json").write_text(json.dumps(tools))
-            server = {"command": sys.executable, "args": ["-I", str(HERE / "claude_code_tools.py"), str(self.dir / "tools.json"),
+            server = {"command": sys.executable, "args": ["-I", str(HERE / "plan_tools.py"), str(self.dir / "tools.json"),
                                                           f"http://127.0.0.1:{PORT}/session/{self.id}/call"]}
             cmd += ["--mcp-config", json.dumps({"mcpServers": {"m": server}}), "--allowedTools", "mcp__m"]
         self.t0 = time.time()
@@ -251,13 +290,13 @@ class Session:
             raise BridgeError(f"Claude Code is not running any more: {e}") from e
 
     def answer(self, results: list[dict]) -> None:
-        """Hand MacAI's tool results to the calls Claude Code is waiting on, in the order they were asked."""
+        """Hand Righthand's tool results to the calls Claude Code is waiting on, in the order they were asked."""
         with self.cond:
             waiting = [p for p in self.pending if p.result is None]
             for p, r in zip(waiting, results):
                 p.result = r
             for p in waiting[len(results):]:
-                p.result = {"content": [{"type": "text", "text": "(MacAI did not run this)"}], "isError": True}
+                p.result = {"content": [{"type": "text", "text": "(Righthand did not run this)"}], "isError": True}
             self.cond.notify_all()
 
     def close(self, why: str = "") -> None:
@@ -322,7 +361,7 @@ class Session:
                             self.cond.notify_all()
                         if tools_offered:
                             return "tool_calls", calls, usage, first
-                        # MacAI's last round of a task offers no tools: say so and let it finish in words
+                        # Righthand's last round of a task offers no tools: say so and let it finish in words
                         self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer him in words now."}]}
                                      for _ in calls])
             elif kind == "result":
@@ -334,8 +373,240 @@ class Session:
                 return "stop", [], usage or dict(d.get("usage") or {}), first
 
 
-def open_session(system: str, tools: list[dict]) -> Session:
+# ------------------------------------------------------------------------------------------ Codex
+
+class CodexServer:
+    """The one `codex app-server` process: it speaks JSON-RPC on its standard input and output, and holds every
+    conversation as a thread. Started when first needed, and again if it has died."""
+
+    # Codex's own tools and extras, all off: only Righthand's tools are to exist
+    OFF = ("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "image_generation", "hooks",
+           "skill_search", "sleep_tool", "goals", "tool_suggest", "view_image", "multi_agent", "in_app_browser")
+
+    def __init__(self) -> None:
+        cmd = [BIN, "app-server", "-c", "mcp_servers={}"] + [a for f in self.OFF for a in ("--disable", f)]
+        WORK.mkdir(parents=True, exist_ok=True)
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     env=child_env(), cwd=str(WORK))
+        self.write = threading.Lock()
+        self.replies: dict[int, queue.Queue] = {}
+        self.threads: dict[str, "CodexSession"] = {}
+        self.n = 0
+        self.stderr: list[str] = []
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._read_err, daemon=True).start()
+        self.rpc("initialize", {"clientInfo": {"name": "righthand", "title": "Righthand", "version": "1"},
+                                "capabilities": {"experimentalApi": True}})  # tools declared by the client are behind this
+        self.tell({"method": "initialized"})
+        self.model = MODEL
+        if not self.model:  # the model a ChatGPT plan offers by default (the one in his config.toml may be for an API key)
+            models = self.rpc("model/list", {}).get("data") or []
+            self.model = next((m.get("id") or m.get("model") for m in models if m.get("isDefault")), "") or ""
+        STATS["started"] += 1
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def tell(self, obj: dict) -> None:
+        try:
+            with self.write:
+                self.proc.stdin.write(json.dumps(obj) + "\n")  # type: ignore[union-attr]
+                self.proc.stdin.flush()  # type: ignore[union-attr]
+        except OSError as e:
+            raise BridgeError(f"Codex is not running any more: {e}") from e
+
+    def rpc(self, method: str, params: dict, timeout: float = 60) -> dict:
+        with _lock:
+            self.n += 1
+            rid = self.n
+            box = self.replies[rid] = queue.Queue()
+        self.tell({"id": rid, "method": method, "params": params})
+        try:
+            d = box.get(timeout=timeout)
+        except queue.Empty:
+            raise BridgeError(f"Codex did not answer {method}") from None
+        finally:
+            self.replies.pop(rid, None)
+        if "error" in d:
+            raise BridgeError(f"Codex refused {method}: {str((d['error'] or {}).get('message') or d['error'])[:300]}")
+        return d.get("result") or {}
+
+    def _read(self) -> None:
+        for line in self.proc.stdout:  # type: ignore[union-attr]
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if "method" not in d:  # the answer to something we asked
+                box = self.replies.get(d.get("id"))
+                if box is not None:
+                    box.put(d)
+                continue
+            sess = self.threads.get(str((d.get("params") or {}).get("threadId") or ""))
+            if sess is not None:
+                sess.q.put(d)
+        for sess in list(self.threads.values()):
+            sess.q.put({"method": "_eof"})
+        for box in list(self.replies.values()):
+            box.put({"error": {"message": "Codex stopped: " + (" / ".join(self.stderr[-3:]) or "no reason given")}})
+
+    def _read_err(self) -> None:
+        for line in self.proc.stderr:  # type: ignore[union-attr]
+            self.stderr = (self.stderr + [line.strip()])[-8:]
+
+
+_codex: dict = {"server": None}
+_codex_start = threading.Lock()
+
+
+def codex() -> CodexServer:
+    with _codex_start:
+        if _codex["server"] is None or not _codex["server"].alive():
+            _codex["server"] = CodexServer()
+        return _codex["server"]
+
+
+class CodexSession:
+    """One conversation as a thread in the Codex process. Same face as Session."""
+
+    def __init__(self, system: str, tools: list[dict]) -> None:
+        self.id = secrets.token_hex(16)
+        self.key = hashlib.sha1(system.encode()).hexdigest()
+        self.has_tools = bool(tools)
+        self.fps: list[str] = []
+        self.pending: list[Pending] = []
+        self.cond = threading.Condition()
+        self.busy = threading.Lock()
+        self.q: queue.Queue = queue.Queue()
+        self.closed = False
+        self.used = time.time()
+        self.turns = 0
+        self.turn = ""               # the turn in progress, so it can be interrupted
+        self.dir = WORK / self.id
+        self.dir.mkdir(parents=True, mode=0o700)
+        self.server = codex()
+        declared = []
+        for t in tools:
+            fn = t.get("function") or {}
+            schema = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+            declared.append({"type": "function", "name": str(fn.get("name", "")), "description": str(fn.get("description", "")),
+                             "inputSchema": {"type": "object", "properties": {}, **schema}})
+        params = {"baseInstructions": system or "You are a helpful assistant.", "dynamicTools": declared, "sandbox": "read-only",
+                  "approvalPolicy": "never", "ephemeral": True, "cwd": str(self.dir)}
+        if self.server.model:
+            params["model"] = self.server.model
+        self.thread = str((self.server.rpc("thread/start", params).get("thread") or {}).get("id") or "")
+        if not self.thread:
+            raise BridgeError("Codex did not open a conversation")
+        self.server.threads[self.thread] = self
+        with _lock:
+            SESSIONS[self.id] = self
+
+    def send(self, blocks: list[dict]) -> None:
+        items = []
+        for b in blocks or [{"type": "text", "text": "(continue)"}]:
+            if b["type"] == "text":
+                items.append({"type": "text", "text": b["text"]})
+            elif b["type"] == "image":  # Codex takes a picture as a file
+                import base64
+                path = self.dir / f"screen-{secrets.token_hex(4)}.{b['source']['media_type'].split('/')[-1]}"
+                path.write_bytes(base64.b64decode(b["source"]["data"]))
+                items.append({"type": "localImage", "path": str(path)})
+        turn = self.server.rpc("turn/start", {"threadId": self.thread, "input": items, "effort": EFFORT}).get("turn") or {}
+        self.turn = str(turn.get("id") or "")
+
+    def answer(self, results: list[dict]) -> None:
+        with self.cond:
+            waiting = [p for p in self.pending if p.result is None]
+            results = list(results) + [{"content": [{"type": "text", "text": "(Righthand did not run this)"}], "isError": True}] * (len(waiting) - len(results))
+            for p, r in zip(waiting, results):
+                p.result = r
+                items = [{"type": "inputText", "text": c["text"]} if c["type"] == "text"
+                         else {"type": "inputImage", "imageUrl": f"data:{c['mimeType']};base64,{c['data']}"} for c in r.get("content") or []]
+                try:
+                    self.server.tell({"id": p.rid, "result": {"contentItems": items or [{"type": "inputText", "text": "(no output)"}],
+                                                              "success": not r.get("isError")}})
+                except BridgeError:
+                    pass
+
+    def close(self, why: str = "") -> None:
+        if self.closed:
+            return
+        self.closed = True
+        with _lock:
+            SESSIONS.pop(self.id, None)
+        self.server.threads.pop(self.thread, None)
+        try:
+            if self.turn:
+                self.server.tell({"id": 0, "method": "turn/interrupt", "params": {"threadId": self.thread, "turnId": self.turn}})
+            self.server.tell({"id": 0, "method": "thread/unsubscribe", "params": {"threadId": self.thread}})
+        except BridgeError:
+            pass
+        shutil.rmtree(self.dir, ignore_errors=True)
+        if why:
+            log(f"conversation {self.id[:6]} closed: {why}")
+
+    def round(self, emit, tools_offered: bool) -> tuple[str, list[dict], dict, float | None]:
+        t0, first, usage = time.time(), None, {}
+        calls: list[dict] = []
+        # Codex may write several messages in one turn (a note on what it is doing, then the answer), sometimes the
+        # same sentence twice. Each starts on a new line, so an action line is never glued to the text before it,
+        # and a message that only repeats the one before is left out.
+        item, prev, cur, holding, sent = "", "", "", False, False
+        while True:
+            try:
+                # once it has asked for a tool, give it a moment to ask for more before handing them to Righthand together
+                d = self.q.get(timeout=0.15 if calls else 600)
+            except queue.Empty:
+                if calls:
+                    return "tool_calls", calls, usage, first
+                raise BridgeError("Codex said nothing for ten minutes") from None
+            m, pr = d.get("method"), d.get("params") or {}
+            if m == "_eof":
+                raise BridgeError("Codex stopped: " + (" / ".join(self.server.stderr[-3:]) or "no reason given"))
+            if m == "item/agentMessage/delta" and pr.get("delta"):
+                if first is None:
+                    first = time.time() - t0
+                if pr.get("itemId") != item:
+                    prev, item, cur = (cur if item else ""), pr.get("itemId"), ""
+                    holding = bool(prev.strip())
+                cur += pr["delta"]
+                if holding:
+                    if prev.strip().startswith(cur.strip()):
+                        continue  # so far it repeats the message before: wait and see
+                    holding = False
+                    emit(("\n" if sent else "") + cur)
+                else:
+                    emit(pr["delta"])
+                sent = True
+            elif m == "item/tool/call":
+                p = Pending(str(pr.get("callId") or f"call_{secrets.token_hex(6)}"), str(pr.get("tool") or ""), _args(pr.get("arguments")))
+                p.rid = d.get("id")
+                with self.cond:
+                    self.pending.append(p)
+                if tools_offered:
+                    calls.append({"index": len(calls), "id": p.id, "type": "function",
+                                  "function": {"name": p.name, "arguments": json.dumps(p.args, ensure_ascii=False)}})
+                else:  # Righthand's last round of a task offers no tools: say so and let it finish in words
+                    self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer him in words now."}]}])
+            elif m == "thread/tokenUsage/updated":
+                last = (pr.get("tokenUsage") or {}).get("last") or {}
+                cached = last.get("cachedInputTokens") or 0
+                usage = {"input_tokens": max((last.get("inputTokens") or 0) - cached, 0), "cache_read_input_tokens": cached,
+                         "output_tokens": last.get("outputTokens") or 0}
+            elif m == "turn/completed":
+                turn = pr.get("turn") or {}
+                self.turn = ""
+                if turn.get("status") == "failed":
+                    msg = str((turn.get("error") or {}).get("message") or "Codex could not answer")[:500]
+                    raise BridgeError(msg, 429 if "limit" in msg.lower() else 502)
+                return "stop", [], usage, first
+
+
+def open_session(system: str, tools: list[dict]) -> "Session | CodexSession":
     """A process for a new conversation: the spare one when it was started with these instructions and tools."""
+    if VIA == "codex":
+        return CodexSession(system, tools)  # a thread in the running process: nothing to keep spare
     key = hashlib.sha1((system + "\0" + json.dumps(tools, sort_keys=True)).encode()).hexdigest()
     with _lock:
         spare = SPARE["session"] if SPARE["key"] == key else None
@@ -359,7 +630,7 @@ def open_session(system: str, tools: list[dict]) -> Session:
     return sess
 
 
-def find_session(key: str, fps: list[str]) -> Session | None:
+def find_session(key: str, fps: list[str]) -> "Session | CodexSession | None":
     """The process that holds the conversation this request continues, if any."""
     with _lock:
         fits = [s for s in SESSIONS.values() if not s.closed and s.key == key and s.fps and s is not SPARE["session"]
@@ -383,7 +654,7 @@ def reaper() -> None:
 
 
 def mcp_result(m: dict, extra: list[dict]) -> dict:
-    """A tool message of MacAI's (and anything it said right after) as what an MCP tool returns."""
+    """A tool message of Righthand's (and anything it said right after) as what an MCP tool returns."""
     content = []
     for b in _blocks(m.get("content")) + extra:
         if b["type"] == "text":
@@ -400,8 +671,12 @@ def usage_out(u: dict) -> dict:
     return {"prompt_tokens": prompt, "completion_tokens": out, "total_tokens": prompt + out, "prompt_tokens_details": {"cached_tokens": read}}
 
 
+def model_name() -> str:
+    return MODEL or (_codex["server"].model if _codex["server"] is not None else "") or VIA
+
+
 class Call:
-    """One request of MacAI's: find or open the conversation, pass on what is new, read the answer."""
+    """One request of Righthand's: find or open the conversation, pass on what is new, read the answer."""
 
     def __init__(self, payload: dict) -> None:
         self.id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
@@ -429,7 +704,7 @@ class Call:
             sess.send(blocks)
         else:
             # only what he and the tools said since: tool results go to the calls that wait for them, and whatever
-            # MacAI added after them (what its action lines did, a new picture of the screen) goes with the last one
+            # Righthand added after them (what its action lines did, a new picture of the screen) goes with the last one
             n, new = 0, []
             for m in convo:
                 if m.get("role") == "assistant":
@@ -466,7 +741,7 @@ class Call:
         sess.busy.release()
         STATS["requests"] += 1
         u = usage_out(usage)
-        log(f"{MODEL} {EFFORT} ({self.kind} conversation {sess.id[:6]}, step {sess.turns}): {round((time.time() - self.t0) * 1000)} ms"
+        log(f"{model_name()} {EFFORT} ({self.kind} conversation {sess.id[:6]}, step {sess.turns}): {round((time.time() - self.t0) * 1000)} ms"
             + (f", first text {round(first * 1000)} ms" if first is not None else "")
             + f", read {u['prompt_tokens']} ({u['prompt_tokens_details']['cached_tokens']} cached), wrote {u['completion_tokens']}, {finish}"
             + (f" {[c['function']['name'] for c in calls]}" if calls else ""))
@@ -503,17 +778,16 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/health", "/status"):
             info = login()
-            return self._json(200, {"status": "ok", "model": MODEL, "effort": EFFORT, "via": "subscription",
-                                    "key": bool(info.get("loggedIn")) and info.get("authMethod") == "claude.ai",
-                                    "plan": str(info.get("subscriptionType") or ""), "requests": STATS["requests"],
-                                    "equivalent_usd": round(STATS["equivalent_usd"], 4), "since": int(STATS["since"]),
-                                    "conversations": len(SESSIONS)})
+            return self._json(200, {"status": "ok", "model": model_name(), "effort": EFFORT, "via": "subscription", "tool": VIA,
+                                    "key": bool(info.get("loggedIn")), "plan": str(info.get("plan") or ""),
+                                    "requests": STATS["requests"], "equivalent_usd": round(STATS["equivalent_usd"], 4),
+                                    "since": int(STATS["since"]), "conversations": len(SESSIONS)})
         if path == "/v1/models":
-            return self._json(200, {"object": "list", "data": [{"id": MODEL, "object": "model", "owned_by": "anthropic"}]})
+            return self._json(200, {"object": "list", "data": [{"id": model_name(), "object": "model", "owned_by": VIA}]})
         self._json(404, {"error": {"message": "not found"}})
 
     def _tool_call(self, sid: str, body: dict) -> None:
-        """The MCP server passing on a tool call of Claude Code's: wait until MacAI has answered it."""
+        """The MCP server passing on a tool call of Claude Code's: wait until Righthand has answered it."""
         with _lock:
             sess = SESSIONS.get(sid)
         if sess is None:
@@ -530,7 +804,7 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     sess.cond.wait(0.1)
             if mine is None:
-                return self._json(200, {"content": [{"type": "text", "text": "MacAI did not expect this tool call."}], "isError": True})
+                return self._json(200, {"content": [{"type": "text", "text": "Righthand did not expect this tool call."}], "isError": True})
             mine.claimed = True
             while mine.result is None and not sess.closed:
                 sess.cond.wait(1.0)
@@ -553,13 +827,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(404, {"error": {"message": "only /v1/chat/completions is served here"}})
         info = login()
         if not info.get("loggedIn"):
-            return self._error(401, "Claude Code is not signed in on this Mac. In Terminal, run: claude  (then /login)")
+            return self._error(401, SIGN_IN.get(VIA, "the tool is not signed in on this Mac"))
         try:
             call = Call(payload)
         except BridgeError as e:
             return self._error(e.status, str(e))
         except OSError as e:
-            return self._error(502, f"could not start Claude Code ({BIN}): {e}")
+            return self._error(502, f"could not start {VIA} ({BIN}): {e}")
         created = int(time.time())
         if not payload.get("stream"):
             text: list[str] = []
@@ -570,11 +844,11 @@ class Handler(BaseHTTPRequestHandler):
             message: dict = {"role": "assistant", "content": "".join(text)}
             if calls:
                 message["tool_calls"] = calls
-            return self._json(200, {"id": call.id, "object": "chat.completion", "created": created, "model": MODEL,
+            return self._json(200, {"id": call.id, "object": "chat.completion", "created": created, "model": model_name(),
                                     "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage})
 
         def chunk(delta: dict | None, finish: str | None = None, usage: dict | None = None) -> None:
-            obj: dict = {"id": call.id, "object": "chat.completion.chunk", "created": created, "model": MODEL,
+            obj: dict = {"id": call.id, "object": "chat.completion.chunk", "created": created, "model": model_name(),
                          "choices": [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": finish}]}
             if usage:
                 obj["usage"] = usage
@@ -597,11 +871,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
-            pass  # MacAI stopped listening (the task was stopped or replaced); call.run has closed the conversation
+            pass  # Righthand stopped listening (the task was stopped or replaced); call.run has closed the conversation
         except BridgeError as e:
             log(f"error while answering: {e}")
             try:
-                chunk({"content": f"\n(Claude could not answer: {e})"})
+                chunk({"content": f"\n(The model could not answer: {e})"})
                 chunk({}, "stop")
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:
@@ -613,7 +887,7 @@ if __name__ == "__main__":
     WORK.mkdir(parents=True, exist_ok=True)
     os.chmod(WORK, 0o700)
     info = login()
-    log(f"listening on 127.0.0.1:{PORT}, model {MODEL}, effort {EFFORT}, through Claude Code at {BIN}: "
-        + (f"signed in ({info.get('authMethod')}, plan {info.get('subscriptionType') or 'unknown'})" if info.get("loggedIn") else "NOT signed in"))
+    log(f"listening on 127.0.0.1:{PORT}, model {MODEL or 'the tool default'}, effort {EFFORT}, through {VIA} at {BIN}: "
+        + (f"signed in ({info.get('how')}, {info.get('plan') or 'plan unknown'})" if info.get("loggedIn") else "NOT signed in"))
     threading.Thread(target=reaper, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

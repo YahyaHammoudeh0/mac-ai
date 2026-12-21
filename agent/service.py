@@ -1,4 +1,4 @@
-"""MacAI agent service. Stdlib only. Runs in one of two roles (MACAI_ROLE):
+"""Righthand agent service. Stdlib only. Runs in one of two roles (RIGHTHAND_ROLE):
 
 hub  (default, on the Mac with the LLM), 127.0.0.1:8753. Other devices reach it through `tailscale serve`.
   GET  /                 web assistant (chat + voice) for any device on the tailnet
@@ -46,11 +46,11 @@ sys.path.insert(0, str(HERE))  # python -I does not add the script dir
 import core  # noqa: E402
 
 HUB = core.ROLE == "hub"
-PORT = int(os.environ.get("MACAI_AGENT_PORT", "8753" if HUB else "8754"))
-HOST = os.environ.get("MACAI_AGENT_HOST", "127.0.0.1")
-TOKEN = os.environ.get("MACAI_AGENT_TOKEN", "")
-SPEECH_URL = os.environ.get("MACAI_SPEECH_URL", "http://127.0.0.1:8752")
-LLM_HOST, LLM_PORT = "127.0.0.1", int(os.environ.get("MACAI_LLM_PORT", "8750"))
+PORT = int(os.environ.get("RIGHTHAND_AGENT_PORT", "8753" if HUB else "8754"))
+HOST = os.environ.get("RIGHTHAND_AGENT_HOST", "127.0.0.1")
+TOKEN = os.environ.get("RIGHTHAND_AGENT_TOKEN", "")
+SPEECH_URL = os.environ.get("RIGHTHAND_SPEECH_URL", "http://127.0.0.1:8752")
+LLM_HOST, LLM_PORT = "127.0.0.1", int(os.environ.get("RIGHTHAND_LLM_PORT", "8750"))
 HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
 SPEECH_PATHS = {"live", "live/ask", "live/suggest", "remote/start", "remote/audio", "remote/stop", "remote/note", "dictate/stream"}
 NODE_FILES = ["core.py", "service.py", "recorder_linux.py"] + sorted(f"tools/{f.name}" for f in (HERE / "tools").glob("*.py"))
@@ -118,16 +118,16 @@ def refuse_risky(name: str, args: dict) -> bool:
 
 
 INSTALL_SH = r"""#!/bin/sh
-# Installs a MacAI node on this device: it offers this device's tools to the MacAI hub. Stdlib Python only.
+# Installs a Righthand node on this device: it offers this device's tools to the Righthand hub. Stdlib Python only.
 # usage: curl -fsSL __HUB__/node/install.sh | sh -s -- <name> "<label>"
 set -eu
 HUB="__HUB__"
 NAME="${1:?usage: install.sh <name> [label], e.g. install.sh phone 'his Android phone'}"
 LABEL="${2:-$NAME}"
 PORT=8754
-DIR="$HOME/.local/share/macai-node"
+DIR="$HOME/.local/share/righthand-node"
 mkdir -p "$DIR/tools"
-CURL="curl ${MACAI_CURL_OPTS:-}"  # e.g. MACAI_CURL_OPTS="--resolve host:80:ip" when the hub's name does not resolve
+CURL="curl ${RIGHTHAND_CURL_OPTS:-}"  # e.g. RIGHTHAND_CURL_OPTS="--resolve host:80:ip" when the hub's name does not resolve
 for f in __FILES__; do $CURL -fsSL "$HUB/node/files/$f" -o "$DIR/$f"; done
 [ -f "$DIR/token" ] || { python3 -c "import secrets; print(secrets.token_urlsafe(32))" > "$DIR/token"; chmod 600 "$DIR/token"; }
 case "${PREFIX:-}" in /data/data/com.termux*) TERMUX=1 ;; *) TERMUX=0 ;; esac
@@ -135,21 +135,21 @@ if [ "$TERMUX" = 1 ]; then BIND=0.0.0.0; else BIND="$(tailscale ip -4 | head -1)
 cat > "$DIR/run.sh" <<EOF
 #!/bin/sh
 cd "$DIR"
-exec env MACAI_ROLE=node MACAI_AGENT_HOST=$BIND MACAI_AGENT_PORT=$PORT MACAI_AGENT_TOKEN="\$(cat "$DIR/token")" python3 -I "$DIR/service.py"
+exec env RIGHTHAND_ROLE=node RIGHTHAND_AGENT_HOST=$BIND RIGHTHAND_AGENT_PORT=$PORT RIGHTHAND_AGENT_TOKEN="\$(cat "$DIR/token")" python3 -I "$DIR/service.py"
 EOF
 chmod +x "$DIR/run.sh"
 if [ "$TERMUX" = 1 ]; then
   mkdir -p "$HOME/.termux/boot"
-  printf '#!/data/data/com.termux/files/usr/bin/sh\ntermux-wake-lock\nnohup "%s/run.sh" >> "%s/node.log" 2>&1 &\n' "$DIR" "$DIR" > "$HOME/.termux/boot/macai-node"
-  chmod +x "$HOME/.termux/boot/macai-node"
+  printf '#!/data/data/com.termux/files/usr/bin/sh\ntermux-wake-lock\nnohup "%s/run.sh" >> "%s/node.log" 2>&1 &\n' "$DIR" "$DIR" > "$HOME/.termux/boot/righthand-node"
+  chmod +x "$HOME/.termux/boot/righthand-node"
   pkill -f "$DIR/service.py" 2>/dev/null || true
   termux-wake-lock 2>/dev/null || true
   nohup "$DIR/run.sh" >> "$DIR/node.log" 2>&1 &
 else
   mkdir -p "$HOME/.config/systemd/user"
-  cat > "$HOME/.config/systemd/user/macai-node.service" <<EOF
+  cat > "$HOME/.config/systemd/user/righthand-node.service" <<EOF
 [Unit]
-Description=MacAI node (offers this device's tools to the MacAI hub)
+Description=Righthand node (offers this device's tools to the Righthand hub)
 After=network-online.target
 
 [Service]
@@ -162,13 +162,13 @@ WantedBy=default.target
 EOF
   # Meeting recorder: records calls automatically and streams the audio to the hub (needs PipeWire/PulseAudio tools).
   if command -v pactl >/dev/null && command -v parec >/dev/null; then
-    cat > "$HOME/.config/systemd/user/macai-recorder.service" <<EOF
+    cat > "$HOME/.config/systemd/user/righthand-recorder.service" <<EOF
 [Unit]
-Description=MacAI meeting recorder (auto-records calls, transcribed on the MacAI hub)
+Description=Righthand meeting recorder (auto-records calls, transcribed on the Righthand hub)
 After=pipewire-pulse.service
 
 [Service]
-Environment=MACAI_HUB=$HUB MACAI_NODE_NAME=$NAME
+Environment=RIGHTHAND_HUB=$HUB RIGHTHAND_NODE_NAME=$NAME
 ExecStart=/usr/bin/env python3 -I $DIR/recorder_linux.py
 Restart=always
 RestartSec=10
@@ -178,22 +178,22 @@ WantedBy=default.target
 EOF
   fi
   systemctl --user daemon-reload
-  systemctl --user enable --now macai-node.service
-  systemctl --user restart macai-node.service
-  if [ -f "$HOME/.config/systemd/user/macai-recorder.service" ] && [ "${MACAI_RECORDER:-1}" = 1 ]; then
-    systemctl --user enable --now macai-recorder.service
-    systemctl --user restart macai-recorder.service
+  systemctl --user enable --now righthand-node.service
+  systemctl --user restart righthand-node.service
+  if [ -f "$HOME/.config/systemd/user/righthand-recorder.service" ] && [ "${RIGHTHAND_RECORDER:-1}" = 1 ]; then
+    systemctl --user enable --now righthand-recorder.service
+    systemctl --user restart righthand-recorder.service
   fi
 fi
 sleep 2
 $CURL -fsS -X POST "$HUB/nodes/register" -H 'Content-Type: application/json' \
   -d "{\"name\": \"$NAME\", \"label\": \"$LABEL\", \"port\": $PORT, \"token\": \"$(cat "$DIR/token")\"}"
 echo
-echo "MacAI node '$NAME' installed in $DIR"
+echo "Righthand node '$NAME' installed in $DIR"
 """
 
 
-MEETINGS_DIR = Path(os.environ.get("MACAI_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
+MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
 
 
 def events_since(since: float) -> list[dict]:
@@ -298,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._send(200, (HERE / "web" / "index.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/manifest.json":
-            return self._json(200, {"name": "MacAI", "short_name": "MacAI", "start_url": "/", "display": "standalone",
+            return self._json(200, {"name": "Righthand", "short_name": "Righthand", "start_url": "/", "display": "standalone",
                                     "background_color": "#111113", "theme_color": "#111113"})
         if path == "/connections":
             import connections
@@ -364,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
                     # the same island comes after the first one changed the screen
                     LOOK["at"] = 0.0
                     if not kw["observation"]:
-                        notice = LOOK.get("error") or "MacAI cannot see the screen."
+                        notice = LOOK.get("error") or "Righthand cannot see the screen."
                         kw["context"] = (kw["context"] + f"\n\n(You cannot see his screen right now: {notice})").strip()
                 # confirm: true or "all" = he allows every action himself; "risky" = only what sends, pays or deletes;
                 # false = he has switched the question off (Settings). A caller that says nothing cannot show him a
@@ -559,13 +559,13 @@ def node_watch() -> None:
 
 def main() -> None:
     if not HUB and not TOKEN:
-        sys.exit("node role needs MACAI_AGENT_TOKEN")
+        sys.exit("node role needs RIGHTHAND_AGENT_TOKEN")
     core.load_tools()
     if HUB:
         threading.Thread(target=node_watch, daemon=True).start()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
-    core.log(f"mac-ai agent ({core.ROLE}, {core.PLATFORM}) on {HOST}:{PORT}")
+    core.log(f"righthand agent ({core.ROLE}, {core.PLATFORM}) on {HOST}:{PORT}")
     srv.serve_forever()
 
 

@@ -1,6 +1,6 @@
 """Floating macOS-style Dictation HUD pill for Linux.
 
-Prefers the native GNOME Shell extension (D-Bus `app.macai.Hud`, which tracks
+Prefers the native GNOME Shell extension (D-Bus `app.righthand.Hud`, which tracks
 `Main.layoutManager.currentMonitor` natively on Wayland). Until that extension is
 loaded (e.g. before the next login), falls back to non-focusing, click-through
 GTK3+Cairo XWayland POPUP pills placed bottom-center on every connected monitor so
@@ -32,14 +32,14 @@ WIN_W, WIN_H = PILL_W + PAD * 2, PILL_H + PAD * 2
 
 
 def _try_gnome_hud(phase: str) -> bool:
-    """If the native GNOME Shell macai-hud extension is loaded, drive it over D-Bus."""
+    """If the native GNOME Shell righthand-hud extension is loaded, drive it over D-Bus."""
     try:
         p = subprocess.run(
             [
                 "gdbus", "call", "--session",
                 "--dest", "org.gnome.Shell",
-                "--object-path", "/app/macai/Hud",
-                "--method", "app.macai.Hud.SetPhase",
+                "--object-path", "/app/righthand/Hud",
+                "--method", "app.righthand.Hud.SetPhase",
                 phase,
             ],
             stdout=subprocess.DEVNULL,

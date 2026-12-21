@@ -1,22 +1,22 @@
-"""OpenAI-compatible front door for MacAI's model: one on this Mac (served by oMLX), or one in the cloud.
+"""OpenAI-compatible front door for Righthand's model: one on this Mac (served by oMLX), or one in the cloud.
 
 Listens on 127.0.0.1:8750. The first request starts the local model server on 8751 and waits until it answers;
 requests are streamed through unchanged. After IDLE_SECONDS with no requests it is stopped so its memory goes
-back to the system (0 keeps it loaded). With MACAI_LLM_CLOUD_URL set, requests go to that service instead and
+back to the system (0 keeps it loaded). With RIGHTHAND_LLM_CLOUD_URL set, requests go to that service instead and
 nothing is loaded locally. Stdlib only.
 
 GET /status  -> {"backend": "stopped|starting|running", "idle_s": ..., "model": ...}
 POST /unload -> stop the backend now
 
 Models: every request is served by the default model unless it names one of EXTRA_MODELS (a second model of
-your own, MACAI_LLM_EXTRA_MODELS). Two large models do not fit in memory together, so they take turns: asking for
+your own, RIGHTHAND_LLM_EXTRA_MODELS). Two large models do not fit in memory together, so they take turns: asking for
 the extra model unloads the default one and loads it (about 7 s), and the default one comes back when something
 asks for it or after EXTRA_IDLE_S without use. While a meeting is being recorded the default model stays put
 and requests for the extra model are refused, because the meeting copilot needs it.
 
 Other devices: the proxy itself only listens on 127.0.0.1. `tailscale serve --http=8750` publishes it on the
 tailnet; such forwarded requests may only use /v1/... and must carry "Authorization: Bearer <key>", where the
-key is the content of ~/.config/mac-ai/llm-api-key (created on first start). Local programs need no key.
+key is the content of ~/.config/righthand/llm-api-key (created on first start). Local programs need no key.
 """
 from __future__ import annotations
 
@@ -32,32 +32,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PORT = int(os.environ.get("MACAI_LLM_PORT", "8750"))
-BACKEND_PORT = int(os.environ.get("MACAI_LLM_BACKEND_PORT", "8751"))
-# Where things are on this Mac comes from the environment, which install.sh fills from ~/.config/mac-ai/machine.env.
-DATA = Path(os.environ.get("MACAI_HOME", str(Path.home() / "Library" / "Application Support" / "MacAI")))
-OMLX_BIN = os.environ.get("MACAI_OMLX_BIN", str(HERE.parent / ".venv-llm" / "bin" / "omlx"))
-OMLX_MODEL_DIR = os.environ.get("MACAI_OMLX_MODEL_DIR", str(DATA / "models"))
-OMLX_CACHE_DIR = os.environ.get("MACAI_OMLX_CACHE_DIR", str(DATA / "kv-cache"))
+PORT = int(os.environ.get("RIGHTHAND_LLM_PORT", "8750"))
+BACKEND_PORT = int(os.environ.get("RIGHTHAND_LLM_BACKEND_PORT", "8751"))
+# Where things are on this Mac comes from the environment, which install.sh fills from ~/.config/righthand/machine.env.
+DATA = Path(os.environ.get("RIGHTHAND_HOME", str(Path.home() / "Library" / "Application Support" / "Righthand")))
+OMLX_BIN = os.environ.get("RIGHTHAND_OMLX_BIN", str(HERE.parent / ".venv-llm" / "bin" / "omlx"))
+OMLX_MODEL_DIR = os.environ.get("RIGHTHAND_OMLX_MODEL_DIR", str(DATA / "models"))
+OMLX_CACHE_DIR = os.environ.get("RIGHTHAND_OMLX_CACHE_DIR", str(DATA / "kv-cache"))
 # A model somewhere else instead of on this Mac: any OpenAI-compatible service (Ollama Cloud, OpenAI, OpenRouter, a
-# server of your own). With MACAI_LLM_CLOUD_URL set nothing is loaded locally and every request goes there, with
-# the key from ~/.config/mac-ai/cloud-key. What MacAI sends (your questions, what is on your screen when you ask,
+# server of your own). With RIGHTHAND_LLM_CLOUD_URL set nothing is loaded locally and every request goes there, with
+# the key from ~/.config/righthand/cloud-key. What Righthand sends (your questions, what is on your screen when you ask,
 # and the text of your meetings) then leaves this Mac. Claude is reached the same way, through the adapter on this
 # Mac (claude_bridge.py), which holds its own key.
-CLOUD_URL = os.environ.get("MACAI_LLM_CLOUD_URL", "").strip().rstrip("/")
-CLOUD_MODEL = os.environ.get("MACAI_LLM_CLOUD_MODEL", "").strip()
-CLOUD_KEY_FILE = Path(os.environ.get("MACAI_LLM_CLOUD_KEY_FILE", str(Path.home() / ".config" / "mac-ai" / "cloud-key")))
-OMLX_HOT_CACHE = os.environ.get("MACAI_OMLX_HOT_CACHE", "0")  # measured 2026-12-19: no gain for the island, so off unless asked for
-BACKEND_OVERRIDE = os.environ.get("MACAI_LLM_BACKEND", "").strip().lower()
+CLOUD_URL = os.environ.get("RIGHTHAND_LLM_CLOUD_URL", "").strip().rstrip("/")
+CLOUD_MODEL = os.environ.get("RIGHTHAND_LLM_CLOUD_MODEL", "").strip()
+CLOUD_KEY_FILE = Path(os.environ.get("RIGHTHAND_LLM_CLOUD_KEY_FILE", str(Path.home() / ".config" / "righthand" / "cloud-key")))
+OMLX_HOT_CACHE = os.environ.get("RIGHTHAND_OMLX_HOT_CACHE", "0")  # measured 2026-12-19: no gain for the island, so off unless asked for
+BACKEND_OVERRIDE = os.environ.get("RIGHTHAND_LLM_BACKEND", "").strip().lower()
 # The model folder(s) under OMLX_MODEL_DIR to serve, best first. The installer sets the one that fits the Mac.
-OMLX_PREFERRED_MODELS = tuple(m.strip() for m in os.environ.get("MACAI_LLM_LOCAL_MODEL", "Qwen4-35B-A3B-oQ3h-mtp").split(",") if m.strip())
+OMLX_PREFERRED_MODELS = tuple(m.strip() for m in os.environ.get("RIGHTHAND_LLM_LOCAL_MODEL", "Qwen4-35B-A3B-oQ3h-mtp").split(",") if m.strip())
 # A second model of your own: the name a client may ask for -> its oMLX model folder, as "name=folder,name=folder"
-# in MACAI_LLM_EXTRA_MODELS. Served only when that folder is complete on disk. None unless you set it.
-EXTRA_MODELS = dict(pair.strip().split("=", 1) for pair in os.environ.get("MACAI_LLM_EXTRA_MODELS", "").split(",") if "=" in pair)
-API_KEY_FILE = Path.home() / ".config" / "mac-ai" / "llm-api-key"
-MODEL = os.environ.get("MACAI_LLM_MODEL", "")  # a plain mlx_lm model folder, used only when oMLX has nothing to serve
-MODEL_NAME = os.environ.get("MACAI_LLM_MODEL_NAME", "qwen4-35b-a3b")
-FALLBACK_MODEL = os.environ.get("MACAI_LLM_FALLBACK", "")
+# in RIGHTHAND_LLM_EXTRA_MODELS. Served only when that folder is complete on disk. None unless you set it.
+EXTRA_MODELS = dict(pair.strip().split("=", 1) for pair in os.environ.get("RIGHTHAND_LLM_EXTRA_MODELS", "").split(",") if "=" in pair)
+API_KEY_FILE = Path.home() / ".config" / "righthand" / "llm-api-key"
+MODEL = os.environ.get("RIGHTHAND_LLM_MODEL", "")  # a plain mlx_lm model folder, used only when oMLX has nothing to serve
+MODEL_NAME = os.environ.get("RIGHTHAND_LLM_MODEL_NAME", "qwen4-35b-a3b")
+FALLBACK_MODEL = os.environ.get("RIGHTHAND_LLM_FALLBACK", "")
 
 
 def complete(model_dir: str) -> bool:
@@ -92,8 +92,8 @@ def pick_backend() -> tuple[str, str]:
         log(f"{MODEL or 'no main model'}: using fallback {FALLBACK_MODEL}")
         return "mlx_lm", FALLBACK_MODEL
     raise RuntimeError(f"no model to serve: nothing complete in {OMLX_MODEL_DIR}. Run install.sh to download one, "
-                       "or set MACAI_LLM_CLOUD_URL to use a cloud model")
-IDLE_SECONDS = int(os.environ.get("MACAI_LLM_IDLE_SECONDS", "600"))  # <= 0: never unload
+                       "or set RIGHTHAND_LLM_CLOUD_URL to use a cloud model")
+IDLE_SECONDS = int(os.environ.get("RIGHTHAND_LLM_IDLE_SECONDS", "600"))  # <= 0: never unload
 KEEP_LOADED = IDLE_SECONDS <= 0  # also load at startup and restart the backend if it dies
 STARTUP_TIMEOUT = 300
 HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
@@ -144,9 +144,9 @@ class Backend:
                         "--paged-ssd-cache-max-size", "16GB",
                         # Keep recently used prompt states in RAM as well. Without it every request restores its
                         # saved state from the SSD first, which the island's rounds (each a quarter of a second)
-                        # pay for in full. MACAI_OMLX_HOT_CACHE=0 turns it off again.
+                        # pay for in full. RIGHTHAND_OMLX_HOT_CACHE=0 turns it off again.
                         *((["--hot-cache-max-size", OMLX_HOT_CACHE, "--hot-cache-write-through"]) if OMLX_HOT_CACHE not in ("", "0") else []),
-                        "--log-level", os.environ.get("MACAI_OMLX_LOG_LEVEL", "warning"),
+                        "--log-level", os.environ.get("RIGHTHAND_OMLX_LOG_LEVEL", "warning"),
                     ]
                     log(f"starting oMLX backend ({self.model}): {' '.join(cmd)}")
                     self.proc = subprocess.Popen(cmd, stdout=sys.stderr, stderr=sys.stderr, start_new_session=True)
@@ -210,7 +210,7 @@ def api_key() -> str:
     except OSError:
         import secrets
         API_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-        key = "macai-" + secrets.token_urlsafe(32)
+        key = "righthand-" + secrets.token_urlsafe(32)
         API_KEY_FILE.write_text(key + "\n")
         API_KEY_FILE.chmod(0o600)
         return key
@@ -236,10 +236,10 @@ def resolve_model(requested) -> str:
     return backend.model
 
 
-KEEPWARM_S = float(os.environ.get("MACAI_LLM_KEEPWARM_S", "4"))  # 0 disables
-OMLX_KEEPWARM_S = float(os.environ.get("MACAI_OMLX_KEEPWARM_S", "60"))  # oMLX has its own native GPU keep-warm
-EXTRA_IDLE_S = float(os.environ.get("MACAI_LLM_EXTRA_IDLE_S", "600"))  # swap back to the default model after this
-SPEECH_LIVE_URL = os.environ.get("MACAI_SPEECH_LIVE_URL", "http://127.0.0.1:8752/live")
+KEEPWARM_S = float(os.environ.get("RIGHTHAND_LLM_KEEPWARM_S", "4"))  # 0 disables
+OMLX_KEEPWARM_S = float(os.environ.get("RIGHTHAND_OMLX_KEEPWARM_S", "60"))  # oMLX has its own native GPU keep-warm
+EXTRA_IDLE_S = float(os.environ.get("RIGHTHAND_LLM_EXTRA_IDLE_S", "600"))  # swap back to the default model after this
+SPEECH_LIVE_URL = os.environ.get("RIGHTHAND_SPEECH_LIVE_URL", "http://127.0.0.1:8752/live")
 
 
 def backend_post(path: str, timeout: int = 90) -> int:
@@ -390,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
         import hmac
         sent = (self.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
         if not self.path.startswith("/v1/") or not hmac.compare_digest(sent, api_key()):
-            self._json(401, {"error": {"message": "this endpoint needs the MacAI API key (Authorization: Bearer ...)"}})
+            self._json(401, {"error": {"message": "this endpoint needs the Righthand API key (Authorization: Bearer ...)"}})
             return False
         return True
 
@@ -416,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             if CLOUD_URL:
                 return self._json(200, {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "cloud"} for n in (MODEL_NAME, CLOUD_MODEL) if n]})
             names = [MODEL_NAME] + ([backend.model] if backend.state == "running" else []) + list(extra_models())
-            return self._json(200, {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "mac-ai"} for n in dict.fromkeys(names)]})
+            return self._json(200, {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "righthand"} for n in dict.fromkeys(names)]})
         self._proxy()
 
     def do_POST(self) -> None:
@@ -571,7 +571,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
-    log(f"mac-ai LLM proxy on 127.0.0.1:{PORT} (backend :{BACKEND_PORT}, "
+    log(f"righthand LLM proxy on 127.0.0.1:{PORT} (backend :{BACKEND_PORT}, "
         + ("always loaded)" if KEEP_LOADED else f"idle unload {IDLE_SECONDS}s)"))
     srv.serve_forever()
 
