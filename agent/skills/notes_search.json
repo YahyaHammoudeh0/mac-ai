@@ -1,0 +1,44 @@
+{
+  "name": "notes_search",
+  "description": "Search Apple Notes by words in the title or text. Returns up to 8 titles with a snippet.",
+  "params": {
+    "query": {
+      "type": "string",
+      "description": "Words to look for"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "action": false,
+  "applescript": [
+    "on run argv",
+    "  set q to item 1 of argv",
+    "  set out to {}",
+    "  tell application \"Notes\"",
+    "    set hits to (notes whose name contains q)",
+    "    repeat with n in hits",
+    "      if (count of out) >= 8 then exit repeat",
+    "      set p to plaintext of n",
+    "      if (length of p) > 120 then set p to (text 1 thru 120 of p)",
+    "      set end of out to (name of n) & \" | \" & p",
+    "    end repeat",
+    "    if (count of out) < 8 then",
+    "      set hits2 to (notes whose plaintext contains q)",
+    "      repeat with n in hits2",
+    "        if (count of out) >= 8 then exit repeat",
+    "        set p to plaintext of n",
+    "        if (length of p) > 120 then set p to (text 1 thru 120 of p)",
+    "        set line_ to (name of n) & \" | \" & p",
+    "        if out does not contain line_ then set end of out to line_",
+    "      end repeat",
+    "    end if",
+    "  end tell",
+    "  if (count of out) is 0 then return \"No notes found.\"",
+    "  set AppleScript's text item delimiters to linefeed",
+    "  set r to out as text",
+    "  set AppleScript's text item delimiters to \"\"",
+    "  return r",
+    "end run"
+  ]
+}

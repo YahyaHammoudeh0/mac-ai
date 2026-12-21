@@ -1,0 +1,30 @@
+{
+  "name": "browser_tab",
+  "description": "Get the title and URL of the current browser tab (Brave, Safari or Chrome).",
+  "params": {},
+  "required": [],
+  "action": false,
+  "jxa": [
+    "const NAMES = ['Brave Browser', 'Safari', 'Google Chrome'];",
+    "function pick() {",
+    "  const front = Application('System Events').processes.whose({frontmost: true})[0].name();",
+    "  let name = NAMES.includes(front) ? front : null;",
+    "  if (!name) name = NAMES.find(n => Application(n).running());",
+    "  if (!name) throw new Error('No browser (Brave, Safari, Chrome) is running.');",
+    "  return name;",
+    "}",
+    "function tabsOf(name) {",
+    "  const app = Application(name);",
+    "  const w = app.windows[0];",
+    "  const safari = name === 'Safari';",
+    "  const tabs = w.tabs();",
+    "  const cur = safari ? w.currentTab() : w.activeTab();",
+    "  return tabs.map((t, i) => ({i: i + 1, title: safari ? t.name() : t.title(), url: t.url(), active: safari ? t.url() === cur.url() && t.name() === cur.name() : i === w.activeTabIndex() - 1}));",
+    "}",
+    "function run(argv) {",
+    "  const name = pick();",
+    "  const t = tabsOf(name).find(x => x.active);",
+    "  return name + ': ' + t.title + '\\n' + t.url;",
+    "}"
+  ]
+}

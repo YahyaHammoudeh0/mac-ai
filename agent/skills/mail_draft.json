@@ -1,0 +1,43 @@
+{
+  "name": "mail_draft",
+  "description": "Create a visible draft email in Mail. It is NOT sent; the user reviews and sends it.",
+  "params": {
+    "to": {
+      "type": "string",
+      "description": "Recipient address (comma-separated for several)"
+    },
+    "subject": {
+      "type": "string",
+      "description": "Subject"
+    },
+    "body": {
+      "type": "string",
+      "description": "Message text"
+    }
+  },
+  "required": [
+    "to",
+    "subject",
+    "body"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set toS to item 1 of argv",
+    "  set subj to item 2 of argv",
+    "  set b to item 3 of argv",
+    "  tell application \"Mail\"",
+    "    set m to make new outgoing message with properties {subject:subj, content:b, visible:true}",
+    "    set AppleScript's text item delimiters to \",\"",
+    "    set addrs to text items of toS",
+    "    set AppleScript's text item delimiters to \"\"",
+    "    repeat with a in addrs",
+    "      set a to a as text",
+    "      if a is not \"\" then make new to recipient at end of to recipients of m with properties {address:a}",
+    "    end repeat",
+    "    activate",
+    "  end tell",
+    "  return \"Draft created in Mail (not sent): \" & subj",
+    "end run"
+  ]
+}

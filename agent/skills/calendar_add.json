@@ -1,0 +1,57 @@
+{
+  "name": "calendar_add",
+  "description": "Add a calendar event with a start time and length in minutes.",
+  "params": {
+    "title": {
+      "type": "string",
+      "description": "Event title"
+    },
+    "start": {
+      "type": "string",
+      "description": "Start as YYYY-MM-DD HH:MM (24 h)"
+    },
+    "minutes": {
+      "type": "integer",
+      "description": "Length in minutes (default 60)"
+    },
+    "calendar": {
+      "type": "string",
+      "description": "Optional calendar name"
+    }
+  },
+  "required": [
+    "title",
+    "start"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set t to item 1 of argv",
+    "  set s to my parseDate(item 2 of argv)",
+    "  set m to 60",
+    "  if (item 3 of argv) is not \"\" then set m to (item 3 of argv) as integer",
+    "  set calName to item 4 of argv",
+    "  tell application \"Calendar\"",
+    "    if calName is \"\" then",
+    "      set target to first calendar whose writable is true",
+    "    else",
+    "      set target to calendar calName",
+    "    end if",
+    "    make new event at end of events of target with properties {summary:t, start date:s, end date:(s + m * minutes)}",
+    "    return \"Added event: \" & t & \" in \" & (name of target)",
+    "  end tell",
+    "end run",
+    "",
+    "on parseDate(s)",
+    "  set d to current date",
+    "  set year of d to (text 1 thru 4 of s) as integer",
+    "  set month of d to 1",
+    "  set day of d to (text 9 thru 10 of s) as integer",
+    "  set month of d to (text 6 thru 7 of s) as integer",
+    "  set hours of d to (text 12 thru 13 of s) as integer",
+    "  set minutes of d to (text 15 thru 16 of s) as integer",
+    "  set seconds of d to 0",
+    "  return d",
+    "end parseDate"
+  ]
+}

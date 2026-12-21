@@ -1,0 +1,23 @@
+{
+  "name": "finder_selection",
+  "description": "List the full paths of the items currently selected in Finder.",
+  "params": {},
+  "required": [],
+  "action": false,
+  "applescript": [
+    "on run argv",
+    "  tell application \"Finder\"",
+    "    set sel to selection as alias list",
+    "  end tell",
+    "  if (count of sel) is 0 then return \"Nothing is selected in Finder.\"",
+    "  set out to {}",
+    "  repeat with a in sel",
+    "    set end of out to POSIX path of a",
+    "  end repeat",
+    "  set AppleScript's text item delimiters to linefeed",
+    "  set r to out as text",
+    "  set AppleScript's text item delimiters to \"\"",
+    "  return r",
+    "end run"
+  ]
+}

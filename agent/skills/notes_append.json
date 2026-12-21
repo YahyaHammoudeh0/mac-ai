@@ -1,0 +1,51 @@
+{
+  "name": "notes_append",
+  "description": "Add text at the end of an existing Apple Note found by its exact title.",
+  "params": {
+    "title": {
+      "type": "string",
+      "description": "Exact note title"
+    },
+    "text": {
+      "type": "string",
+      "description": "Text to add"
+    }
+  },
+  "required": [
+    "title",
+    "text"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set t to item 1 of argv",
+    "  set x to item 2 of argv",
+    "  tell application \"Notes\"",
+    "    set hits to (notes whose name is t)",
+    "    if (count of hits) is 0 then error \"No note titled \" & t",
+    "    set n to item 1 of hits",
+    "    set body of n to (body of n) & \"<div>\" & my esc(x) & \"</div>\"",
+    "  end tell",
+    "  return \"Added to note: \" & t",
+    "end run",
+    "",
+    "on esc(s)",
+    "  set r to \"\"",
+    "  repeat with c in characters of s",
+    "    set c to c as text",
+    "    if c is \"&\" then",
+    "      set r to r & \"&amp;\"",
+    "    else if c is \"<\" then",
+    "      set r to r & \"&lt;\"",
+    "    else if c is \">\" then",
+    "      set r to r & \"&gt;\"",
+    "    else if (c is linefeed) or (c is return) then",
+    "      set r to r & \"<br>\"",
+    "    else",
+    "      set r to r & c",
+    "    end if",
+    "  end repeat",
+    "  return r",
+    "end esc"
+  ]
+}

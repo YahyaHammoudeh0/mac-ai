@@ -1,0 +1,37 @@
+{
+  "name": "system_dark_mode",
+  "description": "Turn the Mac's dark mode on, off, or toggle it.",
+  "params": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "on",
+        "off",
+        "toggle"
+      ],
+      "description": "on, off or toggle"
+    }
+  },
+  "required": [
+    "mode"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set m to item 1 of argv",
+    "  tell application \"System Events\"",
+    "    tell appearance preferences",
+    "      if m is \"on\" then",
+    "        set dark mode to true",
+    "      else if m is \"off\" then",
+    "        set dark mode to false",
+    "      else",
+    "        set dark mode to not dark mode",
+    "      end if",
+    "      if dark mode then return \"Dark mode is on.\"",
+    "      return \"Dark mode is off.\"",
+    "    end tell",
+    "  end tell",
+    "end run"
+  ]
+}

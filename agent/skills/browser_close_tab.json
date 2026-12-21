@@ -1,0 +1,35 @@
+{
+  "name": "browser_close_tab",
+  "description": "Close browser tabs in Brave: the tab whose URL contains the given text (the newest such tab), or with count more of them. Give enough of the URL to be specific.",
+  "params": {
+    "url_contains": {
+      "type": "string",
+      "description": "Text the tab's URL must contain, e.g. 'youtube.com/watch?v=abc'"
+    },
+    "count": {
+      "type": "integer",
+      "description": "How many matching tabs to close, newest first (default 1)"
+    }
+  },
+  "required": [
+    "url_contains"
+  ],
+  "action": true,
+  "jxa": [
+    "function run(argv) {",
+    "  const needle = argv[0] || '';",
+    "  const howMany = parseInt(argv[1] || '1', 10) || 1;",
+    "  if (needle.length < 6) throw new Error('url_contains is too short to be specific');",
+    "  const app = Application('Brave Browser');",
+    "  let closed = 0;",
+    "  const wins = app.windows();",
+    "  for (let w = 0; w < wins.length; w++) {",
+    "    const tabs = wins[w].tabs();",
+    "    for (let i = tabs.length - 1; i >= 0 && closed < howMany; i--) {",
+    "      if ((tabs[i].url() || '').includes(needle)) { tabs[i].close(); closed++; }",
+    "    }",
+    "  }",
+    "  return 'Closed ' + closed + ' tab(s).';",
+    "}"
+  ]
+}

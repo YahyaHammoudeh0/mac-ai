@@ -1,0 +1,1417 @@
+# macai: platform=darwin role=hub
+"""See and operate any app on screen, the way a person would.
+
+gui_see lists an app's elements as text (Accessibility tree, via Peekaboo). gui_look hands the model a screenshot:
+the local model reads images and points at things in 0-1000 coordinates. The action tools click, type, press keys
+and scroll through Peekaboo (brew install steipete/tap/peekaboo), and every one of them returns a fresh screenshot,
+so the model sees the result of an action without spending another round on looking. gui_do runs several actions
+in one go.
+
+Speed (M3 Max): screenshot 0.05 s, a click about 0.7 s all in, the model about 1.2 s per round at 896 px.
+`screen_width` in ~/.config/mac-ai/config.json trades reading small text (1024, 1280) against speed (896, the default).
+
+Needs Accessibility and Screen Recording for Peekaboo's helper. If this Python itself has Screen Recording,
+screenshots use /usr/sbin/screencapture, which is several times faster.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import core
+from core import tool
+
+PEEKABOO = shutil.which("peekaboo") or next((p for p in ("/opt/homebrew/bin/peekaboo", "/usr/local/bin/peekaboo")
+                                              if shutil.os.path.exists(p)), "")
+MAX_CHARS = 4000
+SETTLE_S = 0.15  # let the app react before the screenshot that follows an action
+PERM_HELP = ("macOS blocked the GUI action. Grant Accessibility and Screen Recording (System Settings > Privacy & "
+             "Security) to Peekaboo and to the agent's Python, "
+             "then retry. `peekaboo permissions` shows the current state.")
+SHOT_DIR = Path(tempfile.gettempdir()) / "macai-screen"
+SCREEN = {"w": 0.0, "h": 0.0}  # size of the main display in points
+
+
+HANDS_URL = "http://127.0.0.1:8756"  # MacAI.app (app/Hands.swift): screenshots and input under the app's own permissions
+SEEN = {"at": 0.0}                   # when the model was last given a screenshot
+NOW = {"text": ""}                   # what MacAI.app read from the system after the last input (front app, focused field)
+
+
+class HandsDown(Exception):
+    """MacAI.app is not running: fall back to Peekaboo."""
+
+
+def _hands(path: str, body: dict | None = None, timeout: int = 30):
+    try:
+        token = (core.CONFIG_DIR / "hands-token").read_text().strip()
+    except OSError as e:
+        raise HandsDown(str(e)) from e
+    req = urllib.request.Request(HANDS_URL + path, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error") or f"HTTP {e.code}"
+        except ValueError:
+            msg = f"HTTP {e.code}"
+        raise RuntimeError(msg) from e
+    except (urllib.error.URLError, OSError) as e:
+        raise HandsDown(str(e)) from e
+
+
+def _act(actions: list[dict]) -> bool:
+    """Send input through MacAI.app. False if the app is not running (the caller then uses Peekaboo)."""
+    try:
+        NOW["text"] = str(json.loads(_hands("/input", {"actions": actions})[0]).get("now") or "")
+        return True
+    except HandsDown:
+        NOW["text"] = ""
+        return False
+
+
+READY = {"at": 0.0}
+
+
+def _ready() -> None:
+    """Refuse to act when MacAI cannot see the screen or cannot send input: acting blind is how a wrong 'done'
+    happens. (Skipped when MacAI.app is not running and Peekaboo is doing the work.)"""
+    if time.time() - READY["at"] < 5:  # permissions do not change in the middle of a task
+        return
+    try:
+        st = json.loads(_hands("/status", timeout=5)[0])
+    except HandsDown:
+        return
+    if not st.get("screen"):
+        raise RuntimeError("nothing was done: MacAI is not allowed to see the screen, so it will not click or type blind. "
+                           "In System Settings > Privacy & Security > Screen & System Audio Recording, turn on MacAI, "
+                           "then quit and reopen MacAI")
+    if not st.get("accessibility"):
+        raise RuntimeError("nothing was done: MacAI is not allowed to control the Mac. In System Settings > Privacy & "
+                           "Security > Accessibility, turn on MacAI")
+    READY["at"] = time.time()
+
+
+def _must_have_seen() -> None:
+    if time.time() - SEEN["at"] > 180:
+        raise RuntimeError("you have no current screenshot, so a position would be a guess. Call gui_look first; if "
+                           "that fails, stop and tell him MacAI cannot see the screen")
+
+
+def _own_capture_allowed() -> bool:
+    """True if this process may record the screen itself (then screencapture works and is fast)."""
+    try:
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        return bool(cg.CGPreflightScreenCaptureAccess())
+    except (OSError, AttributeError):
+        return False
+
+
+FAST_CAPTURE = _own_capture_allowed()
+core.log(f"gui: screenshots via {'screencapture (fast)' if FAST_CAPTURE else 'Peekaboo'}")
+
+
+def _peek(args: list[str], timeout: int = 25) -> dict:
+    if not PEEKABOO:
+        raise RuntimeError("Peekaboo is not installed (brew install steipete/tap/peekaboo).")
+    p = subprocess.run([PEEKABOO, *args, "--json"], capture_output=True, text=True, timeout=timeout)
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        out = {"success": False, "error": {"message": (p.stderr or p.stdout).strip()[:300]}}
+    if not out.get("success"):
+        msg = (out.get("error") or {}).get("message", "failed")
+        if re.search(r"permission|not authorized|accessibility|screen recording|denied", msg, re.I):
+            raise RuntimeError(f"{msg} -- {PERM_HELP}")
+        raise RuntimeError(msg[:300])
+    return out
+
+
+def _app(app: str) -> list[str]:
+    """Peekaboo's app selector. A name can match several processes (helpers, login items), so use the app's pid."""
+    if not app:
+        return []
+    try:
+        pids = subprocess.run(["/usr/bin/pgrep", "-x", app], capture_output=True, text=True, timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        pids = []
+    return ["--app", f"PID:{pids[0]}" if pids else app]
+
+
+def _short(s: object, n: int = 60) -> str:
+    s = re.sub(r"\s+", " ", str(s or "")).strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def _screen_size() -> None:
+    if SCREEN["w"]:
+        return
+    try:
+        out = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e",
+                              "ObjC.import('AppKit'); const f = $.NSScreen.screens.objectAtIndex(0).frame; f.size.width + ' ' + f.size.height"],
+                             capture_output=True, text=True, timeout=10).stdout.split()
+        SCREEN.update(w=float(out[0]), h=float(out[1]))
+    except (ValueError, IndexError, OSError, subprocess.SubprocessError):
+        pass
+
+
+RECT = {"last": (0.0, 0.0, 1000.0, 1000.0), "shown": (0.0, 0.0, 1000.0, 1000.0)}  # x, y, w, h of a screenshot on the screen, in 0-1000
+
+
+CANVAS: dict = {}  # the drawing area of the web page in front: where it is in the page, and (once measured) on screen
+DREW = {"n": 0}    # positions used on that drawing area since it was last looked at: the result has to be checked by eye
+
+
+PAGE_MAP: dict = {}  # (bundle, window and page size) -> (kx, ky, ox, oy): page position -> screen points
+
+
+def _page_map(bundle: str, view: list, win: list, probe: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """How positions inside the web page map to the screen. A browser does not say where a page sits inside its
+    window (toolbars, sidebars and zoom all move it), so it is measured: the pointer is put on two spots inside
+    `probe` (a part of the page, in page coordinates) and the page is asked where it saw it. Done once per page
+    size and window position."""
+    key = (bundle, tuple(view), tuple(win))
+    got = PAGE_MAP.get(key)
+    if got and time.time() - got[1] < 6 * 3600:  # the key holds the window's and the page's size: it changes when they do
+        return got[0]
+    l, t, r, b = probe
+    iw, ih = view
+    sx, sy, ow, oh = win
+    zoom = ow / iw if iw and 0.3 < ow / iw < 5 else 1.0
+    # a first guess (page at the bottom-left of the window, no sidebar), used to aim and if measuring fails
+    kx, ky, ox, oy = zoom, zoom, sx, sy + oh - ih * zoom
+    sw, sh = SCREEN_PT["w"], SCREEN_PT["h"]
+    try:
+        _web_js(bundle, "(() => { window.__macai_mm = null; if (!window.__macai_l) { window.__macai_l = 1; "
+                        "addEventListener('mousemove', e => { window.__macai_mm = [e.clientX, e.clientY]; }, true); } "
+                        "return 'ok'; })()")
+        seen = []
+        for f in (0.35, 0.65, 0.5, 0.42, 0.58):  # the first move after the browser comes to the front is often not reported
+            px, py = ox + (l + (r - l) * f) * kx, oy + (t + (b - t) * f) * ky  # screen points
+            _web_js(bundle, "window.__macai_mm = null; 'ok'")
+            _act([{"do": "move", "x": min(999, max(1, px / sw * 1000)), "y": min(999, max(1, py / sh * 1000))}])
+            time.sleep(0.04)
+            at = json.loads(_web_js(bundle, "JSON.stringify(window.__macai_mm)") or "null")
+            if at:
+                seen.append((px, py, float(at[0]), float(at[1])))
+            if len(seen) >= 2 and abs(seen[-1][2] - seen[0][2]) > 20 and abs(seen[-1][3] - seen[0][3]) > 20:
+                break
+        if len(seen) >= 2 and abs(seen[-1][2] - seen[0][2]) > 20 and abs(seen[-1][3] - seen[0][3]) > 20:
+            kx = (seen[-1][0] - seen[0][0]) / (seen[-1][2] - seen[0][2])
+            ky = (seen[-1][1] - seen[0][1]) / (seen[-1][3] - seen[0][3])
+            ox, oy = seen[0][0] - kx * seen[0][2], seen[0][1] - ky * seen[0][3]
+        elif seen:  # one sighting fixes where the page is, with the zoom as estimated
+            ox, oy = seen[0][0] - kx * seen[0][2], seen[0][1] - ky * seen[0][3]
+        else:
+            core.log("gui: could not measure where the page is; using an estimate, and measuring again next time")
+            return kx, ky, ox, oy
+    except Exception as e:  # noqa: BLE001
+        core.log(f"gui: could not measure where the page is ({e}); using an estimate, and measuring again next time")
+        return kx, ky, ox, oy
+    PAGE_MAP[key] = ((kx, ky, ox, oy), time.time())
+    return kx, ky, ox, oy
+
+
+SCREEN_PT = {"w": 1728.0, "h": 1117.0}  # the main display in points, as the page reports it
+
+
+def _canvas_rect() -> tuple[float, float, float, float]:
+    """Where the page's drawing area is on the screen (0-1000). Measured when the first position on it is used."""
+    c = CANVAS
+    if c.get("rect") and time.time() - c.get("at", 0) < 300:
+        return c["rect"]
+    SCREEN_PT.update(w=float(c["screen"][0]), h=float(c["screen"][1]))
+    l, t, r, b = c["client"]
+    kx, ky, ox, oy = _page_map(c["bundle"], c["view"], c["win"], (l, t, r, b))
+    sw, sh = SCREEN_PT["w"], SCREEN_PT["h"]
+    c["rect"] = ((ox + l * kx) / sw * 1000, (oy + t * ky) / sh * 1000, (r - l) * kx / sw * 1000, (b - t) * ky / sh * 1000)
+    c["at"] = time.time()
+    core.log(f"gui: canvas on screen at {[round(v) for v in c['rect']]}")
+    return c["rect"]
+
+
+def _covered(x: float, y: float) -> str:
+    """What lies over this spot of the drawing area (a toolbar, a panel), or "" if the canvas itself is there."""
+    c = CANVAS
+    if not (RECT.get("canvas") and c.get("client")):
+        return ""
+    l, t, r, b = c["client"]
+    cx, cy = l + x / 1000 * (r - l), t + y / 1000 * (b - t)
+    try:
+        return _web_js(c["bundle"], "(() => { const e = document.elementFromPoint(%f, %f); if (!e || e.tagName === 'CANVAS') return ''; "
+                                    "const n = e.closest('[aria-label],[title],button,label,[role]'); "
+                                    "return ((n && (n.getAttribute('aria-label') || n.getAttribute('title') || n.innerText)) || e.tagName || 'something')"
+                                    ".trim().slice(0, 40) || 'a panel'; })()" % (cx, cy)).strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _on_screen(x: float, y: float, which: str = "shown") -> tuple[float, float]:
+    """A 0-1000 position inside a screenshot (which may be of one window) -> a 0-1000 position on the screen."""
+    on_canvas = which == "shown" and RECT.get("canvas") and CANVAS.get("client")
+    if on_canvas:
+        DREW["n"] += 1
+    rx, ry, rw, rh = _canvas_rect() if on_canvas else RECT[which]
+    return rx + x / 1000 * rw, ry + y / 1000 * rh
+
+
+def _capture(width: int | None = None, window: bool = False, max_pixels: int | None = None, rect: tuple | None = None) -> Path:
+    """Screenshot of the main display at `screen_width` pixels across, or (window=True) of just the front window at
+    that same scale. MacAI's own island is never in it (its window is excluded from capture)."""
+    SHOT_DIR.mkdir(exist_ok=True)
+    raw, small = SHOT_DIR / "screen.jpg", SHOT_DIR / f"screen-{time.time_ns()}.jpg"
+    for old in SHOT_DIR.glob("screen-*.jpg"):
+        if time.time() - old.stat().st_mtime > 120:
+            old.unlink(missing_ok=True)
+    # 896 px keeps each model round short; exact positions do not depend on it (see _aim), and _ground looks at 1024
+    width = max(640, min(int(width or core.config().get("screen_width") or 896), 3456))
+    try:
+        data, headers = _hands("/screenshot", {"width": width, "window": window, **({"max_pixels": max_pixels} if max_pixels else {}),
+                                               **({"rect": [float(v) for v in rect]} if rect else {})})
+        small.write_bytes(data)
+        SCREEN.update(w=float(headers.get("X-Screen-Width") or 0), h=float(headers.get("X-Screen-Height") or 0))
+        try:
+            x, y, w, h = (float(v) for v in (headers.get("X-Rect") or "").split(","))
+            RECT["last"] = (x / SCREEN["w"] * 1000, y / SCREEN["h"] * 1000, w / SCREEN["w"] * 1000, h / SCREEN["h"] * 1000)
+        except (ValueError, ZeroDivisionError):
+            RECT["last"] = (0.0, 0.0, 1000.0, 1000.0)
+        SEEN["at"] = time.time()
+        return small
+    except HandsDown:
+        pass  # MacAI.app is not running: Peekaboo below
+    RECT["last"] = (0.0, 0.0, 1000.0, 1000.0)
+    done = False
+    if FAST_CAPTURE:
+        _screen_size()
+        p = subprocess.run(["/usr/sbin/screencapture", "-x", "-m", "-t", "jpg", str(raw)], capture_output=True, timeout=15)
+        done = p.returncode == 0 and bool(SCREEN["w"])
+    if not done:
+        out = _peek(["see", "--no-elements", "--mode", "screen", "--screen-index", "0", "--format", "jpg", "--path", str(raw),
+                     "--capture-engine", "classic"], timeout=30)  # classic: about 0.43 s, the default about 0.6 s
+        try:
+            (_, _), (w, h) = out["data"]["observations"][0]["coordinates"]["logical_bounds"]
+            SCREEN.update(w=float(w), h=float(h))
+        except (KeyError, IndexError, TypeError, ValueError):
+            pass
+    subprocess.run(["/usr/bin/sips", "-Z", str(width), "-s", "formatOptions", "70", str(raw), "--out", str(small)],
+                   capture_output=True, timeout=20, check=True)
+    SEEN["at"] = time.time()
+    return small
+
+
+def _after(text: str) -> str:
+    """What an action returns: what was done, plus the screen as it is now."""
+    time.sleep(SETTLE_S)
+    now, NOW["text"] = NOW["text"], ""
+    try:
+        return f"{text} {now} The screen now is in the new screenshot.\n[[image:{_capture()}]]".replace("  ", " ")
+    except Exception as e:  # noqa: BLE001
+        return (f"error: the input was sent ({text}) but the screen cannot be seen, so nothing is confirmed: {e}. "
+                "Stop here and tell him exactly that.")
+
+
+def _point(x: float, y: float) -> tuple[int, int]:
+    """0-1000 screenshot coordinates -> screen points."""
+    if not SCREEN["w"]:
+        _capture()
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        raise ValueError("x and y must be between 0 and 1000 (position in the screenshot)")
+    return round(x / 1000 * SCREEN["w"]), round(y / 1000 * SCREEN["h"])
+
+
+# ------------------------------------------------------------------------------------------------ the actions
+
+def _elements(app: str = "") -> dict:
+    data, _ = _hands("/elements", {"app": app})
+    return json.loads(data)
+
+
+def _elements_text(app: str = "") -> str:
+    d = _elements(app)
+    lines = [f"{e['role']} \"{_short(e['label'])}\"" + (f" = \"{_short(e['value'], 40)}\"" if e.get("value") else "") + f" at {e['x']},{e['y']}"
+             for e in sorted(d["elements"], key=lambda e: (e["y"] // 12, e["x"]))]
+    text = f"{d['app']} - window: {_short(d.get('window'), 80) or '(untitled)'}\n" + ("\n".join(lines) or "(nothing readable in this window)")
+    if d.get("truncated"):
+        text += "\n(list truncated)"
+    SEEN["at"] = time.time()  # positions read from the app are as good as a screenshot
+    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS] + "\n…(truncated)"
+
+
+FILLER = {"the", "a", "an", "in", "of", "on", "at", "to", "and", "for", "with", "its", "this", "that", "button", "window",
+          "tab", "box", "field", "icon", "menu", "item", "sidebar", "area", "link", "row", "list", "bar", "app", "first", "top"}
+
+
+def _words(s: str) -> list[str]:
+    return re.findall(r"[a-z0-9\u0600-\u06ff]+", s.lower())
+
+
+def _ground(target: str) -> tuple[float, float] | None:
+    """Ask the model, with nothing else in its context, where something is, on a fresh picture of the front window.
+    Alone it points within a few pixels (with the assistant's instructions and tools in front it can be a row off).
+    The window is drawn large (up to 1.5x a whole-screen picture's scale, at most 400k pixels) and the answer is
+    two bare numbers. Only things without words come here (words are read off the screen by _ocr_find). Measured
+    on ten of Finder's toolbar icons, a different picture each time so nothing is cached: 9 of 10 right at 400k
+    pixels, 8 of 10 at 280k, both in about 0.55-0.6 s. Any picture costs this model about 0.4 s before a token.
+    Models trained for pointing did worse here: ShowUI-2B 3 of 10 (0.23-0.42 s), Holo2-4B garbled answers
+    (0.45 s), Qwen3.5-2B 5 of 12."""
+    import base64
+    shot = base64.b64encode(_capture(1536, window=True, max_pixels=400_000).read_bytes()).decode()
+    body = {"model": "local", "max_tokens": 16, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{shot}"}},
+                {"type": "text", "text": f"Where is the centre of {target}? Answer with exactly two integers from 0 to 1000 "
+                                         "separated by a comma: x,y"}]}]}
+    req = urllib.request.Request(core.LLM_URL, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            out = json.load(r)["choices"][0]["message"].get("content") or ""
+        nums = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", out)]
+        if len(nums) != 2 or not all(0 <= v <= 1000 for v in nums):
+            raise ValueError(f"unexpected answer {out[:60]!r}")
+        return _on_screen(nums[0], nums[1], "last")
+    except Exception as e:  # noqa: BLE001
+        core.log(f"gui: could not locate {target!r}: {e}")
+        return None
+
+
+def _aim(x: float, y: float, target: str) -> tuple[float, float, str]:
+    """Turn the model's rough position into an exact one. First choice: a control on screen whose label is named in
+    the target (its real position, from the system). Otherwise a clean second look by the model. Last: as given."""
+    words = set(_words(target))
+    if not words:
+        return x, y, ""
+    try:  # only controls whose label is made of the target's words; at most 0.35 s (Electron trees are huge)
+        els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(words)})[0])["elements"]
+    except (HandsDown, RuntimeError):
+        els = []
+    best, score = None, (0, 0.0)
+    for e in els:
+        lw = _words(e["label"])
+        if not lw or not set(lw) <= words or not any(len(w) >= 3 and w not in FILLER for w in lw):
+            continue
+        s = (len(lw), -((e["x"] - x) ** 2 + (e["y"] - y) ** 2))  # most of the label's words, then nearest to the guess
+        if best is None or s > score:
+            best, score = e, s
+    if best:
+        return float(best["x"]), float(best["y"]), f" (the control labelled \"{best['label']}\")"
+    g = _ground(target)
+    if g:
+        return g[0], g[1], " (located on a fresh screenshot)"
+    return x, y, ""
+
+
+def _find(label: str, app: str = "") -> tuple[int, int, str]:
+    """The on-screen position of the control with this label."""
+    els = _elements(app)["elements"]
+    want = label.lower().strip()
+    clickable = [e for e in els if e["role"] not in ("statictext", "image")] + els
+    for match in (lambda e: e["label"].lower() == want, lambda e: e["label"].lower().startswith(want), lambda e: want in e["label"].lower()):
+        hit = next((e for e in clickable if match(e)), None)
+        if hit:
+            return hit["x"], hit["y"], hit["label"]
+    raise RuntimeError(f"nothing labelled '{label}' in the window. Look at the screenshot and click by x,y instead")
+
+def _click(element: str = "", x: float | None = None, y: float | None = None, target: str = "",
+           double: bool = False, right: bool = False, app: str = "") -> str:
+    element = (element or "").strip()
+    how = (["--double"] if double else []) + (["--right"] if right else [])
+    is_id = bool(re.fullmatch(r"elem_\d+", element))
+    if x is not None and y is not None and not is_id:  # a position beats a label: it is what the model saw
+        _must_have_seen()
+        x, y, how_found = _aim(float(x), float(y), target)
+        if not _act([{"do": "click", "x": float(x), "y": float(y), "double": double, "right": right}]):
+            px, py = _point(float(x), float(y))
+            _peek(["click", "--at", f"{px},{py}", "--global", "--foreground", *how])
+        return f"Clicked {target or 'there'} at {x:g},{y:g}{how_found}."
+    if not element:
+        raise ValueError("pass element, or both x and y")
+    if not is_id:
+        try:
+            ex, ey, label = _find(element, app)
+            if _act([{"do": "click", "x": ex, "y": ey, "double": double, "right": right}]):
+                return f"Clicked \"{label}\"."
+        except HandsDown:
+            pass
+    args = ["click", *(["--on", element] if is_id else [element, "--foreground"]), *_app(app), *how]
+    try:
+        _peek(args)
+    except RuntimeError as e:
+        if "stale" not in str(e).lower():
+            raise
+        _peek(["see", *_app(app), "--no-screenshot", "--tree", "--max-elements", "400"], timeout=30)  # refresh ids, retry once
+        _peek(args)
+    return f"Clicked {element}."
+
+
+def _type(text: str, app: str = "") -> str:
+    if app or not _act([{"do": "type", "text": text}]):
+        _peek(["type", text, *(_app(app) or ["--foreground"]), "--accept-dispatched"], timeout=60)
+    return f"Typed {len(text)} characters."
+
+
+def _keys(keys: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9+_\- \[\];',./\\=`]{1,60}", keys or ""):  # also the keys cmd+[ and cmd+] go back and forward with
+        raise ValueError("keys must look like cmd+shift+t")
+    if not _act([{"do": "key", "keys": keys}]):
+        _peek(["press", *keys.split(), "--foreground"])
+    return f"Pressed {keys}."
+
+
+def _scroll(direction: str, amount: int = 5, x: float | None = None, y: float | None = None) -> str:
+    if direction not in ("up", "down", "left", "right"):
+        raise ValueError("direction must be up, down, left or right")
+    at = {"x": float(x), "y": float(y)} if x is not None and y is not None else {}
+    if _act([{"do": "scroll", "direction": direction, "amount": int(amount or 5), **at}]):
+        return f"Scrolled {direction}."
+    if x is not None and y is not None:
+        px, py = _point(float(x), float(y))
+        _peek(["move", "--at", f"{px},{py}", "--global", "--foreground"])
+    _peek(["scroll", "--direction", direction, "--amount", str(max(1, min(int(amount or 5), 40)))])
+    return f"Scrolled {direction}."
+
+
+
+# ------------------------------------------------------------------------------------------------- web pages
+# Chromium browsers run JavaScript sent by Apple Events (View > Developer > Allow JavaScript from Apple Events),
+# so a page's links, buttons and fields can be read and clicked by name: no screenshot, no guessing positions.
+
+JS_BROWSERS = {"com.brave.Browser": "Brave Browser", "com.google.Chrome": "Google Chrome", "com.microsoft.edgemac": "Microsoft Edge"}
+JXA_RUN = ("function run(argv) { const tab = Application(argv[0]).windows[0].activeTab();"
+           " const r = tab.execute({javascript: argv[1]}); return r === null || r === undefined ? '' : String(r); }")
+JS_LIB = r"""
+const vis = e => { const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+  return r.width > 3 && r.height > 3 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth
+    && s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+const isField = e => (e.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|hidden|image|file|reset)$/i.test(e.type))
+  || e.tagName === 'TEXTAREA' || e.isContentEditable || /^(textbox|searchbox|combobox)$/.test(e.getAttribute('role') || '');
+const label = e => ((isField(e) ? (e.getAttribute('aria-label') || e.placeholder || e.name || e.id || e.title)
+  : (e.getAttribute('aria-label') || e.innerText || e.value || e.title || (e.querySelector('img[alt]') || {}).alt)) || '')
+  .replace(/\s+/g, ' ').trim().slice(0, 70);
+const SEL = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=textbox],[role=searchbox],[role=combobox],[role=checkbox],[contenteditable=true]';
+const items = () => [...document.querySelectorAll(SEL)].filter(vis);
+// what the page says: its real paragraphs first (menus and link lists are not what he means by "the page")
+const pageText = (main, n) => { if (!main) return '';
+  const ps = [...main.querySelectorAll('p, h1, h2, li')].map(p => p.innerText.replace(/\s+/g, ' ').trim())
+    .filter((t, i, a) => t.length > 60 || /^H/.test(main.querySelectorAll('p, h1, h2, li')[i].tagName));
+  const body = ps.filter(t => t.length > 60).join('\n');
+  return (body.length > 200 ? body : main.innerText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim()).slice(0, n); };
+"""
+JS_OBSERVE = "(() => {" + JS_LIB + r"""
+  const out = [], seen = new Set();
+  for (const e of items()) { const n = label(e), f = isField(e); if (!n && !f) continue;
+    const k = (f ? 'f:' : 'c:') + n.toLowerCase(); if (seen.has(k)) continue; seen.add(k);
+    out.push(f ? ['field', n, String(e.value || e.innerText || '').slice(0, 40)] : ['c', n]); if (out.length >= 110) break; }
+  const main = document.querySelector('main, article, [role=main]') || document.body;
+  let cv = null, big = 0;   // a drawing area: the largest canvas, if it takes up a good part of the page
+  for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect();
+    const l = Math.max(r.left, 0), t = Math.max(r.top, 0), rr = Math.min(r.right, innerWidth), b = Math.min(r.bottom, innerHeight);
+    const a = Math.max(0, rr - l) * Math.max(0, b - t); if (a > big) { big = a; cv = [l, t, rr, b]; } }
+  if (big < innerWidth * innerHeight * 0.3) cv = null;
+  return JSON.stringify({title: document.title, url: location.href, ready: document.readyState, items: out,
+    text: pageText(main, 600), canvas: cv, view: [innerWidth, innerHeight],
+    win: [screenX, screenY, outerWidth, outerHeight], screen: [screen.width, screen.height]}); })()
+"""
+JS_CLICK = "(() => {" + JS_LIB + r"""
+  const want = __WORDS__, filler = __FILLER__;
+  const gt = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] > b[i]; } return false; };
+  const words = s => (s.toLowerCase().match(/[a-z0-9؀-ۿ]+/g) || []);
+  let best = null, bs = null;
+  for (const e of items()) { const lw = words(label(e)); if (!lw.length || lw.length > 12) continue;
+    const hit = lw.filter(w => want.includes(w)).length;
+    if (hit === 0 || !lw.some(w => w.length >= 2 && !filler.includes(w) && want.includes(w))) continue;
+    // every word of a short label named, or most words of the target found in a longer one (a video title, a headline)
+    const all = hit === lw.length, cover = want.filter(w => !filler.includes(w) && lw.includes(w)).length;
+    const need = want.filter(w => !filler.includes(w)).length;
+    if (!all && cover < Math.max(1, Math.ceil(need * 0.6))) continue;
+    const s = [all ? 1 : 0, cover, -want.indexOf(lw.find(w => want.includes(w))), -lw.length];
+    if (!bs || gt(s, bs)) { best = e; bs = s; } }
+  if (!best) return '';
+  const name = label(best);
+  if (__LOCATE__) { best.scrollIntoView({block: 'nearest'}); const r = best.getBoundingClientRect();
+    return JSON.stringify({name, rect: [r.left, r.top, r.right, r.bottom], view: [innerWidth, innerHeight],
+      win: [screenX, screenY, outerWidth, outerHeight], screen: [screen.width, screen.height]}); }
+  if (isField(best)) { best.focus(); if (best.select) best.select(); return 'field:' + name; }
+  best.scrollIntoView({block: 'nearest'}); best.click(); return 'clicked:' + name; })()
+"""
+
+
+JXA_SERVER = r"""
+ObjC.import('Foundation');
+const stdin = $.NSFileHandle.fileHandleWithStandardInput, stdout = $.NSFileHandle.fileHandleWithStandardOutput;
+const send = o => stdout.writeData($(JSON.stringify(o) + "\n").dataUsingEncoding($.NSUTF8StringEncoding));
+let buf = '';
+while (true) {
+  const data = stdin.availableData;
+  if (data.length === 0) break;
+  buf += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+  let i;
+  while ((i = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, i); buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    try { const req = JSON.parse(line), tab = Application(req.app).windows[0].activeTab();
+      if (req.op === 'loading') { send({ok: true, r: String(tab.loading())}); continue; }
+      const r = tab.execute({javascript: req.js}); send({ok: true, r: r === null || r === undefined ? '' : String(r)}); }
+    catch (e) { send({ok: false, e: String(e.message || e)}); }
+  }
+}
+"""
+JXA_PROC: dict = {"p": None}
+JXA_LOCK = __import__("threading").Lock()
+
+
+JS_OFF: dict[str, float] = {}  # browser -> when it last said that page scripts are switched off
+JS_OFF_HELP = ("{app} has 'Allow JavaScript from Apple Events' switched off, so MacAI reads its pages from pictures: "
+               "slower, and it misses things. To turn it on: in {app}'s menu bar, View > Developer > Allow JavaScript "
+               "from Apple Events (in Safari: Settings > Developer).")
+
+
+def _scripts_ok(bundle: str) -> bool:
+    """False for a while after the browser has said page scripts are switched off: asking again on every step
+    only costs time (seen on a second Mac: the same refusal 70 times in 15 minutes)."""
+    return time.time() - JS_OFF.get(bundle, 0) > 600
+
+
+def _page_loaded(bundle: str, limit: float = 4.0) -> None:
+    """Wait until the browser's front tab has finished loading before it is looked at. Without this the look came
+    a few tenths of a second after a click or "go" and the model was shown a blank or half-built page."""
+    if bundle not in JS_BROWSERS or "Safari" in JS_BROWSERS[bundle]:
+        return
+    t = time.time()
+    time.sleep(0.12)  # a click takes a moment to start a page load
+    while time.time() - t < limit:
+        try:
+            if _web_js(bundle, "", op="loading", timeout=3) != "true":
+                break
+        except Exception:  # noqa: BLE001  the browser would not say: do not hold things up
+            return
+        time.sleep(0.1)
+    if time.time() - t > 0.6:
+        core.log(f"waited {round((time.time() - t) * 1000)} ms for the page to load")
+
+
+def _web_js(bundle: str, js: str, timeout: int = 12, op: str = "") -> str:
+    """Run JavaScript in the browser's active tab. A helper process is kept running, because starting osascript
+    costs about 0.12 s each time; if it cannot be used the script is run the slow way."""
+    import select
+    with JXA_LOCK:
+        try:
+            p = JXA_PROC["p"]
+            if p is None or p.poll() is not None:
+                p = JXA_PROC["p"] = subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", "-e", JXA_SERVER],
+                                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p.stdin.write((json.dumps({"app": JS_BROWSERS[bundle], "js": js, "op": op}) + "\n").encode())
+            p.stdin.flush()
+            if not select.select([p.stdout], [], [], timeout)[0]:
+                raise TimeoutError("the page did not answer")
+            out = json.loads(p.stdout.readline() or b"{}")
+            if out.get("ok"):
+                return str(out.get("r", "")).strip()
+            err = str(out.get("e") or "page script failed")[:200]
+            if "turned off" in err or "JavaScript through AppleScript" in err or "Allow JavaScript" in err:
+                if _scripts_ok(bundle):  # say it once, on the island, with what to click
+                    core.notice(JS_OFF_HELP.format(app=JS_BROWSERS[bundle]))
+                JS_OFF[bundle] = time.time()
+            raise RuntimeError(err)
+        except (OSError, ValueError, TimeoutError):
+            if JXA_PROC["p"] is not None:
+                JXA_PROC["p"].kill()
+                JXA_PROC["p"] = None
+    if op:
+        raise RuntimeError("the browser did not answer")
+    p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", JXA_RUN, JS_BROWSERS[bundle], js],
+                       capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or "page script failed").strip()[:200])
+    return p.stdout.strip()
+
+
+def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
+    d: dict = {}
+    deadline = time.time() + 3  # a page that is still loading gets up to 3 s
+    while True:
+        d = json.loads(_web_js(bundle, JS_OBSERVE) or "{}")
+        # usable as soon as it has content to read and act on; images and the like may still be arriving
+        if (d.get("ready") in ("interactive", "complete") and d.get("items") and (d.get("text") or d.get("canvas"))) or time.time() > deadline:
+            break
+        time.sleep(0.06)
+    controls = [i[1] for i in d.get("items", []) if i[0] == "c"]
+    fields = [f'{i[1] or "field"}="{i[2]}"' for i in d.get("items", []) if i[0] == "field"]
+    SEEN["at"] = time.time()
+    text = f'In front: {JS_BROWSERS[bundle]}, page "{_short(d.get("title"), 70)}" ({_short(d.get("url"), 110)}).'
+    if fields:
+        text += "\nFields: " + ", ".join(fields[:10])
+    text += "\nLinks and buttons: " + (", ".join(_short(c, 34) for c in controls[:45]) or "none")
+    if len(controls) > 45:
+        text += f" (+{len(controls) - 45} more)"
+    if d.get("text"):
+        text += "\nThe page starts: " + _short(d["text"], 330)
+    RECT["canvas"] = bool(d.get("canvas"))
+    if d.get("canvas"):
+        same = CANVAS.get("client") == d["canvas"] and CANVAS.get("win") == d["win"] and CANVAS.get("view") == d["view"]
+        if not same:
+            CANVAS.clear()
+            CANVAS.update(client=d["canvas"], view=d["view"], win=d["win"], screen=d["screen"], bundle=bundle)
+        w, h = d["canvas"][2] - d["canvas"][0], d["canvas"][3] - d["canvas"][1]
+        text += (f"\nThis page is a drawing area (a canvas, {round(w)} by {round(h)} points; nothing on it has a name). Positions on it are "
+                 "@x,y, with @0,0 its top-left corner and @1000,1000 its bottom-right: 'drag @200,300 to @450,500' "
+                 "draws with the tool that is selected, 'click @x,y' clicks there. Toolbars cover its edges: stay "
+                 "between 150 and 850. A shape is made by choosing its tool and dragging from one corner to the "
+                 "opposite corner (a click alone makes nothing), an arrow or line by dragging from its start to its "
+                 "end. The app goes back to its selection tool after every shape: choose the tool again before "
+                 "EACH shape, or a drag only selects. To write inside a shape: 'doubleclick @x,y' at its middle, 'type the words', 'key escape'. "
+                 "Never type unless a text box is open: letters are the app's shortcut keys. A shape with nothing "
+                 "inside it is picked by clicking its outline or its words, not its empty middle. After drawing you "
+                 "are shown a picture of the result to check: if it is right, say so and stop; never draw the same "
+                 "thing twice.")
+        mapped = PAGE_MAP.get((bundle, tuple(d["view"]), tuple(d["win"])))
+        if picture and mapped:  # where the page sits is known from before: show what is on the canvas now
+            try:
+                SCREEN_PT.update(w=float(d["screen"][0]), h=float(d["screen"][1]))
+                CANVAS.pop("rect", None)
+                shot = _capture(rect=_canvas_rect(), max_pixels=420_000)
+                text += f" What is on it now is in the screenshot (same @x,y positions): no need to look again.\n[[image:{shot}]]"
+            except Exception as e:  # noqa: BLE001
+                core.log(f"gui: no picture of the canvas ({e})")
+        else:
+            text += " To see what is already drawn on it, call gui_look first."
+    return text
+
+
+def _web_click(bundle: str, target: str) -> str | None:
+    """Click (or focus, for a field) the page element a description names. None if the page has no such element."""
+    words = _words(target)
+    if not words:
+        return None
+    js = JS_CLICK.replace("__WORDS__", json.dumps(words)).replace("__FILLER__", json.dumps(sorted(FILLER))).replace("__LOCATE__", "false")
+    out = _web_js(bundle, js)
+    if not out:
+        return None
+    kind, _, name = out.partition(":")
+    return f'Clicked "{_short(name, 50)}".' if kind == "clicked" else f'Put the cursor in the "{_short(name, 40)}" field.'
+
+
+def _web_locate(bundle: str, target: str) -> tuple[float, float] | None:
+    """Where on the screen (0-1000) the page element a description names is: for hovering over it, dragging it,
+    pointing at it. None if the page has no such element."""
+    words = _words(target)
+    if not words:
+        return None
+    js = JS_CLICK.replace("__WORDS__", json.dumps(words)).replace("__FILLER__", json.dumps(sorted(FILLER))).replace("__LOCATE__", "true")
+    out = _web_js(bundle, js)
+    if not out:
+        return None
+    d = json.loads(out)
+    SCREEN_PT.update(w=float(d["screen"][0]), h=float(d["screen"][1]))
+    l, t, r, b = d["rect"]
+    iw, ih = d["view"]
+    # measure on a quiet part of the page: its middle
+    kx, ky, ox, oy = _page_map(bundle, d["view"], d["win"], (iw * 0.2, ih * 0.2, iw * 0.8, ih * 0.8))
+    return (ox + (l + r) / 2 * kx) / SCREEN_PT["w"] * 1000, (oy + (t + b) / 2 * ky) / SCREEN_PT["h"] * 1000
+
+
+def _front() -> dict:
+    try:
+        return json.loads(_hands("/front", timeout=5)[0])
+    except (HandsDown, RuntimeError):
+        return {}
+
+SYSTEM_DIALOGS = {"com.apple.UserNotificationCenter": "UserNotificationCenter", "com.apple.SecurityAgent": "SecurityAgent",
+                  "com.apple.coreservices.uiagent": "CoreServicesUIAgent"}
+
+
+def _dialog() -> str:
+    """The words of the macOS permission or password dialog on screen, or "" if there is none. Such a dialog asks
+    HIM whether something may be done; MacAI reads it to him and never answers it. (It floats over everything
+    without being the app in front, so MacAI.app looks for its window.)"""
+    try:
+        d = json.loads(_hands("/dialog", timeout=4)[0])
+    except (HandsDown, RuntimeError, ValueError):
+        return ""
+    if not d:
+        return ""
+    said = (d.get("text") or "").split(" Allowing control will")[0].strip()  # who wants what; the rest is boilerplate
+    buttons = ", ".join(d.get("buttons") or [])
+    return (_short(said, 240) or "macOS is asking him something") + (f" [{buttons}]" if buttons else "")
+
+
+def _not_mine_to_answer() -> None:
+    d = _dialog()
+    if d:
+        raise RuntimeError(f'macOS is asking him a question that only he may answer: "{_short(d, 300)}". Nothing was '
+                           "done. Tell him what it asks; he clicks the answer himself")
+
+
+MESSENGERS = {"com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "com.tinyspeck.slackmacgap",
+              "com.hnc.Discord", "com.microsoft.teams2", "com.facebook.archon", "org.whispersystems.signal-desktop"}
+RISKY_WORDS = re.compile(r"\b(send|delete|erase|remove|trash|empty|buy|pay|purchase|checkout|check out|place order|"
+                         r"subscribe|submit|post|publish|tweet|uninstall|discard|transfer|donate)\b", re.I)
+RISKY_KEYS = re.compile(r"\b(cmd\+(shift\+)?(delete|backspace|return|enter)|cmd\+shift\+d|cmd\+option\+(shift\+)?(delete|backspace))\b")
+
+
+def risky(step: str) -> str:
+    """Why this step deserves his eyes first (it sends, posts, pays for or deletes something), or ""."""
+    verb, _, rest = step.strip().partition(" ")
+    verb, rest = verb.lower().rstrip(":"), rest.strip()
+    if verb in ("type", "write", "scroll", "wait", "open", "launch", "switch", "go", "hover", "drag", "draw") or verb in OVERLAY_VERBS:
+        if verb == "drag" and re.search(r"\b(trash|bin)\b", rest, re.I):
+            return "This moves something to the Trash."
+        if verb in ("type", "write") and ("\\n" in rest or "\n" in rest) and _front().get("bundle") in MESSENGERS:
+            return "This sends the message."  # typing that ends in Return, in a messaging app
+        return ""
+    if verb in ("key", "press", "hotkey"):
+        keys = rest.lower().replace("command", "cmd").replace("alt", "option").replace("opt+", "option+")
+        if RISKY_KEYS.search(keys):
+            return "This key deletes or sends."
+        if re.fullmatch(r"(return|enter)", keys) and _front().get("bundle") in MESSENGERS:
+            return "This sends the message."
+        return ""
+    m = RISKY_WORDS.search(rest)  # a click or a menu item
+    return f'This will "{m.group(1).lower()}".' if m else ""
+
+
+# -------------------------------------------------------------------------------------------------- the tools
+
+BROWSERS = {"com.brave.Browser", "com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser", "com.microsoft.edgemac",
+            "org.mozilla.firefox", "com.vivaldi.Vivaldi"}
+CLICKABLE = {"button", "menubutton", "radiobutton", "checkbox", "popupbutton", "link", "tab", "combobox", "slider", "disclosuretriangle"}
+FIELDS = {"textfield", "textarea", "searchfield"}
+NOISE = re.compile(r"^\d[\d.,]*\s?(KB|MB|GB|TB|bytes)\b|\b\d{1,2} \w{3} \d{4}\b|^\d{1,2}:\d{2}|^(Today|Yesterday) at ", re.I)
+LAST = {"key": None}
+SHOWN: dict = {"app": None, "names": set()}  # control and text names the model has been told in this request  # (app, window) the model was last shown, to send the full list only when it changes
+
+
+def _labels(els: list[dict], roles: set[str] | None, limit: int) -> str:
+    out, seen = [], set()
+    for e in sorted(els, key=lambda e: (e["y"] // 12, e["x"])):
+        lab = _short(e["label"], 32)
+        if lab and lab.lower() not in seen and (roles is None or e["role"] in roles):
+            seen.add(lab.lower())
+            out.append(lab)
+    more = len(out) - limit
+    return ", ".join(out[:limit]) + (f" (+{more} more)" if more > 0 else "")
+
+
+def _observe(force_full: bool = False, since: str | None = None, brief: bool = False) -> str:
+    """What is in front now, as cheaply as the model can read it: one line of facts from the system, plus (when the
+    window is new to the model) the names of its controls. Browsers and apps that do not describe themselves get a
+    screenshot instead, which costs the model about a second to read."""
+    waited = False
+    if not force_full and LAST.get("where"):
+        # Same app and window as last time (the usual case after typing or pressing a key)? Then the one line of
+        # facts is all that changed, and reading it takes a tenth of the time of listing the window again.
+        try:
+            st = json.loads(_hands("/state", {"since": since, "wait": 0.15} if since else None, timeout=5)[0])
+            waited = bool(since)
+            LAST["waited_ms"] = st.get("waited_ms")
+            now = st.get("now") or ""
+            if st.get("bundle") not in JS_BROWSERS and now.split(". The focused")[0].rstrip(".") == LAST["where"]:
+                LAST["state"] = now
+                SEEN["at"] = time.time()
+                return now
+        except (HandsDown, RuntimeError):
+            pass
+    try:
+        # after an action 0.12 s of reading is enough to tell what changed; the first look may take longer
+        # (brief: he asked for something to be done, not for what the window says, so a glance is enough)
+        d = json.loads(_hands("/elements", {"app": "", "budget": 0.05 if brief else 0.12 if since else 0.25,
+                                            **({"since": since, "wait": 0.15} if since and not waited else {})})[0])
+    except HandsDown:
+        return f"The screen now is in the new screenshot.\n[[image:{_capture()}]]"
+    except RuntimeError as e:  # no window, etc.
+        try:
+            now = json.loads(_hands("/state")[0]).get("now", "")
+        except (HandsDown, RuntimeError):
+            now = ""
+        LAST["key"] = None
+        return f"{now} ({e})".strip()
+    asked = _dialog() if (force_full or d.get("bundle") in SYSTEM_DIALOGS) else ""
+    if asked:
+        LAST["key"] = LAST["where"] = None
+        SEEN["at"] = time.time()
+        return (f'On screen: a macOS dialog that only he may answer: "{_short(asked, 320)}". Tell him what it asks. '
+                "Do not click it: he answers it himself, and nothing else can be done until he has.")
+    els = d["elements"]
+    for _ in range(4):  # an Electron app that has just been asked to describe itself needs a moment to do so
+        if not d.get("described") or len(els) >= 6:
+            break
+        time.sleep(0.25)
+        d = json.loads(_hands("/elements", {"app": "", "budget": 0.25})[0])
+        els = d["elements"]
+    if d.get("bundle") in JS_BROWSERS and _scripts_ok(d["bundle"]):  # a web page: read it through the browser, by name
+        try:
+            LAST["key"] = LAST["state"] = LAST["where"] = None
+            return _web_observe(d["bundle"], d.get("now", ""), picture=force_full)
+        except Exception as e:  # noqa: BLE001  not allowed, or no page: fall back to a screenshot
+            core.log(f"gui: could not read the page ({e}); using a screenshot")
+    key = (d["app"], d["window"])
+    changed, LAST["key"] = force_full or key != LAST["key"], key
+    LAST["state"] = d.get("now")
+    LAST["where"] = (d.get("now") or "").split(". The focused")[0].rstrip(".")
+    visual = d.get("bundle") in BROWSERS or len(els) < 6
+    text = d.get("now") or f"In front: {d['app']}."
+    if visual:
+        LAST["where"] = None  # has to be read again each time
+        try:  # its words, read off the screen: the model reads those far faster than it looks at a picture
+            seen_words, out_words = set(), []
+            for t in sorted(_ocr(), key=lambda t: (t["y"] // 14, t["x"])):
+                w = _short(t["text"], 44)
+                if len(w) > 1 and w.lower() not in seen_words:
+                    seen_words.add(w.lower())
+                    out_words.append(w)
+            if len(out_words) >= 5:
+                SEEN["at"] = time.time()
+                more = f" (+{len(out_words) - 70} more)" if len(out_words) > 70 else ""
+                return (f"{text} This app does not describe its controls; the words visible in its window, read from the "
+                        f"picture, in reading order: {' | '.join(out_words[:70])}{more}\n"
+                        "(Click one by its words. gui_look shows the picture itself, for things without words.)")
+        except (HandsDown, RuntimeError) as e:
+            core.log(f"gui: could not read the screen's text ({e})")
+        shot = _capture(window=True)
+        RECT["shown"], RECT["canvas"] = RECT["last"], False
+        return (f"{text} Its window is in the new screenshot (positions in it: x,y from 0 to 1000, 0,0 its top-left; "
+                f"click one with '> click @x,y').\n[[image:{shot}]]")
+    SEEN["at"] = time.time()
+    if changed:
+        # unlabelled fields holding text (file names in Finder, cells) read as texts; dates and sizes are noise
+        named = [e for e in els if e["role"] in FIELDS and e["label"]]
+        texts = [e for e in els if e["role"] in ("statictext", "cell", "row") and not NOISE.search(e["label"])]
+        texts += [{**e, "label": e["value"]} for e in els if e["role"] in FIELDS and not e["label"] and e["value"]]
+        controls = [e for e in els if e["role"] in CLICKABLE]
+        # things shown as pictures with a name: files in Finder's icon view, photos, app icons
+        # (small pictures are decoration: the icons beside a sidebar's entries)
+        items = [e for e in els if e["role"] == "image" and e["label"] and e.get("w", 99) >= 28
+                 and not re.search(r"\bicon\b", e["label"], re.I)]
+        # In the same app as a moment ago, most names are ones the model has already been told (a sidebar, a
+        # toolbar): only the new ones are listed. Every name is a few tokens it must read before it can act.
+        same_app = not force_full and SHOWN.get("app") == d["app"]
+        if not same_app:
+            SHOWN.update(app=d["app"], names=set())
+        known = SHOWN["names"]
+        fresh = lambda es: [e for e in es if e["label"].lower() not in known]  # noqa: E731
+        controls, texts, items = fresh(controls), fresh(texts), fresh(items)
+        known.update(e["label"].lower() for e in controls + texts + items)
+        new = " new here" if same_app else ""
+        if brief and same_app:  # a glance: the first few new names; gui_read has the rest
+            names = _labels(controls + texts + items, None, 10)
+            return text + (f" New: {names}" if names else "")  # that gui_read has the rest is in its instructions
+        if controls or not same_app:
+            text += f"\nControls{new}: " + (_labels(controls, None, 40) or "none")
+        if named:
+            text += "\nFields: " + ", ".join(f'{_short(e["label"], 24)}="{_short(e["value"], 30)}"' for e in named[:8])
+        # the last few texts too: a window's summary ("95 items") sits at its bottom
+        ordered = sorted(texts, key=lambda e: (e["y"] // 12, e["x"]))
+        tail = ordered[-5:] if len(ordered) > 45 else []
+        if ordered or not same_app:
+            text += f"\nTexts{new}: " + (_labels(ordered[:len(ordered) - len(tail)], None, 40) or "none")
+        if tail:
+            text += "; at the bottom: " + _labels(tail, None, 5)
+        if items:
+            text += f"\nItems{new}: " + _labels(items, None, 30)
+        if same_app:
+            text += "\n(The rest of the window is as before.)"
+    return text
+
+
+def _ocr(screen: bool = False) -> list[dict]:
+    """The words visible in the front window (or on the whole screen) with their positions (0-1000 on the screen),
+    read by the Mac's own text recognition in MacAI.app: about 0.17 s, no model involved."""
+    return json.loads(_hands("/ocr", {"screen": True} if screen else {})[0]).get("texts", [])
+
+
+def _ocr_find(target: str, screen: bool = False) -> tuple[float, float, str] | None:
+    """The recognised text a description names: all its words named ("Play", "Sign in"), earliest-named first.
+    With `screen`, the whole screen is read (the menu bar, the Dock, other windows), and a text that contains all
+    the words named also counts, if it is the only one that does ("9:54 PM" for the clock "Sat 19 Dec 9:54 PM")."""
+    order = _words(target)
+    words = set(order)
+    best = None
+    texts = _ocr(screen)
+    if screen and len(order) >= 2:
+        holding = [t for t in texts if words <= set(_words(t["text"])) and len(_words(t["text"])) <= len(order) + 6]
+        if len(holding) == 1:
+            return float(holding[0]["x"]), float(holding[0]["y"]), holding[0]["text"]
+    for t in texts:
+        lw = _words(t["text"])
+        if not lw or len(lw) > 8 or not set(lw) <= words or not any(len(w) >= 2 and w not in FILLER for w in lw):
+            continue
+        s = (len(lw), -order.index(lw[0]))
+        if best is None or s > best[0]:
+            best = (s, t)
+    return (float(best[1]["x"]), float(best[1]["y"]), best[1]["text"]) if best else None
+
+
+def _described() -> bool:
+    """Does the front window describe its controls (so names can be trusted and pictures are not needed)?"""
+    try:
+        return len(json.loads(_hands("/elements", {"app": "", "budget": 0.2})[0])["elements"]) >= 6
+    except (HandsDown, RuntimeError):
+        return False
+
+
+PICTURED = re.compile(r"\b(icon|logo|arrow|image|picture|photo|thumbnail|avatar|symbol|badge|dot|circle|square|triangle|gear|cog|"
+                      r"cross|plus|minus|checkbox|toggle|switch|slider|handle|red|green|blue|yellow|orange|purple|grey|gray|"
+                      r"black|white|first|second|third|last|top|bottom|left|right|middle|centre|center|corner)\b", re.I)
+
+
+def _target(target: str, page: bool = True) -> tuple[float, float, str]:
+    """Where to click for a description like 'Applications' or 'the Send button'. `page`: look for it in the web
+    page in front first (False when the page has already been asked)."""
+    target = target.strip().strip("\"'")
+    m = re.fullmatch(r"@?\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", target)
+    if m:
+        _must_have_seen()
+        return (*_on_screen(float(m.group(1)), float(m.group(2))), "")
+    if target in SYMBOLS:  # "×" is written on the key; the control is called "Multiply"
+        try:
+            els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "exact": SYMBOLS[target]})[0])["elements"]
+            hit = next((e for e in els if e["label"].strip().lower() == SYMBOLS[target]), None)
+            if hit:
+                return float(hit["x"]), float(hit["y"]), ""
+        except (HandsDown, RuntimeError):
+            pass
+    words = set(_words(target))
+    order = _words(target)
+    if page:
+        bundle = _front().get("bundle", "")
+        if bundle in JS_BROWSERS and _scripts_ok(bundle):
+            try:
+                at = _web_locate(bundle, target)
+                if at and 0 <= at[0] <= 1000 and 0 <= at[1] <= 1000:
+                    return at[0], at[1], ""
+            except Exception as e:  # noqa: BLE001
+                core.log(f"gui: could not find it on the page ({e}); trying the window's own controls")
+    cut = re.sub(r"\s*(…|\.\.\.)\s*$", "", target)
+    if cut != target and len(cut) >= 4:
+        # Long names are shown to the model shortened, and it asks for them that way. No control has that name, and
+        # the search for the words on screen would then click some other place where one of them is written.
+        try:
+            named = json.loads(_hands("/elements", {"app": "", "budget": 0.6})[0])["elements"]
+        except (HandsDown, RuntimeError):
+            named = []
+        start = re.sub(r"\s+", " ", cut).strip().lower()
+        hits = [e for e in named if re.sub(r"\s+", " ", e["label"]).strip().lower().startswith(start)]
+        if hits:
+            e = max(hits, key=lambda e: (e["role"] in FIELDS, e["role"] in CLICKABLE))
+            return float(e["x"]), float(e["y"]), ""
+    for attempt in range(3):  # in a list of steps the window a step needs may still be opening: two short retries
+        try:
+            els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(words), "exact": target})[0])["elements"]
+        except (HandsDown, RuntimeError):
+            els = []
+        best = None
+        for e in els:
+            lw = _words(e["label"])
+            if lw and (e["label"].strip().lower() == target.lower() or any(len(w) >= 2 and w not in FILLER for w in lw)):
+                # most of the label's words; then the label named first ("Documents in the Favorites sidebar" means
+                # Documents, not the Favorites heading); then something made to be clicked
+                s = (len(lw), -order.index(lw[0]), e["role"] in CLICKABLE or e["role"] in FIELDS)
+                if best is None or s > best[0]:
+                    best = (s, e)
+        if best:
+            return float(best[1]["x"]), float(best[1]["y"]), ""
+        if attempt < 2 and LAST.get("key"):  # only where windows describe themselves; elsewhere words are read off the screen
+            time.sleep(0.15)
+        else:
+            break
+    front = _front().get("bundle", "")
+    try:  # not in the window: it may be somewhere else on the screen (the menu bar clock, another window)
+        hit = _ocr_find(target, screen=True)
+        if hit:
+            return hit[0], hit[1], ""
+    except (HandsDown, RuntimeError) as e:
+        core.log(f"gui: could not read the screen's text ({e})")
+    if front and front not in BROWSERS and _described():
+        # a window that describes itself has nothing with this name: a guess from a picture would be a wrong click
+        raise RuntimeError(f"nothing named '{target}' in this window. Use a name you were shown, 'menu File > New' for "
+                           "the menu bar, or a keyboard shortcut (key cmd+n)")
+    try:  # its words, read off the screen (0.17 s); the model's eyes (0.6 s) only for things without words
+        hit = _ocr_find(target)
+        if hit:
+            return hit[0], hit[1], ""
+    except (HandsDown, RuntimeError) as e:
+        core.log(f"gui: could not read the screen's text ({e})")
+    if not PICTURED.search(target):
+        # a name ("Desktop", "Sign in") that is not written anywhere on screen is not there; the model's eyes are
+        # only asked about things described by how they look ("the gear icon", "the red button")
+        raise RuntimeError(f"nothing on screen says '{target}'. Look at what is in front and name something that is there")
+    g = _ground(target if len(words) > 1 else f"'{target}'")
+    if g:
+        return g[0], g[1], " (found by looking)"
+    raise RuntimeError(f"could not find '{target}' on screen")
+
+
+TIMES: list[float] = []
+
+
+ACTED = {"at": 0.0}  # when the last step finished: a look asked for right after it would catch the screen mid-movement
+
+
+def _settled() -> None:
+    """Called before a picture or a reading that the model asked for itself: give a scroll or a click that was sent
+    a moment ago time to finish (0.4 s after the step), and a page time to load."""
+    wait = 0.4 - (time.time() - ACTED["at"])
+    if 0 < wait <= 0.4:
+        time.sleep(wait)
+        _page_loaded(_front().get("bundle", ""))
+
+
+OVERLAY_VERBS = {"point", "circle", "box", "arrow", "note", "trace", "clear"}  # drawn over his screen; they change nothing
+MARK_S = 90  # how long a mark stays if he neither clicks the thing nor leaves the app
+COORD = r"@?\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)"
+SYMBOLS = {"×": "multiply", "*": "multiply", "÷": "divide", "/": "divide", "−": "subtract", "-": "subtract", "–": "subtract",
+           "+": "add", "=": "equals", "%": "percent", "±": "negate", "⌫": "delete", ".": "point"}
+
+
+def _frame(target: str) -> tuple[float, float, float, float, str]:
+    """Where a thing is, how big (x, y in 0-1000; width and height in points, 0 if not known), and how it was
+    found, in a few words for the model: it should know a mark on an exact name from one on a near match."""
+    target = target.strip().strip("\"'")
+    if not re.fullmatch(COORD, target):
+        try:
+            d = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(set(_words(target))),
+                                                "exact": target.lower(), "exact_all": True})[0])
+            hit = next((e for e in d["elements"] if e["label"].strip().lower() == target.lower()), None)
+            if hit:
+                n, picked = int(d.get("matches") or 1), d.get("picked")
+                how = f"the {hit['role']} with exactly that name"
+                if n > 1:  # several things are called that: say which one was taken, so a blind pick can be owned up to
+                    how = ("one of several called exactly that: the one that is selected" if picked == "selected" else
+                           "one of several called exactly that, the first; it may not be the one meant")
+                return float(hit["x"]), float(hit["y"]), float(hit.get("w", 0)), float(hit.get("h", 0)), how
+        except (HandsDown, RuntimeError):
+            pass
+    else:
+        x, y, _ = _target(target)
+        return x, y, 0.0, 0.0, "the position you gave"
+    x, y, how = _target(target)
+    return x, y, 0.0, 0.0, "found by looking at a picture, so it may be a little off" if how else "found by that name or those words"
+
+
+def _mark(verb: str, rest: str) -> str:
+    """Draw over his screen: 'point X: words' (a ring), 'box X: words' or 'box @a,b to @c,d: words', 'arrow A to B:
+    words', 'note X: words' (words beside it), 'trace @a,b @c,d ...' (a freehand line), 'clear'. Nothing on the
+    screen is clicked or changed. Marks stay until he clicks the marked thing, goes to another app, or they are
+    cleared."""
+    if verb == "clear":
+        _hands("/annotate", {"items": [], "clear": True})
+        return "Cleared the marks."
+    # the words start after the first colon that is followed by a space: "18:00" and "https://..." stay whole
+    m = re.match(r"(.+?):\s+(.*)$", rest, flags=re.S)
+    what, words = (m.group(1).strip(), m.group(2).strip()) if m else (rest.rstrip(":").strip(), "")
+    if verb == "trace":
+        pts = [list(_on_screen(float(a), float(b))) for a, b in re.findall(COORD, rest)]
+        if len(pts) < 2:
+            raise ValueError("trace needs at least two positions: 'trace @200,300 @260,340 @320,300'")
+        item = {"kind": "stroke", "points": pts}
+    elif verb == "arrow":
+        ends = [e.strip() for e in re.split(r"\s+to\s+|\s*->\s*|\s*→\s*", what) if e.strip()]
+        if len(ends) != 2:
+            raise ValueError("arrow needs a start and an end: 'arrow Save to Share: then send it'")
+        (x1, y1, _, _, h1), (x2, y2, _, _, h2) = _frame(ends[0]), _frame(ends[1])
+        found = f"from {h1}, to {h2}"
+        item = {"kind": "arrow", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "text": words}
+    elif verb == "box" and len(re.findall(COORD, what)) == 2 and not re.sub(COORD, "", what).strip(" ,;to->→"):
+        (a, b), (c, d) = re.findall(COORD, what)
+        (x1, y1), (x2, y2) = _on_screen(float(a), float(b)), _on_screen(float(c), float(d))
+        item = {"kind": "box", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "text": words}
+        found = "the area you gave"
+    else:
+        x, y, w, h, found = _frame(what)
+        if verb == "note":
+            item = {"kind": "note", "x": x, "y": y, "text": words or what, **({"w": w, "h": h} if w and h else {})}
+        elif verb == "box" and w and h:
+            item = {"kind": "box", "x": x, "y": y, "w": w, "h": h, "text": words}
+        else:  # a ring, sized to the thing when its size is known
+            item = {"kind": "ring", "x": x, "y": y, "text": words, **({"r": max(w, h) / 2 + 6} if w and h and max(w, h) < 260 else {})}
+    _hands("/annotate", {"items": [item], "seconds": MARK_S})
+    if verb == "trace":
+        return "Drew the line on his screen."
+    return f"Drew an arrow from {what} ({found})." if verb == "arrow" else f"Marked {what} ({found})."
+
+
+def _step(step: str) -> str:
+    t = time.time()
+    try:
+        return _step1(step)
+    finally:
+        TIMES.append(time.time() - t)
+        ACTED["at"] = time.time()
+
+
+def _step1(step: str) -> str:
+    step = step.strip()
+    verb, _, rest = step.partition(" ")
+    verb, rest = verb.lower().rstrip(":"), rest.strip()
+    if verb not in ("wait", "open", "launch", "switch", "go", "goto", "visit", "browse") and verb not in OVERLAY_VERBS:
+        _not_mine_to_answer()
+    if verb in ("drag", "draw"):
+        # "drag Report.pdf to Trash", "drag @200,300 to @450,500", or a line through many points (a freehand stroke)
+        parts = [p.strip() for p in re.split(r"\s+to\s+|\s*->\s*|\s*→\s*", rest) if p.strip()]
+        coord = r"@?\s*\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?"
+        flat: list[str] = []
+        for part in parts:  # "@1,2 @3,4 @5,6" in one part is a run of positions
+            run = re.findall(coord, part)
+            flat += run if len(run) > 1 and not re.sub(coord, "", part).strip(" ,;") else [part]
+        if len(flat) < 2:
+            raise ValueError("drag needs a start and an end: 'drag Report.pdf to Trash' or 'drag @200,300 to @450,500'")
+        named = any(not re.fullmatch(coord, f) for f in flat)
+        for f in (flat[0], flat[-1]):  # on a drawing page: a press on a toolbar draws nothing and may choose a tool
+            m = re.fullmatch(r"@?\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", f)
+            over = _covered(float(m.group(1)), float(m.group(2))) if m else ""
+            if over:
+                raise RuntimeError(f"{f} is not on the drawing area: '{over}' covers that spot. Nothing was drawn; use "
+                                   "positions further inside (toolbars sit along the edges)")
+        points = [list(_target(f)[:2]) for f in flat[:200]]
+        # a thing picked up by name (a file, a window, a slider) is only taken after a moment's hold
+        if not _act([{"do": "drag", "points": points, "hold": 0.3 if named else 0.06}]):
+            raise RuntimeError("MacAI.app is not running, and dragging needs it")
+        return f"Dragged from {flat[0]} to {flat[-1]}." if len(flat) == 2 else f"Drew a line through {len(flat)} points."
+    if verb == "hover":
+        x, y, how = _target(rest)
+        if not _act([{"do": "move", "x": x, "y": y}]):
+            raise RuntimeError("MacAI.app is not running, and moving the pointer needs it")
+        return f"The pointer is on {rest}{how}."
+    if verb in OVERLAY_VERBS:
+        return _mark(verb, rest)
+    special = {"tripleclick": {"count": 3}, "triple-click": {"count": 3}}
+    for mod, names in (("shift", ("shift",)), ("cmd", ("cmd", "command")), ("option", ("opt", "option", "alt")), ("ctrl", ("ctrl", "control"))):
+        for n in names:
+            special[f"{n}click"] = special[f"{n}-click"] = {"mods": mod}
+    if verb in special:
+        x, y, how = _target(rest)
+        if not _act([{"do": "click", "x": x, "y": y, **special[verb]}]):
+            raise RuntimeError("MacAI.app is not running, and this kind of click needs it")
+        return f"{verb.capitalize()}ed {rest}{how}."
+    if verb in ("click", "doubleclick", "double-click", "rightclick", "right-click", "tap"):
+        bundle = _front().get("bundle", "")
+        if bundle in JS_BROWSERS and _scripts_ok(bundle) and verb in ("click", "tap") and not re.match(r"@?\s*\d", rest):
+            try:
+                hit = _web_click(bundle, rest)
+                if hit:
+                    return hit
+            except Exception as e:  # noqa: BLE001
+                core.log(f"gui: page click failed ({e}); trying the window's own controls")
+        x, y, how = _target(rest, page=verb not in ("click", "tap"))
+        if not _act([{"do": "click", "x": x, "y": y, "double": verb.startswith("double"), "right": verb.startswith("right")}]):
+            px, py = _point(x, y)
+            _peek(["click", "--at", f"{px},{py}", "--global", "--foreground"])
+        return f"Clicked {rest}{how}."
+    if verb in ("type", "write"):
+        text = rest[1:-1] if len(rest) > 1 and rest[0] == rest[-1] and rest[0] in "\"'" else rest
+        _type(text.replace("\\n", "\n"))
+        return f"Typed {len(text)} characters."
+    if verb in ("key", "press", "hotkey"):
+        return _keys(rest.lower().replace("command", "cmd"))
+    if verb == "scroll":
+        parts = rest.lower().split()
+        return _scroll(parts[0] if parts else "down", int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 5)
+    if verb in ("go", "goto", "visit", "browse") and rest[:1] in ("/", "~"):
+        verb = "open"  # a folder or file, not a web address
+    if verb in ("go", "goto", "visit", "browse"):
+        url = rest if re.match(r"https?://", rest) else "https://" + rest
+        subprocess.run(["/usr/bin/open", url], capture_output=True, text=True, timeout=20, check=True)
+        time.sleep(0.5)
+        return f"Went to {url}."
+    if verb in ("open", "launch", "switch") and rest[:1] in ("/", "~"):  # a folder or file, by path
+        path = Path(rest).expanduser()
+        if not path.exists():
+            raise RuntimeError(f"there is no {path}")
+        subprocess.run(["/usr/bin/open", str(path)], capture_output=True, text=True, timeout=20, check=True)
+        time.sleep(0.25)
+        return f"Opened {path}."
+    if verb in ("open", "launch", "switch"):
+        mac = sys.modules.get("macai_tools_mac")
+        if mac is not None:
+            rest = mac.resolve_app(rest)  # "T three code" -> "T3 Code (Nightly)"; raises with the nearest names
+        subprocess.run(["/usr/bin/open", "-a", rest], capture_output=True, text=True, timeout=20, check=True)
+        for _ in range(20):  # until it is in front (at most 2 s)
+            try:
+                if json.loads(_hands("/state", timeout=3)[0]).get("app", "").lower() == rest.lower():
+                    break
+            except (HandsDown, RuntimeError):
+                break
+            time.sleep(0.1)
+        return f"Opened {rest}."
+    if verb == "menu":
+        _hands("/menu", {"app": "", "path": rest})
+        return f"Chose {rest}."
+    if verb == "wait":
+        time.sleep(max(0.1, min(float(rest or 1), 10)))
+        return "Waited."
+    raise ValueError(f"unknown step '{verb}'. Steps start with: click, doubleclick, rightclick, shift-click, cmd-click, drag, "
+                     "hover, point, type, key, scroll, open, go, menu, wait")
+
+
+@tool(group="gui", action=True, name="ui", description=(
+    "Work the Mac like a person: do one or more steps in a row, then get back what is in front. Steps (strings): "
+    "'click <name of a control or a few words describing it>' (or 'click @x,y' with 0-1000 screenshot positions), "
+    "'doubleclick ...', 'rightclick ...', 'type <text>', 'key <return | cmd+n | escape ...>', 'scroll down', "
+    "'open <App name>', 'go <web address>', 'menu File > New', 'wait 1'. Put every step you can foresee in one call. "
+    "If these steps obviously finish what he asked, also give `say`: the one short sentence to tell him."),
+    params={"do": {"type": "array", "items": {"type": "string"}, "description": "The steps, in order (at most 8)"},
+            "say": {"type": "string", "description": "Optional. Final reply if the steps complete the request; then you are not asked again."}},
+    required=["do"])
+def ui(do: list | str, say: str = "") -> str:
+    _ready()
+    steps = [do] if isinstance(do, str) else [str(s) for s in do][:8]
+    done: list[str] = []
+    for i, step in enumerate(steps):
+        try:
+            done.append(_step(step))
+        except subprocess.CalledProcessError as e:
+            return f"error: step {i + 1} ({step}) failed: {(e.stderr or '').strip()[:200] or e}. Done before it: {' '.join(done) or 'nothing'}"
+        except Exception as e:  # noqa: BLE001
+            return f"error: step {i + 1} ({step}) failed: {e}. Done before it: {' '.join(done) or 'nothing'}"
+        if i < len(steps) - 1:
+            time.sleep(0.08)
+    if str(say or "").strip():  # the model has already said what to tell him: nothing more to look at
+        core.log(f"ui: steps {[round(x * 1000) for x in TIMES]} ms")
+        TIMES.clear()
+        LAST["key"] = None
+        return " ".join(done)
+    time.sleep(SETTLE_S)
+    t = time.time()
+    out = " ".join(done) + " " + _observe()
+    core.log(f"ui: steps {[round(x * 1000) for x in TIMES]} ms, look {round((time.time() - t) * 1000)} ms")
+    TIMES.clear()
+    return out
+
+
+@tool(group="internal", description="Run one step (the island's streamed action lines).", params={"step": {"type": "string"}})
+def ui_step(step: str) -> str:
+    try:
+        _ready()
+        return _step(step)
+    except subprocess.CalledProcessError as e:
+        return f"error: {(e.stderr or '').strip()[:200] or e}"
+    except Exception as e:  # noqa: BLE001
+        return f"error: {e}"
+
+
+@tool(group="internal", description="What is in front after the island's action lines.",
+      params={"settle": {"type": "number"}, "brief": {"type": "boolean"}})
+def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
+    """Windows take a moment to react. Rather than always waiting for the slowest, look after a short pause and
+    look once more only if nothing appears to have changed."""
+    t = time.time()
+    if DREW["n"] and RECT.get("canvas") and CANVAS.get("rect"):
+        # what was drawn has no name to read: a picture of the drawing area, in which positions are the same @x,y
+        DREW["n"] = 0
+        time.sleep(0.12)
+        shot = _capture(rect=CANVAS["rect"], max_pixels=420_000)
+        core.log(f"look after drawing: {round((time.time() - t) * 1000)} ms (a picture of the canvas)")
+        return ("What you drew is on the drawing area, shown in the screenshot (positions in it are the same @x,y). It is "
+                "usually right as it is: then tell him so in one short line and write no more action lines. Only if "
+                "something he asked for is clearly missing, add just that one thing; never draw again what is "
+                f"already there.\n[[image:{shot}]]")
+    _page_loaded(_front().get("bundle", ""))
+    before = LAST.get("state")
+    if before and float(settle) <= SETTLE_S:
+        out = _observe(since=before, brief=brief)  # MacAI.app waits until the window has reacted (at most 0.15 s), then reads it
+    else:
+        time.sleep(float(settle))
+        out = _observe(brief=brief)
+    core.log(f"look after acting: {round((time.time() - t) * 1000)} ms, {len(out)} chars (of which waiting for the app to react: {LAST.get('waited_ms')} ms)")
+    return out
+
+
+@tool(group="internal", description="The app in front, as JSON: {app, bundle}.")
+def gui_front() -> str:
+    return json.dumps(_front())
+
+
+@tool(group="internal", description="The words of the macOS permission dialog in front, or nothing.")
+def gui_dialog() -> str:
+    try:
+        return _dialog()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@tool(group="internal", description="Whether something was drawn that has not been looked at yet.")
+def gui_drew() -> str:
+    return "yes" if DREW["n"] and RECT.get("canvas") else ""
+
+
+@tool(group="internal", description="Why a step should be reviewed by him first, or nothing.", params={"step": {"type": "string"}})
+def gui_risky(step: str) -> str:
+    try:
+        return risky(step)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@tool(group="internal", description="What is in front right now (for the island's first message).")
+def gui_observe() -> str:
+    return _observe(force_full=True)
+
+
+@tool(group="gui", description=(
+    "List every button, field and text of an app's window with its position ('role \"label\" at x,y'). Rarely needed: "
+    "you are already told what is in front, and action lines find controls by name."),
+    params={"app": {"type": "string", "description": "App name (optional, default frontmost)"}})
+def gui_see(app: str = "") -> str:
+    try:
+        return _elements_text(app)
+    except HandsDown:
+        pass  # MacAI.app is not running: Peekaboo below
+    out = _peek(["see", *_app(app), "--no-screenshot", "--tree", "--max-elements", "400"], timeout=30)
+    d = out["data"]
+    els = [e for e in d.get("ui_elements", []) if e.get("is_actionable") or e.get("is_value_settable")]
+    els.sort(key=lambda e: ((e.get("bounds") or {}).get("y", 0) // 20, (e.get("bounds") or {}).get("x", 0)))
+    head = f"{d.get('application_name', app or 'frontmost app')} - window: {_short(d.get('window_title'), 80) or '(none)'}"
+    lines = []
+    for e in els:
+        label = _short(e.get("label") or e.get("title") or e.get("description"))
+        value = _short(e.get("value"), 40)
+        extra = f" = \"{value}\"" if value and value != label else ""
+        off = "" if e.get("is_enabled", True) else " (disabled)"
+        lines.append(f"{e['id']} {e.get('role', '?')} \"{label}\"{extra}{off}")
+    text = head + "\n" + ("\n".join(lines) or "(no actionable elements found)")
+    if d.get("truncation", {}).get("max_element_count_reached"):
+        text += "\n(element list truncated)"
+    return text if len(text) <= MAX_CHARS else text[:MAX_CHARS] + "\n…(truncated)"
+
+
+@tool(group="gui", description=(
+    "Take a screenshot of the whole screen, to see things the text description of a window does not give (pictures, "
+    "layout, colours). Positions in it are x,y from 0 to 1000 (0,0 = top-left corner)."))
+def gui_look() -> str:
+    _settled()
+    if RECT.get("canvas") and CANVAS.get("client") and _front().get("bundle") in JS_BROWSERS:
+        # a drawing page: a picture of the drawing area alone, so that positions stay the ones it already uses
+        try:
+            DREW["n"] = 0
+            shot = _capture(rect=_canvas_rect(), max_pixels=420_000)
+            return ("The drawing area as it is now (positions in it are the same @x,y: @0,0 its top-left corner, "
+                    f"@1000,1000 its bottom-right).\n[[image:{shot}]]")
+        except Exception as e:  # noqa: BLE001
+            core.log(f"gui: no picture of the canvas ({e}); the whole screen instead")
+    shot = _capture()
+    RECT["shown"], RECT["canvas"] = RECT["last"], False
+    return f"Screenshot of the screen as it is now (positions run 0-1000 from the top-left).\n[[image:{shot}]]"
+
+
+@tool(group="gui", description="Read the text visible in the front window (a document, a list, a dialog), as plain text.")
+def gui_read() -> str:
+    _settled()
+    bundle = _front().get("bundle", "")
+    if bundle in JS_BROWSERS and _scripts_ok(bundle):
+        try:
+            js = "(() => {" + JS_LIB + "return document.title + '\\n' + pageText(document.querySelector('main, article, [role=main]') || document.body, 6000); })()"
+            return _web_js(bundle, js)
+        except Exception as e:  # noqa: BLE001
+            core.log(f"gui: could not read the page ({e})")
+    d = json.loads(_hands("/text", {})[0])
+    return f"{d.get('app')}:\n{d.get('text') or '(no readable text; use gui_look)'}"

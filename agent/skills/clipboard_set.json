@@ -1,0 +1,17 @@
+{
+  "name": "clipboard_set",
+  "description": "Replace the clipboard contents with the given text.",
+  "params": {
+    "text": {
+      "type": "string",
+      "description": "Text to copy"
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "action": true,
+  "shell": [
+    "printf %s \"$MACAI_TEXT\" | /usr/bin/pbcopy && echo 'Copied to clipboard.'"
+  ]
+}

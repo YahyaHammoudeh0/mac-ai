@@ -1,0 +1,33 @@
+{
+  "name": "calendar_today",
+  "description": "List calendar events for today and tomorrow (title, time, calendar).",
+  "params": {},
+  "required": [],
+  "action": false,
+  "applescript": [
+    "on run argv",
+    "  set d0 to (current date)",
+    "  set time of d0 to 0",
+    "  set d2 to d0 + (2 * days)",
+    "  set out to {}",
+    "  tell application \"Calendar\"",
+    "    repeat with c in calendars",
+    "      set evs to (events of c whose start date < d2 and end date > d0)",
+    "      repeat with e in evs",
+    "        set sd to start date of e",
+    "        set end of out to my stamp(sd) & \" - \" & (summary of e) & \" [\" & (name of c) & \"]\"",
+    "      end repeat",
+    "    end repeat",
+    "  end tell",
+    "  if (count of out) is 0 then return \"No events today or tomorrow.\"",
+    "  set AppleScript's text item delimiters to linefeed",
+    "  set r to out as text",
+    "  set AppleScript's text item delimiters to \"\"",
+    "  return r",
+    "end run",
+    "",
+    "on stamp(d)",
+    "  return (short date string of d) & \" \" & (time string of d)",
+    "end stamp"
+  ]
+}

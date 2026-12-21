@@ -1,0 +1,48 @@
+{
+  "name": "notes_create",
+  "description": "Create a new note in Apple Notes with a title and body text.",
+  "params": {
+    "title": {
+      "type": "string",
+      "description": "Note title"
+    },
+    "body": {
+      "type": "string",
+      "description": "Note text"
+    }
+  },
+  "required": [
+    "title",
+    "body"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set t to item 1 of argv",
+    "  set b to item 2 of argv",
+    "  tell application \"Notes\"",
+    "    make new note with properties {body:\"<div><h1>\" & my esc(t) & \"</h1></div><div>\" & my esc(b) & \"</div>\"}",
+    "  end tell",
+    "  return \"Created note: \" & t",
+    "end run",
+    "",
+    "on esc(s)",
+    "  set r to \"\"",
+    "  repeat with c in characters of s",
+    "    set c to c as text",
+    "    if c is \"&\" then",
+    "      set r to r & \"&amp;\"",
+    "    else if c is \"<\" then",
+    "      set r to r & \"&lt;\"",
+    "    else if c is \">\" then",
+    "      set r to r & \"&gt;\"",
+    "    else if (c is linefeed) or (c is return) then",
+    "      set r to r & \"<br>\"",
+    "    else",
+    "      set r to r & c",
+    "    end if",
+    "  end repeat",
+    "  return r",
+    "end esc"
+  ]
+}

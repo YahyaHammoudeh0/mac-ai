@@ -1,0 +1,12 @@
+# What the assistant and the speech service need (the model server has its own environment, see install.sh).
+# Pinned to the versions MacAI is tested with.
+mlx==0.32.5
+mlx-audio==0.6.8
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+sounddevice==0.5.6
+miniaudio==1.73
+transformers==5.26.0
+huggingface_hub==2.6.0
+anthropic==2.23.0   # only used when Ask MacAI runs on Claude with an API key (llm/claude_bridge.py)

@@ -1,0 +1,55 @@
+{
+  "name": "music_control",
+  "description": "Control music playback in Spotify (if running) or Apple Music: play, pause, playpause, next, previous.",
+  "params": {
+    "command": {
+      "type": "string",
+      "enum": [
+        "play",
+        "pause",
+        "playpause",
+        "next",
+        "previous"
+      ],
+      "description": "Playback command"
+    }
+  },
+  "required": [
+    "command"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set c to item 1 of argv",
+    "  if application \"Spotify\" is running then",
+    "    tell application \"Spotify\"",
+    "      if c is \"play\" then play",
+    "      if c is \"pause\" then pause",
+    "      if c is \"playpause\" then playpause",
+    "      if c is \"next\" then next track",
+    "      if c is \"previous\" then previous track",
+    "      delay 0.5",
+    "      try",
+    "        return \"Spotify: \" & c & \". Now: \" & (name of current track) & \" - \" & (artist of current track)",
+    "      on error",
+    "        return \"Spotify: \" & c",
+    "      end try",
+    "    end tell",
+    "  else",
+    "    tell application \"Music\"",
+    "      if c is \"play\" then play",
+    "      if c is \"pause\" then pause",
+    "      if c is \"playpause\" then playpause",
+    "      if c is \"next\" then next track",
+    "      if c is \"previous\" then previous track",
+    "      delay 0.5",
+    "      try",
+    "        return \"Music: \" & c & \". Now: \" & (name of current track) & \" - \" & (artist of current track)",
+    "      on error",
+    "        return \"Music: \" & c",
+    "      end try",
+    "    end tell",
+    "  end if",
+    "end run"
+  ]
+}

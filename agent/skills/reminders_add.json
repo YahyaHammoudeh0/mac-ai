@@ -1,0 +1,52 @@
+{
+  "name": "reminders_add",
+  "description": "Add a reminder, optionally with a due date/time and a list.",
+  "params": {
+    "title": {
+      "type": "string",
+      "description": "Reminder text"
+    },
+    "due": {
+      "type": "string",
+      "description": "Optional due time as YYYY-MM-DD HH:MM (24 h)"
+    },
+    "list": {
+      "type": "string",
+      "description": "Optional list name"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "action": true,
+  "applescript": [
+    "on run argv",
+    "  set t to item 1 of argv",
+    "  set dueS to item 2 of argv",
+    "  set listName to item 3 of argv",
+    "  tell application \"Reminders\"",
+    "    if listName is \"\" then",
+    "      set target to default list",
+    "    else",
+    "      set target to list listName",
+    "    end if",
+    "    set props to {name:t}",
+    "    if dueS is not \"\" then set props to props & {due date:my parseDate(dueS)}",
+    "    make new reminder at end of reminders of target with properties props",
+    "  end tell",
+    "  return \"Added reminder: \" & t",
+    "end run",
+    "",
+    "on parseDate(s)",
+    "  set d to current date",
+    "  set year of d to (text 1 thru 4 of s) as integer",
+    "  set month of d to 1",
+    "  set day of d to (text 9 thru 10 of s) as integer",
+    "  set month of d to (text 6 thru 7 of s) as integer",
+    "  set hours of d to (text 12 thru 13 of s) as integer",
+    "  set minutes of d to (text 15 thru 16 of s) as integer",
+    "  set seconds of d to 0",
+    "  return d",
+    "end parseDate"
+  ]
+}

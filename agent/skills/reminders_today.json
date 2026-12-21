@@ -1,0 +1,29 @@
+{
+  "name": "reminders_today",
+  "description": "List open reminders that are due today or overdue.",
+  "params": {},
+  "required": [],
+  "action": false,
+  "applescript": [
+    "on run argv",
+    "  set endToday to (current date)",
+    "  set time of endToday to 0",
+    "  set endToday to endToday + (1 * days)",
+    "  set out to {}",
+    "  tell application \"Reminders\"",
+    "    repeat with l in lists",
+    "      set rs to (reminders of l whose completed is false and due date < endToday)",
+    "      repeat with r in rs",
+    "        set d to due date of r",
+    "        set end of out to (name of r) & \" (\" & (d as string) & \", \" & (name of l) & \")\"",
+    "      end repeat",
+    "    end repeat",
+    "  end tell",
+    "  if (count of out) is 0 then return \"Nothing due today.\"",
+    "  set AppleScript's text item delimiters to linefeed",
+    "  set r to out as text",
+    "  set AppleScript's text item delimiters to \"\"",
+    "  return r",
+    "end run"
+  ]
+}
