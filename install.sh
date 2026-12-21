@@ -12,6 +12,8 @@
 #   ./install.sh --assistant-model opus     which Claude: haiku, sonnet or opus
 #   ./install.sh --no-start      prepare everything but do not build the app or start the services
 #   ./install.sh --now           update even while a call is being recorded (it splits that meeting in two)
+#   ./install.sh --settings      apply machine.env as it stands: set up what its model needs and restart the
+#                                services that use it; the app is not rebuilt. Settings > Model runs this.
 #
 # What it sets up:
 #   Righthand.app            the menu-bar app (~/Applications), built here from source
@@ -29,7 +31,7 @@ OMLX_VERSION=${RIGHTHAND_OMLX_VERSION:-0.8.6rc2}   # the version Righthand is te
 OMLX_SHA256=ad9eff2bc548c1544a285ef6f43e092ce34e21dfced991ef73a1b9eba38a4714   # of that version's wheel
 UV_VERSION=0.11.16                             # the installer for it is fetched by version, not "latest"
 
-RECONFIGURE= ; YES= ; MODEL_CHOICE= ; NO_START= ; ASSISTANT= ; ASSISTANT_MODEL=
+RECONFIGURE= ; YES= ; MODEL_CHOICE= ; NO_START= ; ASSISTANT= ; ASSISTANT_MODEL= ; SETTINGS=
 while (( $# )); do
   a=$1; shift
   case $a in
@@ -39,8 +41,9 @@ while (( $# )); do
     --assistant) ASSISTANT=${1:-}; shift || true ;;
     --assistant-model) ASSISTANT_MODEL=${1:-}; shift || true ;;
     --no-start) NO_START=1 ;;
+    --settings) SETTINGS=1 ;;
     --now) export RIGHTHAND_NOW=1 ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) print -u2 "unknown option: $a"; exit 2 ;;
   esac
 done
@@ -79,6 +82,7 @@ mkdir -p "$CONF" "$HOME/Library/Logs/righthand"
 chmod 700 "$CONF" "$HOME/Library/Logs/righthand"   # settings, keys and logs of what you asked: for your account only
 
 # ------------------------------------------------------------------ settings for this Mac
+[[ -z $SETTINGS || -f $ENVF ]] || die "Righthand is not set up on this Mac yet: run ./install.sh first."
 if [[ ! -f $ENVF || -n $RECONFIGURE ]]; then
   DATA="$HOME/Library/Application Support/Righthand"
   say "This Mac has $RAM_GB GB of memory. Which model should Righthand use?"
@@ -220,8 +224,8 @@ set -a; source $ENVF; set +a
 # ------------------------------------------------------------------ Python and its packages
 # A Python of your own for a service (RIGHTHAND_PYTHON, RIGHTHAND_LLM_PYTHON, RIGHTHAND_OMLX_BIN in machine.env) is left alone.
 need_uv=
-[[ -z ${RIGHTHAND_PYTHON:-} ]] && need_uv=1
-[[ -z ${RIGHTHAND_LLM_CLOUD_URL:-} && -z ${RIGHTHAND_OMLX_BIN:-} ]] && need_uv=1
+[[ -z ${RIGHTHAND_PYTHON:-} && -z $SETTINGS ]] && need_uv=1
+[[ -z ${RIGHTHAND_LLM_CLOUD_URL:-} && -z ${RIGHTHAND_OMLX_BIN:-} && ( -z $SETTINGS || ! -x .venv-llm/bin/omlx ) ]] && need_uv=1
 if [[ -n $need_uv ]] && ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
   if ! command -v uv >/dev/null 2>&1; then
@@ -231,8 +235,10 @@ if [[ -n $need_uv ]] && ! command -v uv >/dev/null 2>&1; then
   command -v uv >/dev/null 2>&1 || die "uv could not be installed. Install it from https://docs.astral.sh/uv/ and run this again."
 fi
 if [[ -z ${RIGHTHAND_PYTHON:-} ]]; then
-  if [[ ! -x .venv/bin/python ]]; then say "Setting up Python for the assistant and speech (.venv)"; uv venv --quiet --python 3.12 .venv; fi
-  uv pip install --quiet --python .venv/bin/python -r requirements.txt
+  if [[ -z $SETTINGS ]]; then  # a change of model changes none of this
+    if [[ ! -x .venv/bin/python ]]; then say "Setting up Python for the assistant and speech (.venv)"; uv venv --quiet --python 3.12 .venv; fi
+    uv pip install --quiet --python .venv/bin/python -r requirements.txt
+  fi
   PY=$REPO/.venv/bin/python
 else
   PY=$RIGHTHAND_PYTHON
@@ -252,10 +258,10 @@ fi
 hf() { HF_HUB_OFFLINE=0 HF_HUB_DISABLE_TELEMETRY=1 "$(dirname $PY)/hf" "$@" 2> >(grep -v "^Hint:\|unauthenticated requests" >&2); }
 if [[ -x "$(dirname $PY)/hf" && -z ${RIGHTHAND_SKIP_DOWNLOADS:-} ]]; then
   export HF_HUB_CACHE=${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}
-  say "Speech models (about 2.5 GB the first time)"
-  hf download mlx-community/Qwen3-ASR-1.7B-8bit >/dev/null
-  hf download mlx-community/silero-vad >/dev/null
-  if [[ -n ${RIGHTHAND_BATCH_ASR_MODEL:-} && ! -f $RIGHTHAND_BATCH_ASR_MODEL/weights.safetensors ]]; then
+  [[ -n $SETTINGS ]] || say "Speech models (about 2.5 GB the first time)"
+  [[ -n $SETTINGS ]] || hf download mlx-community/Qwen3-ASR-1.7B-8bit >/dev/null
+  [[ -n $SETTINGS ]] || hf download mlx-community/silero-vad >/dev/null
+  if [[ -z $SETTINGS && -n ${RIGHTHAND_BATCH_ASR_MODEL:-} && ! -f $RIGHTHAND_BATCH_ASR_MODEL/weights.safetensors ]]; then
     # the model that writes up finished meetings: its weights for MLX, plus the original's tokenizer files
     ( hf download mlx-community/whisper-large-v3-turbo --local-dir "$RIGHTHAND_BATCH_ASR_MODEL" >/dev/null &&
       hf download openai/whisper-large-v3-turbo added_tokens.json generation_config.json merges.txt normalizer.json \
@@ -283,15 +289,21 @@ fi
 
 # ------------------------------------------------------------------ the app and the services
 if [[ -n $NO_START ]]; then say "Prepared. Run ./install.sh to build the app and start it."; exit 0; fi
-say "Building Righthand.app"
-app/build.sh
+if [[ -z $SETTINGS ]]; then
+  say "Building Righthand.app"
+  app/build.sh
+fi
 say "Starting the services"
 U=gui/$(id -u)
-for svc in $(/usr/bin/python3 scripts/services.py labels); do launchctl bootout $U/$svc 2>/dev/null || true; done
-for svc in $(/usr/bin/python3 scripts/services.py labels); do  # stopping takes a moment (a model has to let go of its memory)
+LABELS=($(/usr/bin/python3 scripts/services.py labels))
+# a change of model: only the services that use the model; the app, speech and the tools folder keep running
+[[ -z $SETTINGS ]] || LABELS=(app.righthand.llm app.righthand.assistant app.righthand.agent)
+for svc in $LABELS; do launchctl bootout $U/$svc 2>/dev/null || true; done
+for svc in $LABELS; do  # stopping takes a moment (a model has to let go of its memory)
   for i in {1..80}; do launchctl print $U/$svc >/dev/null 2>&1 || break; sleep 0.5; done
 done
 for svc in $(/usr/bin/python3 scripts/services.py write); do
+  (( ${LABELS[(Ie)$svc]} )) || continue
   ok=
   for try in 1 2 3 4 5; do
     launchctl bootstrap $U ~/Library/LaunchAgents/$svc.plist 2>/dev/null && { ok=1; break; }
@@ -301,6 +313,7 @@ for svc in $(/usr/bin/python3 scripts/services.py write); do
   [[ -n $ok ]] || warn "could not start $svc; see ~/Library/Logs/righthand/ and try: launchctl bootstrap $U ~/Library/LaunchAgents/$svc.plist"
 done
 
+if [[ -n $SETTINGS ]]; then say "Done"; exit 0; fi
 print
 say "Righthand is installed. Look for its icon in the menu bar."
 cat <<'EOF'

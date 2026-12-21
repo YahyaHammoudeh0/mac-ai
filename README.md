@@ -75,7 +75,9 @@ cd righthand
 
 The installer asks which model to use (it suggests one for your Mac's memory), downloads Python, the packages and
 the models, builds the app, and starts it. To update: `git pull`, then `./install.sh` again.
-`./install.sh --reconfigure` chooses a different model. The app is built on your Mac and signed there, with your
+To change the model later, open Settings > Model: it offers the same choices, shows whether Claude Code and Codex
+are signed in, says what would leave your Mac before you apply it, and downloads a local model if it is not there
+yet. (`./install.sh --reconfigure` asks the questions again in Terminal.) The app is built on your Mac and signed there, with your
 own developer certificate if you have one and otherwise with one the installer makes, so there is nothing to
 download and unblock.
 

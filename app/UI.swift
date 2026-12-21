@@ -417,6 +417,9 @@ final class SettingsModel: ObservableObject {
     @Published var assistantUp = false
     @Published var assistantShown = false
     @Published var assistantRow = "Ask Righthand's model"   // "Claude" when it is the model for everything
+    let choice = ModelChoice()   // Settings > Model
+
+    init() { choice.onApplied = { [weak self] in self?.refresh() } }
 
     private func agentPost(_ path: String, _ body: [String: Any], then: (([String: Any]) -> Void)? = nil) {
         var req = URLRequest(url: AGENT.appendingPathComponent(path))
@@ -431,14 +434,14 @@ final class SettingsModel: ObservableObject {
 
     /// Where what he asks and shows goes: said in full wherever the model is named.
     var modelNote: String {
-        let change = "To change this, run ./install.sh --reconfigure in Righthand's folder."
+        let change = "Change it under Model, at the top."
         if !cloudModel.isEmpty {
             return "The model is in the cloud (\(cloudModel)): your questions, what is on your screen when you ask, what Righthand looks up to answer (notes, meetings, GitHub), and the text of your meetings are sent there. \(change)"
         }
         if !assistantModel.isEmpty {
             return "Ask Righthand uses \(assistantModel): what you ask, what is on your screen when you ask, and what it looks up to answer (notes, past meetings, GitHub) are sent there. Dictation and meeting notes use the model on this Mac and stay here. \(change)"
         }
-        return "The model runs on this Mac: nothing you ask or show leaves it. To choose another, run ./install.sh --reconfigure in Righthand's folder."
+        return "The model runs on this Mac: nothing you ask or show leaves it."
     }
 
     func refreshConnections() {
@@ -571,6 +574,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            ModelSection(c: m.choice)
             Section {
                 // GitHub
                 LabeledContent {
@@ -642,15 +646,6 @@ struct SettingsView: View {
                         Text("Slower, and it misses things. To fix: in \(app)'s menu bar, View > Developer > Allow JavaScript from Apple Events.")
                     }
                 }
-                LabeledContent("Model") {
-                    HStack(spacing: 6) { Circle().fill(m.llmUp ? Color.green : Color.orange).frame(width: 8, height: 8); Text(m.llmDetail).foregroundStyle(.secondary) }
-                }
-                if m.assistantShown {
-                    LabeledContent(m.assistantRow) {
-                        HStack(spacing: 6) { Circle().fill(m.assistantUp ? Color.green : Color.orange).frame(width: 8, height: 8); Text(m.assistantDetail).foregroundStyle(.secondary) }
-                    }
-                }
-                Text(m.modelNote).font(.footnote).foregroundStyle(.secondary)
                 if !m.profileFilled {
                     LabeledContent {
                         Button("Edit…") { NSWorkspace.shared.open(CONFIG_DIR.appendingPathComponent("copilot-context.md")) }
@@ -813,6 +808,7 @@ final class SettingsWindow {
             window = w
         }
         model.refresh()
+        model.choice.load()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
