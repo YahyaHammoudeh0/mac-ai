@@ -551,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let name: String, tint: NSColor?
         if mic.dictating { name = "mic.fill"; tint = .systemOrange }
         else if meeting != nil { name = "record.circle.fill"; tint = .systemRed }
-        else { name = "hand.raised"; tint = nil }  // the open hand of the mark
+        else { name = "option"; tint = nil }  // the key that summons it, as in the mark
         let img = NSImage(systemSymbolName: name, accessibilityDescription: "Righthand")
         if let tint, let img {
             let cfg = NSImage.SymbolConfiguration(paletteColors: [tint])

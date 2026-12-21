@@ -11,37 +11,38 @@ One line: *An assistant in your Mac's notch that sees, listens and does.*
 
 ## The mark
 
-An open right hand, palm towards you, thumb on the left. It is six rounded bars and nothing else, so it stays a
-hand at 16 pixels. On the app icon it sits on a dark tile with the notch cut into the top edge.
+The symbol of the Option key, with the bar on its right lit in yellow: the right-hand Option key is how you call
+it. It is two round-ended lines and nothing else, so it holds at 16 pixels. On the app icon it sits on a dark tile.
 
 | File | Use |
 |---|---|
-| `docs/brand/mark.svg` | The hand alone |
-| `docs/brand/logo-dark.svg`, `logo-light.svg` | Hand and name, for dark and light pages |
+| `docs/brand/mark.svg` | The mark on its dark tile, for a page of any colour |
+| `docs/brand/logo-dark.svg`, `logo-light.svg` | Mark and name, for dark and light pages |
 | `docs/brand/icon.png` | The app icon, 1024 px |
 | `docs/brand/social.png` | The picture shown when the project is shared, 1280 x 640 |
 | `app/AppIcon.icns` | The app icon as the app carries it |
 
-All of them are drawn by `app/make-icon.swift` from one list of numbers. To change the hand, change `HAND` there
-and run:
+All of them are drawn by `app/make-icon.swift` from two short lists of points. To change the mark, change `LONG`
+and `SHORT` there and run:
 
 ```sh
 swiftc -O app/make-icon.swift -o /tmp/make-icon && /tmp/make-icon /tmp/AppIcon.iconset docs/brand \
   && iconutil -c icns /tmp/AppIcon.iconset -o app/AppIcon.icns
 ```
 
-No system symbol is used in the mark: Apple's symbols may not appear in an app icon or a logo.
+The mark is drawn, not set in a font. In the menu bar the app shows the system's own Option symbol.
 
 ## Colours
 
 | Name | Value | Use |
 |---|---|---|
-| Ink | `#0E1114` | Backgrounds, the icon tile, text on light pages |
-| Signal yellow | `#FFD11A` | The hand; one accent at a time, never for long text |
-| Deep yellow | `#E5AC00` | The hand on light pages, where signal yellow is too pale |
-| Paper | `#F5F1E9` | Text on ink, light backgrounds |
+| Ink | `#0E1114` | Backgrounds, the icon tile, the mark and text on light pages |
+| Paper | `#F5F1E9` | The mark and text on ink, light backgrounds |
+| Signal yellow | `#FFD11A` | The lit bar; one accent at a time, never for long text |
+| Deep yellow | `#E5AC00` | The lit bar on light pages, where signal yellow is too pale |
 
-Yellow on ink is the whole look. No gradients beyond the faint one on the icon tile, no second accent colour.
+Paper on ink with one yellow bar is the whole look. No gradients beyond the faint one on the icon tile, no second
+accent colour.
 
 ## How it speaks
 
