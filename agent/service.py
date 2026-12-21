@@ -506,6 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                 emit({"notice": notice})
             emit({"done": core.run(prompt, on_event=emit, confirm=ask if confirm else None, **kw)})
         except OSError:  # he stopped the run (Esc Esc) or closed the island
+            core.log("ask: ended without an answer (stopped, the island closed, or a new request took its place)")
             self.close_connection = True
             return
         except Exception as e:  # noqa: BLE001

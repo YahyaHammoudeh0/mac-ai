@@ -926,7 +926,9 @@ def _observe(force_full: bool = False, since: str | None = None, brief: bool = F
 def _ocr(screen: bool = False) -> list[dict]:
     """The words visible in the front window (or on the whole screen) with their positions (0-1000 on the screen),
     read by the Mac's own text recognition in Righthand.app: about 0.17 s, no model involved."""
-    return json.loads(_hands("/ocr", {"screen": True} if screen else {})[0]).get("texts", [])
+    # 5 s at most: it takes a fraction of one, and every caller has the picture to fall back on (the first read after
+    # Screen Recording was granted once sat for the full 30 s, with nothing shown to the person waiting)
+    return json.loads(_hands("/ocr", {"screen": True} if screen else {}, timeout=5)[0]).get("texts", [])
 
 
 def _ocr_find(target: str, screen: bool = False) -> tuple[float, float, str] | None:

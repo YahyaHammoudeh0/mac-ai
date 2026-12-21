@@ -228,7 +228,11 @@ def call_tool(name: str, args: dict, limit: int | None = MAX_RESULT_CHARS) -> st
     except TypeError as e:
         return f"error: bad arguments for {name}: {e}"
     except Exception as e:  # noqa: BLE001
-        log(f"tool {name} failed:\n{traceback.format_exc()}")
+        if type(e) in (RuntimeError, NotConfigured) or type(e).__name__ == "HandsDown":
+            # said on purpose (a permission not granted, nothing by that name on screen): the sentence is the whole story
+            log(f"tool {name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        else:
+            log(f"tool {name} failed:\n{traceback.format_exc()}")
         return f"error: {e}"
     out = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
     return out if limit is None or len(out) <= limit else out[:limit] + "\n…(truncated)"

@@ -893,6 +893,23 @@ final class NotificationOpener: NSObject, UNUserNotificationCenterDelegate {
     }
 }
 
+/// Righthand is kept running by its launch agent. When macOS reopens it by itself (it does after Screen Recording
+/// is granted: "Quit & Reopen"), or someone opens it from Finder, this copy is outside that agent: nothing would
+/// bring it back after a crash, and stopping the agent would not stop it. So it gives its place to the agent's own.
+func handBackToLaunchd() {
+    let label = LoginAgent.label, target = "\(LoginAgent.domain)/\(label)"
+    if ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == label { return }  // started by the agent
+    let job = LoginAgent.launchctl(["print", target])
+    if job.isEmpty { return }                                                       // no agent loaded: run as started
+    if job.contains("state = running") { log("another Righthand is running under its launch agent; this one ends"); exit(0) }
+    log("started outside the launch agent: handing over to it")
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", "sleep 1; /bin/launchctl kickstart \(target)"]
+    try? p.run()
+    exit(0)
+}
+
 @main
 struct Main {
     static let delegate = AppDelegate()
@@ -906,6 +923,7 @@ struct Main {
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/righthand")
         try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
         freopen(logs.appendingPathComponent("app.log").path, "a", stderr)
+        handBackToLaunchd()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         UNUserNotificationCenter.current().delegate = opener
