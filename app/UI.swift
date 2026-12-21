@@ -280,13 +280,26 @@ final class CopilotPanel: NSPanel {
 // MARK: - Dictation HUD
 
 final class HUDModel: ObservableObject {
-    enum Phase { case listening, transcribing }
+    enum Phase { case listening, transcribing, blocked }  // blocked: it heard you but macOS will not let it type
     @Published var phase = Phase.listening
 }
 
 struct HUDView: View {
     @ObservedObject var m: HUDModel
     var body: some View {
+        if m.phase == .blocked {
+            Button { openPrivacyPane("Privacy_Accessibility") } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 14, weight: .semibold)).foregroundStyle(.orange)
+                    Text("Righthand needs Accessibility to type. Your words are copied: click here to allow it, then paste.")
+                        .font(.system(size: 12.5, weight: .medium)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 16).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        } else { status }
+    }
+
+    var status: some View {
         HStack(spacing: 8) {
             Image(systemName: m.phase == .listening ? "waveform" : "text.bubble")
                 .font(.system(size: 15, weight: .semibold))
@@ -321,8 +334,18 @@ final class DictationHUD {
         return p
     }()
 
+    private var shown = 0
+
     func show(_ phase: HUDModel.Phase) {
         model.phase = phase
+        shown += 1
+        let blocked = phase == .blocked
+        panel.setContentSize(blocked ? NSSize(width: 400, height: 52) : NSSize(width: 150, height: 38))
+        panel.ignoresMouseEvents = !blocked
+        if blocked {  // stays long enough to read, and goes by itself
+            let this = shown
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in if self?.shown == this { self?.hide() } }
+        }
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let f = screen?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.minY + 72))
@@ -330,7 +353,7 @@ final class DictationHUD {
         panel.orderFrontRegardless()
     }
 
-    func hide() { panel.orderOut(nil) }
+    func hide() { shown += 1; panel.orderOut(nil) }
 }
 
 // MARK: - Settings window

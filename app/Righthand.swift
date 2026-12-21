@@ -707,6 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applyLive(_ text: String, final: Bool) {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != liveApp { liveFrozen = true }
         if liveFrozen { if final { log("dictation: left alone (you typed, clicked or switched apps)") }; return }
+        if !AXIsProcessTrusted() { if final, !text.isEmpty { _ = canType(text) }; return }
         var target = text
         if !final {
             let words = text.split(separator: " ").map(String.init)
@@ -744,7 +745,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.resume()
     }
 
+    /// Typing into another app needs Accessibility. Without it macOS drops the keys and says nothing, so say it
+    /// here and leave the words on the clipboard.
+    func canType(_ text: String) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+        log("not typed: \(text.count) characters are on the clipboard, because Accessibility is not allowed for Righthand")
+        hud.show(.blocked)
+        return false
+    }
+
     func paste(_ text: String) {
+        guard canType(text) else { return }
+        log("pasted \(text.count) characters")
         let pb = NSPasteboard.general
         let old = pb.string(forType: .string)
         pb.clearContents(); pb.setString(text, forType: .string)
