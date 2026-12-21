@@ -311,6 +311,7 @@ The first time, macOS asks for these. Righthand cannot work without them:
   Screen & System Audio Recording   seeing your screen when you ask; the other side of calls
   "Righthand wants to control ..."  asked once per app, the first time it works in that app
 Settings are in the menu bar icon > Settings. Who you are (so answers fit you): ~/.config/righthand/copilot-context.md
+GitHub is off until you press Connect in Settings > Connections.
 
 Try it: double-tap Right Option and type a question, or hold Right Option and speak to dictate.
 Logs: ~/Library/Logs/righthand/     Remove everything: ./uninstall.sh

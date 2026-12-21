@@ -93,8 +93,10 @@ def main() -> None:
         run("defaults", "import", "app.righthand.Righthand", str(tmp))
         tmp.unlink()
     run("security", "delete-keychain", str(HOME / "Library" / "Keychains" / "macai-signing.keychain-db"))
+    (Path(__file__).resolve().parent.parent / "bin" / "macai-post").unlink(missing_ok=True)  # built under the old name
     print("    Settings, models and meeting notes are kept. macOS sees Righthand as a new app: it will ask for")
     print("    Microphone, Accessibility, Screen Recording and the per-app permissions again.")
+    print("    GitHub is now off until you press Connect in Settings > Connections, also where it was in use before.")
 
 
 if __name__ == "__main__":
