@@ -3,6 +3,11 @@
 set -e
 d=${1:?usage: righthand-reprocess <session dir>}
 d=${d:A}
+# without its sound (Settings > Meetings can delete it after a while) there is nothing to write a new note from
+if ! find "$d" -maxdepth 1 \( -name 'mic.*' -o -name 'system.*' \) -size +4k 2>/dev/null | grep -q .; then
+  print -u2 "The sound of this meeting is gone, so it cannot be written up again. Its note was left as it is."
+  exit 1
+fi
 # the previous note is replaced (its title, and so its file name, may change)
 old=$(/usr/bin/python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('note') or '')" "$d/done.json" 2>/dev/null || true)
 [[ -n "$old" && -f "$old" ]] && rm -f "$old"

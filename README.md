@@ -10,6 +10,8 @@ Summon it with the Right Option key. Runs on a model on your own Mac, or on a su
 
 ---
 
+<p align="center"><img src="docs/pictures/ask.png" width="620" alt="The island open under the notch: asked what an error in Terminal means, it answers that port 3000 is in use and how to free it."></p>
+
 Righthand is a private assistant that lives in your Mac's menu bar and notch.
 
 - **Ask Righthand**: double-tap **Right Option** anywhere. A small island opens from the notch; type or speak a
@@ -17,7 +19,8 @@ Righthand is a private assistant that lives in your Mac's menu bar and notch.
   apps, draw in drawing apps, and point things out on screen. Inspired by OpenAI's Skydive, built to run locally.
 - **Dictation**: hold **Right Option** and talk; the words are typed into whatever app you are in.
 - **Meetings**: when a call starts in any app, Righthand records it, shows live suggestions only you can see, and
-  writes notes with decisions and action items to `~/Documents/Meetings` when it ends.
+  writes notes with decisions and action items to `~/Documents/Meetings` when it ends. The action items become one
+  list to tick off.
 
 With a model on your own Mac, what it hears and sees stays there. You can give the assistant a stronger model
 instead (Claude or ChatGPT, on the subscription you already pay for); then what you ask goes to that company.
@@ -85,7 +88,8 @@ For a subscription you need its tool installed and signed in first: Claude Code 
 Codex (run `codex login`). For Claude on a key, the installer asks for the key and keeps it in
 `~/.config/righthand/anthropic-api-key`, readable only by you.
 
-Then macOS asks for permissions. Righthand cannot work without them:
+Then a window opens for the permissions macOS asks for. It follows along as you allow them, and starts Righthand
+again where macOS needs that. Righthand cannot work without them:
 
 | Permission | Used for |
 |---|---|
@@ -93,6 +97,10 @@ Then macOS asks for permissions. Righthand cannot work without them:
 | Accessibility | The dictation key; clicking and typing for you |
 | Screen & System Audio Recording | Seeing your screen when you ask; hearing the other side of calls |
 | "Righthand wants to control ..." | Asked once per app, the first time it works in that app |
+
+**If something does not work**, run `righthand doctor` in Terminal (`~/.local/bin/righthand doctor` if it is not found).
+It checks the permissions, the services and the model, says what is wrong and what to do, and prints nothing private.
+An orange dot on the menu bar icon means the same: open its menu to see what needs you.
 
 Remove it with `./uninstall.sh` (`--all` also deletes settings and downloaded models).
 
@@ -106,6 +114,27 @@ Remove it with `./uninstall.sh` (`--all` also deletes settings and downloaded mo
 | **Esc** | Stop whatever it is doing; when it is doing nothing, close the island |
 | Type, speak or summon again while it works | Change what it is doing |
 | Move the mouse or type yourself | Its hands wait until you pause |
+| **↑** in the empty box | Bring back your last question |
+
+**With text selected**, the island offers to fix the writing, shorten, translate or explain it, and ⌘↩ puts the
+result in its place:
+
+<img src="docs/pictures/selection.png" width="620" alt="The island with text selected in Mail: buttons for Fix Writing, Shorten, Translate and Explain.">
+
+**Conversations last.** Close the island whenever you like: the last ones are offered when you open it again.
+(Settings > Ask Righthand turns that off or clears them.)
+
+**It remembers what you tell it to**: "remember that Tom runs the design team". The list is in Settings > You, to
+read, add to and delete from.
+
+**To-dos from meetings** (in the menu, or on your phone's page) gathers the action items of your meeting notes. Tick
+one and it is ticked in its note. Ask "what did I promise this week?", or say "I've sent Tom the price list, tick
+that off".
+
+<img src="docs/pictures/todos.png" width="460" alt="The to-dos window: action items grouped by meeting, one ticked off.">
+
+**Dictated into the wrong place?** If you click elsewhere while speaking, the rest is not typed there but offered to
+copy, and your last ten dictations are in the menu until Righthand quits.
 
 It can also draw on your screen without touching anything: ask "show me where the share button is" or "which of
 these are under 20?" and it rings, boxes or points arrows at things, with a few words beside them. The marks go
@@ -115,8 +144,8 @@ Things to try: "go to my Downloads folder", "what does this error mean?", "reply
 open), "remind me tomorrow at 9 to call the bank", "draw a flowchart of start, process, end" (in Excalidraw),
 "show me where the share button is".
 
-Settings are under the menu bar icon. Tell it who you are in `~/.config/righthand/copilot-context.md` so answers and
-meeting suggestions fit you, and put names it should spell right in `~/.config/righthand/hotwords.txt`.
+Settings are under the menu bar icon. Under You, say who you are, so answers and meeting suggestions fit you, and
+list names it should spell right.
 
 ## Safety and privacy
 
@@ -133,7 +162,13 @@ meeting suggestions fit you, and put names it should spell right in `~/.config/r
 - It is built not to answer macOS permission or password dialogs: it reads them to you and waits.
 - Its services listen only on your Mac and refuse requests that come from a web page. The one that moves the
   mouse and types also needs a secret only your account can read.
-- What you ask and what is on screen are written to `~/Library/Logs/righthand/`, readable only by you.
+- What you ask and what is on screen are written to `~/Library/Logs/righthand/`, readable only by you. The last 30
+  conversations are kept in `~/Library/Application Support/Righthand/`, also only for you.
+- What it remembers is a text file, `~/.config/righthand/memory.md`. It goes along with every question, so with a
+  cloud model it is sent there too. It refuses passwords, codes and keys. If the model wants to remember or forget
+  something when you did not speak of remembering (a web page may try to talk it into that), you see the line first.
+- The sound of meetings takes about 230 MB an hour and is kept until you say otherwise: Settings > Meetings can delete
+  it 7, 30 or 90 days after the notes are written. The notes and transcripts stay.
 - Meetings are recorded when an app uses the microphone for a few seconds. The people you talk to are not told.
   Check what the law and plain courtesy ask of you, and turn auto-record off in Settings if in doubt.
 
@@ -155,8 +190,6 @@ meeting suggestions fit you, and put names it should spell right in `~/.config/r
 - **Languages**: dictation and meetings are built for English and Arabic, mixed in one sentence. Other
   languages in Latin letters mostly work; text in Cyrillic, Chinese, Japanese, Korean, Thai or Devanagari is
   thrown away as noise (`FOREIGN_RE` in `asr/service.py`), so those languages do not work yet.
-- The prompts speak of the owner as "he". Change them in `agent/core.py` and `asr/service.py` if that is wrong
-  for you.
 
 ## Optional extras
 
@@ -182,9 +215,11 @@ How it all works, what was measured and what was tried and dropped: [docs/NOTES.
 ## Contributing
 
 Bug reports are welcome, most of all "it said it did X and it did not", with the line from
-`~/Library/Logs/righthand/agent.log`. Before sharing a log, read it: it contains what you asked and the names of
+`~/Library/Logs/righthand/agent.log` and what `righthand doctor` prints. Before sharing a log, read it: it contains what you asked and the names of
 things on your screen. Changes are welcome too; keep them small, say what you measured, and run
-`python3 mcpfs/test_mcpfs.py` and `./install.sh` before sending them. For anything that touches safety, see
+`python3 tests/test_righthand.py`, `python3 mcpfs/test_mcpfs.py` and `./install.sh` before sending them. After changing
+what the model is told, run `.venv/bin/python tests/eval_island.py`: it puts everyday requests to the real model over
+made-up screens, with every tool replaced by a stand-in. For anything that touches safety, see
 [SECURITY.md](SECURITY.md).
 
 ## Licence

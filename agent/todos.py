@@ -22,7 +22,7 @@ LINE = re.compile(r"^(\s*[-*]\s+\[)([ xX-])(\]\s+)(.+?)\s*$")
 OWNER = re.compile(r"^\**([^:*]{1,40}?)\**:\**\s+(.+)$")
 NO_DUE = re.compile(r"\s*\((?:no|due) (?:due )?date(?: was)?(?: not)?(?: mentioned| given| specified| set)?\)\s*$", re.I)
 DUE = re.compile(r"\s*\((?:due:?\s+|by\s+)?([^()]*\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|week|month|"
-                 r"end of|eod|asap|(?:jan|febr)uary|march|april|june|july|august|(?:sept|nov|dec)ember|october|\d{1,2} \w{3,9}|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{4}-\d\d-\d\d)[^()]*)\)\s*$", re.I)
+                 r"end of|eod|asap|(?:jan|febr)uary|march|april|june|july|august|(?:sept|nov|dec)ember|october|\d{1,2}(?:st|nd|rd|th)? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{4}-\d\d-\d\d)[^()]*)\)\s*$", re.I)
 _lock = threading.Lock()
 _read: dict[str, tuple[tuple, list[dict]]] = {}  # note path -> ((mtime, size, owner), its to-dos)
 
@@ -55,7 +55,8 @@ def _of(note: Path, owner: str) -> list[dict]:
     out, inside, seen = [], False, {}
     m = re.match(r"(\d{4}-\d\d-\d\d)(?: (\d\d)(\d\d))? (.+?) - (.+)$", note.stem)
     day, title = (m.group(1), m.group(5)) if m else (time.strftime("%Y-%m-%d", time.localtime(st.st_mtime)), note.stem)
-    for n, line in enumerate(note.read_text(errors="replace").splitlines()):
+    for n, raw in enumerate(note.read_bytes().split(b"\n")):  # by bytes, so that mark() finds the same line again
+        line = raw.decode("utf-8", "replace").rstrip("\r")
         if line.startswith("#"):
             if re.match(r"^#+\s+transcript\b", line, re.I):
                 break
@@ -72,7 +73,7 @@ def _of(note: Path, owner: str) -> list[dict]:
         tid = hashlib.sha1(f"{note.name}\n{hit.group(4)}\n{seen[hit.group(4)]}".encode()).hexdigest()[:12]
         out.append({"id": tid, "text": what[:due.start()].rstrip() if due else what, "who": who, "mine": _mine(who, owner),
                     "due": due.group(1).strip() if due else "", "state": {" ": "open", "-": "dropped"}.get(hit.group(2), "done"),
-                    "day": day, "meeting": title, "note": str(note), "line": n})
+                    "day": day, "meeting": title, "note": str(note), "line": n, "raw": hit.group(4)})
     _read[note.name] = (key, out)
     return out
 
@@ -97,34 +98,43 @@ def mark(tid: str, state: str) -> dict:
         found = next((t for t in items(states=tuple(STATES)) if t["id"] == tid), None)
         if not found:
             raise RuntimeError("That to-do is no longer in the notes.")
-        note = Path(found["note"])
-        raw = note.read_bytes().decode("utf-8", "surrogateescape")
-        lines = raw.splitlines(keepends=True)
-        body = lines[found["line"]].rstrip("\r\n")
-        hit = LINE.match(body)
-        if not hit:  # it was edited in the moment since it was read
-            raise RuntimeError("That note has just changed. Try again.")
-        lines[found["line"]] = body[:hit.end(1)] + STATES[state] + body[hit.end(2):] + lines[found["line"]][len(body):]
-        tmp = note.with_name(f".{note.name}.righthand")
-        tmp.write_bytes("".join(lines).encode("utf-8", "surrogateescape"))
-        os.chmod(tmp, note.stat().st_mode & 0o777)
-        os.replace(tmp, note)
+        # One byte is written in place: the file keeps its dates, tags and links, and whatever has it open.
+        with open(found["note"], "r+b") as f:
+            lines = f.read().split(b"\n")
+            line = lines[found["line"]] if found["line"] < len(lines) else b""
+            hit = LINE.match(line.decode("utf-8", "replace").rstrip("\r"))
+            box = line.find(b"[") + 1
+            if not hit or hit.group(4) != found["raw"] or line[box + 1:box + 2] != b"]":  # edited in the moment since it was read
+                raise RuntimeError("That note has just changed. Try again.")
+            f.seek(sum(len(x) + 1 for x in lines[:found["line"]]) + box)
+            f.write(STATES[state].encode())
         return {**found, "state": state}
 
 
+SMALL = set("the and for with that this from into onto about have has had was were will would should could been done them they their "
+            "his her its our your you she mine send sent".split())
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 2 and w not in SMALL}
+
+
 def find(words: str) -> list[dict]:
-    """Open to-dos matching a few words (or an id), the best match first."""
-    want = [w for w in re.findall(r"\w+", words.lower()) if len(w) > 2]
-    scored = []
-    for t in items():
-        if t["id"] == words.strip():
-            return [t]
-        have = f"{t['who']} {t['text']} {t['meeting']}".lower()
-        n = sum(w in have for w in want)
-        if want and n >= max(1, round(len(want) * 0.6)):
-            scored.append((n, t))
-    best = max((n for n, _ in scored), default=0)
-    return [t for n, t in scored if n == best]
+    """The open to-dos that are meant: the one with that id, else those that hold every word of it that says something."""
+    every = items()
+    hit = [t for t in every if t["id"] == words.strip()]
+    want = _words(words)
+    return hit or [t for t in every if want and want <= _words(f"{t['who']} {t['text']} {t['meeting']}")]
+
+
+def near(words: str, most: int = 6) -> list[dict]:
+    """Open to-dos that share some words with it, the likeliest first: to choose from, never to act on."""
+    want = _words(words)
+    scored = [(len(want & _words(f"{t['who']} {t['text']} {t['meeting']}")), t) for t in items()]
+    return [t for n, t in sorted(scored, key=lambda x: -x[0]) if n][:most]
+
+
+HOW_TO_TICK = "\n\n(This only lists them; every one is still open. Ticking one off takes todos_mark with its id.)"
 
 
 def as_text(todos: list[dict]) -> str:

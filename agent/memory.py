@@ -24,20 +24,37 @@ SECRET = re.compile(r"\b(passwords?|passcode|pass ?phrase|pin (?:code|number|is)
 _lock = threading.Lock()
 
 
-def facts() -> list[str]:
+def _read() -> list[str]:
+    """The file line by line. Only a missing file is an empty one: one that cannot be read must never be written over."""
     try:
-        return [line[2:].strip() for line in FILE.read_text(errors="replace").splitlines() if line.startswith("- ") and line[2:].strip()]
-    except OSError:
+        return FILE.read_text(errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return HEAD.splitlines()
+    except OSError as e:
+        raise RuntimeError(f"Righthand's memory ({FILE}) cannot be read: {e.strerror}. Nothing was changed.") from None
+
+
+def _fact(line: str) -> str:
+    m = re.match(r"^\s*[-*•]\s+(.*\S)", line)
+    return m.group(1) if m else ""
+
+
+def facts() -> list[str]:
+    """Every line that is a list item. Whatever else its owner writes in the file is theirs: kept, and not used."""
+    try:
+        return [f.encode("utf-8", "replace").decode() for f in map(_fact, _read()) if f]
+    except RuntimeError:
         return []
 
 
 def _save(lines: list[str]) -> None:
     core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_suffix(".md.tmp")
+    real = FILE.resolve()  # it may be a link into someone's own notes or dotfiles
+    tmp = real.with_name(real.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(HEAD + "".join(f"- {line}\n" for line in lines))
-    os.replace(tmp, FILE)
+    with os.fdopen(fd, "w", errors="surrogateescape") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, real)
 
 
 def _bare(line: str) -> str:
@@ -55,17 +72,18 @@ def remember(fact: str) -> str:
     if len(fact) > MAX_CHARS:
         raise RuntimeError(f"That is too long to keep as one line ({len(fact)} characters, {MAX_CHARS} at most). Say it shorter.")
     with _lock:
-        now = facts()
-        if any(_bare(f) == _bare(fact) for f in now):
+        now = _read()
+        if any(_bare(_fact(line)) == _bare(fact) for line in now):
             return "Already remembered."
-        _save([*now, f"{fact} ({time.strftime('%Y-%m-%d')})"])
+        _save([*now, f"- {fact} ({time.strftime('%Y-%m-%d')})"])
     return f"Remembered: {fact}"
 
 
 def forget(words: str) -> str:
     """Drops the one line meant. With several that fit, says which, and drops none."""
     with _lock:
-        now = facts()
+        lines = _read()
+        now = [f for f in map(_fact, lines) if f]
         want = _bare(str(words))
         hit = [f for f in now if _bare(f) == want]
         if not hit and want:
@@ -75,7 +93,8 @@ def forget(words: str) -> str:
             raise RuntimeError("Nothing like that is in memory. It holds: " + ("; ".join(now) or "nothing yet."))
         if len(hit) > 1:
             raise RuntimeError("Several lines fit, so none was dropped: " + "; ".join(hit))
-        _save([f for f in now if f != hit[0]])
+        lines.pop(next(i for i, line in enumerate(lines) if _fact(line) == hit[0]))
+        _save(lines)
     return f"Forgotten: {hit[0]}"
 
 

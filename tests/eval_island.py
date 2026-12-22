@@ -95,14 +95,18 @@ def main() -> int:
     sys.path.insert(0, args.agent)
     import core
 
-    quiet, core.log = core.log, lambda m: None
+    core.log = lambda m: None
+    try:
+        import todos  # noqa: F401  (its closing line is part of what the model reads)
+    except ImportError:
+        pass  # an earlier version
     core.load_tools()
     core.ASSISTANT_LLM_URL = args.model_url
     used: list = []
     for t in core.TOOLS.values():  # every tool becomes a stand-in before the model is asked anything
         def fake(_n=t.name, **a):
             used.append((_n, a))
-            return TODOS if _n == "todos_list" else "Done."
+            return TODOS + getattr(sys.modules.get("todos"), "HOW_TO_TICK", "") if _n == "todos_list" else "Done."
         t.fn = fake
     lines: list = []
     core.TOOLS["ui_step"].fn = lambda step: lines.append(step) or f"Did: {step}."

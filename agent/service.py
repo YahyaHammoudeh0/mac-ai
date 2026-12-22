@@ -103,8 +103,15 @@ def host_name(value: str | None) -> str:
     return v.rsplit(":", 1)[0] if ":" in v else v
 
 
-def risky_reason(name: str, args: dict) -> str:
+ABOUT_MEMORY = re.compile(r"\b(remember|forget|memor\w*|keep in mind|don'?t forget|from now on|note that|recall)\b|تذكر|تذكّر|احفظ|انسى|انس\b|لا تنس", re.I)
+
+
+def risky_reason(name: str, args: dict, prompt: str = "") -> str:
     """Why this action should have his yes first (it sends, posts, pays for or deletes something), or ""."""
+    if name in ("remember", "forget") and not ABOUT_MEMORY.search(prompt):
+        # What is remembered goes into every later conversation. A page or a mail on screen may try to talk the model
+        # into it: unless his own words were about remembering, he sees the line and decides.
+        return "You did not ask for this. It would change what Righthand remembers, for every later conversation."
     if name == "ui":
         return next((w for w in (core.call_tool("gui_risky", {"step": st}) for st in args.get("do") or []) if w), "")
     if name == "mcpfs_run" and re.search(r"send|post|reply|delete|remove|pay|publish", str(args.get("tool") or ""), re.I):
@@ -112,10 +119,10 @@ def risky_reason(name: str, args: dict) -> str:
     return ""
 
 
-def refuse_risky(name: str, args: dict) -> bool:
+def refuse_risky(name: str, args: dict, prompt: str = "") -> bool:
     """For callers that cannot show him a question (the command line, a script, the phone page): what would be
     shown to him first on the island is simply not done."""
-    why = risky_reason(name, args) if "gui_risky" in core.TOOLS or name != "ui" else ""
+    why = risky_reason(name, args, prompt) if "gui_risky" in core.TOOLS or name != "ui" else ""
     if why:
         core.log(f"refused without asking (this caller cannot ask him): {name} {str(args)[:120]} ({why})")
     return not why
@@ -274,6 +281,11 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc not in (self.headers.get("Host"), self.headers.get("X-Forwarded-Host")):
             return False
+        # A picture or a link on another site's page is asked for without an Origin. Browsers say so another way. Only
+        # the page itself may be opened by following a link from elsewhere.
+        if self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site") and not (
+                self.command == "GET" and self.path.split("?")[0] == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"):
+            return False
         if self._remote_ip() is None and not self.headers.get("Tailscale-User-Login"):
             return host_name(self.headers.get("Host")) in LOCAL_NAMES  # a program on this Mac
         if host_name(self.headers.get("X-Forwarded-Host") or self.headers.get("Host")) not in tailnet_names():
@@ -377,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad json"})
         try:
             if path == "/tool":
+                if self._remote_ip() is not None and getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "memory":
+                    return self._json(403, {"error": "what Righthand remembers is changed on the Mac itself"})
                 return self._json(200, {"result": core.call_tool(str(body.get("name", "")), body.get("args") or {},
                                                                  limit=None if body.get("full") else core.MAX_RESULT_CHARS)})
             if not HUB:
@@ -411,7 +425,8 @@ class Handler(BaseHTTPRequestHandler):
                 # question, so for it such steps are not done at all.
                 mode = body.get("confirm")
                 if not body.get("stream"):
-                    return self._json(200, core.run(str(body["prompt"]), confirm=None if mode is False else refuse_risky, **kw))
+                    return self._json(200, core.run(str(body["prompt"]), **kw, confirm=None if mode is False else
+                                                      lambda name, args: refuse_risky(name, args, str(body["prompt"]))))
                 mode = "all" if mode is True else mode if mode in ("all", "risky") else "" if mode is False else "refuse"
                 return self._stream(str(body["prompt"]), kw, confirm=mode, notice=notice)
             if path == "/todos":
@@ -540,8 +555,8 @@ class Handler(BaseHTTPRequestHandler):
         def ask(name: str, args: dict) -> bool:
             # a step that sends, posts, pays for or deletes something is shown to him first, whatever the mode
             if confirm == "refuse":
-                return refuse_risky(name, args)
-            why = risky_reason(name, args)
+                return refuse_risky(name, args, prompt)
+            why = risky_reason(name, args, prompt)
             if confirm == "risky" and not why:
                 return True
             cid = os.urandom(6).hex()

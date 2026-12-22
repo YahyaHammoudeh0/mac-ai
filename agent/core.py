@@ -85,11 +85,13 @@ class Tool:
     required: list[str]
     fn: Callable[..., str]
     action: bool = False
+    own: bool = True  # described by Righthand itself, so "he" in it is the owner; in someone's own tool it may be anyone
 
     def schema(self) -> dict:
-        params = {k: {**p, "description": by_name(p["description"])} if "description" in p else p for k, p in self.params.items()}
+        name_it = by_name if self.own else str
+        params = {k: {**p, "description": name_it(p["description"])} if isinstance(p, dict) and "description" in p else p for k, p in self.params.items()}
         return {"type": "function", "function": {
-            "name": self.name, "description": by_name(self.description),
+            "name": self.name, "description": name_it(self.description),
             "parameters": {"type": "object", "properties": params, "required": self.required},
         }}
 
@@ -98,10 +100,11 @@ TOOLS: dict[str, Tool] = {}
 
 
 def tool(*, group: str, description: str, params: dict | None = None, required: list[str] | None = None,
-         action: bool = False, name: str | None = None):
+         action: bool = False, name: str | None = None, own: bool | None = None):
     """Register a function as a tool. `params` maps argument name -> JSON-schema property."""
     def deco(fn):
-        t = Tool(name or fn.__name__, group, description, params or {}, required or [], fn, action)
+        here = own if own is not None else Path(fn.__code__.co_filename).resolve().is_relative_to(HERE)
+        t = Tool(name or fn.__name__, group, description, params or {}, required or [], fn, action, here)
         TOOLS[t.name] = t
         return fn
     return deco

@@ -968,7 +968,7 @@ def job_loop() -> None:
 def drop_old_audio() -> None:
     """Sound takes about 230 MB an hour. Settings > Meetings says how long to keep it after the notes are written
     ("audio_days" in config.json; nothing there, or 0: for good). Only sound goes, and only where a note was written
-    and is still there: the note, its transcript and the session's own small files stay."""
+    in full and is still there (one without its summary says to write it up again, which needs the sound): the note, its transcript and the session's own small files stay."""
     while True:
         try:
             days = float(json.loads((CONFIG_DIR / "config.json").read_text()).get("audio_days") or 0)
@@ -977,7 +977,8 @@ def drop_old_audio() -> None:
         for done in sorted(audio_dir().glob("*/done.json")) if days > 0 else []:
             try:
                 d = json.loads(done.read_text())
-                if not d.get("note") or not Path(d["note"]).is_file() or time.time() - float(d.get("at") or time.time()) < days * 86400:
+                if not d.get("note") or not Path(d["note"]).is_file() or "_Summary unavailable" in Path(d["note"]).read_text(errors="replace") \
+                        or time.time() - float(d.get("at") or time.time()) < days * 86400:
                     continue
                 gone = [f for f in done.parent.iterdir() if f.suffix in (".pcm", ".wav") and f.is_file()]
                 for f in gone:

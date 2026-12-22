@@ -103,7 +103,8 @@ def todos_list(whose: str = "me", about: str = "", days: int = 30) -> str:
     every = todos.items(days=max(0, int(days)))
     got = [t for t in every if (whose == "all" or t["mine"] == (whose == "me"))
            and (not about or about.lower() in f"{t['who']} {t['text']} {t['meeting']}".lower())]
-    return todos.as_text(got[:60]) or f"No open to-dos like that in the last {days} days ({len(every)} open in all, counting other people's)."
+    listed = todos.as_text(got[:60])
+    return listed + todos.HOW_TO_TICK if listed else f"No open to-dos like that in the last {days} days ({len(every)} open in all, counting other people's)."
 
 
 @tool(group="meetings", action=True, description=(
@@ -115,7 +116,8 @@ def todos_mark(todo: str, state: str = "done") -> str:
     import todos
     hit = todos.find(todo) or [t for t in todos.items(states=("done", "dropped")) if t["id"] == todo.strip()]
     if not hit:
-        raise RuntimeError(f"No open to-do matches {todo!r}.")
+        close = todos.near(todo)
+        raise RuntimeError(f"No open to-do is {todo!r}, so nothing was changed." + ("\nThe nearest; use the id if one of them is meant:\n" + todos.as_text(close) if close else ""))
     if len(hit) > 1:
         raise RuntimeError("Several to-dos fit, so none was changed:\n" + todos.as_text(hit[:8]))
     t = todos.mark(hit[0]["id"], state)

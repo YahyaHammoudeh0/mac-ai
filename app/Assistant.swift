@@ -109,9 +109,9 @@ final class AssistantModel: ObservableObject {
         let did = steps.map { $0.label }.joined(separator: "; ")
         if pending != nil { decide(false) }
         task?.cancel(); task = nil
-        history += [["role": "user", "content": kept],
-                    ["role": "assistant", "content": did.isEmpty ? "(He interrupted before anything was done.)"
-                                                                  : "(He interrupted. Done up to then: \(did))"]]
+        let so = did.isEmpty ? "(Interrupted before anything was done.)" : "(Interrupted. Done up to then: \(did))"
+        history += [["role": "user", "content": kept], ["role": "assistant", "content": so]]
+        remember(kept, so)
         history = Array(history.suffix(12)); turns += 1
         acting = false; paused = false; phase = .idle
     }
@@ -124,10 +124,10 @@ final class AssistantModel: ObservableObject {
         question = ""; asked = c.question; answer = c.answer; steps = []; failures = []; notice = nil; phase = .done
     }
 
-    private func remember(_ q: String) {
+    private func remember(_ q: String, _ a: String) {
         if conversation.turns.isEmpty { conversation.app = target?.localizedName ?? "" }
         conversation.at = Date()
-        conversation.turns = Array((conversation.turns + [.init(role: "user", content: q), .init(role: "assistant", content: answer)]).suffix(24))
+        conversation.turns = Array((conversation.turns + [.init(role: "user", content: q), .init(role: "assistant", content: a)]).suffix(24))
         Conversations.save(conversation)
     }
 
@@ -162,7 +162,8 @@ final class AssistantModel: ObservableObject {
         if let t = obj["tool"] as? String {
             // for `ui`, show what it is doing ("click Applications") rather than the tool's name
             let doing = ((obj["args"] as? [String: Any])?["do"] as? [String])?.joined(separator: ", ")
-            steps.append(StepChip(tool: t, text: doing.map { String($0.prefix(48)) })); answer = ""
+            let fact = ["remember", "forget"].contains(t) ? ((obj["args"] as? [String: Any])?["fact"] as? String).map { "\(t): \($0)" } : nil
+            steps.append(StepChip(tool: t, text: (doing ?? fact).map { String($0.prefix(fact == nil ? 48 : 90)) })); answer = ""
             if t == "ui", allowAll, !acting { acting = true; onAct?() }  // its hands are at work: get out of the way
         }
         if let n = obj["notice"] as? String { notice = n }
@@ -209,7 +210,7 @@ final class AssistantModel: ObservableObject {
                 if phase == .done {
                     history += [["role": "user", "content": kept], ["role": "assistant", "content": answer]]
                     history = Array(history.suffix(12)); turns += 1
-                    if !answer.isEmpty { remember(kept) }
+                    if !answer.isEmpty { remember(kept, answer) }
                 }
             }
         } catch {
@@ -268,6 +269,7 @@ final class AssistantModel: ObservableObject {
             let text = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async {
+                guard self.phase == .transcribing else { return }  // stopped, or closed, in the meantime
                 self.phase = .idle
                 if text.isEmpty { self.phase = .failed("Didn't catch that. Hold Right Option and try again.") }
                 else { self.ask(text) }

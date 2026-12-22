@@ -21,10 +21,15 @@ final class Health: ObservableObject {
     @Published var seeOK = true       // Screen Recording, as this running copy has it
     @Published var restarting: Set<String> = []
     @Published var question = false   // a service is down while macOS waits for an answer to a question on screen
+    /// Accessibility was allowed after this copy started: the key that summons Righthand is heard only by a new copy.
+    @Published var needsRestart = false
+    var recording: () -> Bool = { false }   // starting again would cut a recording in two: it waits for the end of it
     var onChange: () -> Void = {}
+    private let couldType = AXIsProcessTrusted()
     private var missed: [String: Int] = [:]
     private var restarted: [String: Date] = [:]
     private var timer: Timer?
+    private var relaunching = false
 
     private struct Service { let label: String; let name: String; let port: Int; let path: String }
 
@@ -58,6 +63,8 @@ final class Health: ObservableObject {
         typeOK = AXIsProcessTrusted()
         seeOK = CGPreflightScreenCaptureAccess()
         if was != [micOK, typeOK, seeOK] { onChange() }
+        if typeOK, !couldType { needsRestart = true }
+        if needsRestart, !recording() { relaunch() }
     }
 
     /// A service counts as down after three checks in a row (45 s): a restart or a busy moment is not trouble.
@@ -130,7 +137,10 @@ final class Health: ObservableObject {
     }
 
     /// Start again under the launch agent (macOS hands some permissions to a program only as it starts).
-    static func relaunch() {
+    func relaunch() {
+        guard !relaunching else { return }
+        relaunching = true
+        Pref.setupOpen = true      // the new copy goes on with the setup window
         log("starting again, to pick up a permission")
         let target = "\(LoginAgent.domain)/\(LoginAgent.label)"
         let p = Process()
@@ -148,36 +158,22 @@ final class Health: ObservableObject {
 final class SetupModel: ObservableObject {
     @Published var health = Health.shared
     @Published var asked: Set<String> = []     // permissions whose button was pressed in this window
-    @Published var waitingToRestart = false
-    var recording: () -> Bool = { false }      // starting again would cut a recording in two
     private var timer: Timer?
-    private var hadType = AXIsProcessTrusted()
 
     func watch() {
         timer?.invalidate()
-        hadType = AXIsProcessTrusted()
         timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.look() }
         look()
     }
     func rest() { timer?.invalidate(); timer = nil }
 
     private func look() {
-        health.checkPermissions()
+        health.checkPermissions()  // starts Righthand again by itself once that is what is missing
         objectWillChange.send()
-        // The key that summons Righthand is heard only by a copy started after Accessibility was allowed.
-        if health.typeOK, !hadType { startAgain(); return }
-        if !health.seeOK, asked.contains("see") { Health.screenAllowedByNow { [weak self] ok in if ok { self?.startAgain() } } }
+        if !health.seeOK, !health.needsRestart, asked.contains("see") {
+            Health.screenAllowedByNow { [weak self] ok in if ok { self?.health.needsRestart = true } }
+        }
     }
-
-    private func startAgain() {
-        guard !waitingToRestart else { return }
-        waitingToRestart = true
-        if recording() { return }  // the button in the window does it after the call
-        rest()
-        Pref.setupOpen = true      // the new copy goes on from here
-        Health.relaunch()
-    }
-    func startAgainNow() { Pref.setupOpen = true; Health.relaunch() }
 
     func allow(_ what: String) {
         let again = asked.contains(what)
@@ -200,19 +196,20 @@ struct SetupView: View {
     @ObservedObject var m: SetupModel
     var onDone: () -> Void
     var onTry: () -> Void
+    private var done: Bool { m.health.ready && !m.health.needsRestart }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(m.health.ready ? "Righthand is ready" : "Righthand needs your permission").font(.title2.weight(.semibold))
-                    Text(m.health.ready ? "Three things to know:" : "macOS asks you to allow each of these once. This window follows along.")
+                    Text(done ? "Righthand is ready" : "Righthand needs your permission").font(.title2.weight(.semibold))
+                    Text(done ? "Three things to know:" : "macOS asks you to allow each of these once. This window follows along.")
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.bottom, 18)
-            if m.health.ready { howTo } else { steps }
+            if done { howTo } else { steps }
             Spacer(minLength: 16)
             footer
         }
@@ -227,10 +224,10 @@ struct SetupView: View {
                 "In the list that opens, turn on Righthand. If it is already on and this still waits, turn it off and on again.")
             row("see", "Screen & System Audio Recording", "To see what you ask about, and to hear the other side of calls.", "eye.fill", m.health.seeOK,
                 "In the list that opens, turn on Righthand. If macOS offers to quit and reopen it, say yes; otherwise it starts again by itself.")
-            if m.waitingToRestart {
+            if m.health.needsRestart {
                 HStack {
-                    Text("Allowed. Righthand has to start again to use it, which would cut the recording in two.").foregroundStyle(.secondary)
-                    Button("Start Again Now") { m.startAgainNow() }
+                    Text("Allowed. Righthand starts again to use it as soon as the call being recorded is over.").foregroundStyle(.secondary)
+                    Button("Start Again Now") { m.health.relaunch() }.help("The recording ends here, and its notes are written.")
                 }.font(.callout)
             }
         }
@@ -269,7 +266,7 @@ struct SetupView: View {
 
     private var footer: some View {
         HStack {
-            if m.health.ready {
+            if done {
                 Spacer()
                 Button("Try It") { onTry() }
                 Button("Done") { onDone() }.keyboardShortcut(.defaultAction)

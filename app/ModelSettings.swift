@@ -116,6 +116,10 @@ final class ModelChoice: ObservableObject {
     /// whether they are signed in. Just after a change that service is starting again, so it is tried for a while.
     func load(tries: Int = 1) {
         guard !busy, !loading else { return }
+        if !loaded, Self.applying {  // begun by an earlier copy of the app
+            busy = true; step = "Applying"; finished = false; error = ""; follow(Self.said)
+            return
+        }
         guard Self.service != nil else { unavailable = "Righthand is not set up on this Mac yet: run ./install.sh in its folder."; return }
         loading = true
         var req = URLRequest(url: AGENT.appendingPathComponent("model"))
@@ -162,11 +166,13 @@ final class ModelChoice: ObservableObject {
     // own under launchd, with the services' Python; what it says goes to a file, which is read here as it grows.
     static let job = "app.righthand.settings"
     static var jobTarget: String { "\(LoginAgent.domain)/\(job)" }
+    static let said = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Righthand/settings.log")
+    static var applying: Bool { LoginAgent.launchctl(["print", jobTarget]).contains("\tpid = ") }
 
     private func start(_ args: [String]) -> URL? {
         guard let service = Self.service else { return nil }
-        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Righthand")
-        let said = folder.appendingPathComponent("settings.log"), plist = folder.appendingPathComponent("settings.plist")
+        if Self.applying { return Self.said }  // one is still being applied: follow that one, never cut it short
+        let folder = Self.said.deletingLastPathComponent(), said = Self.said, plist = folder.appendingPathComponent("settings.plist")
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: said.path, contents: Data(), attributes: [.posixPermissions: 0o600])
         let what: [String: Any] = ["Label": Self.job, "ProgramArguments": [service.python, "-I", service.script] + args,
@@ -196,7 +202,7 @@ final class ModelChoice: ObservableObject {
             }
             while quiet < 2 {  // twice not running, so that its last words are in
                 usleep(500_000); read()
-                quiet = LoginAgent.launchctl(["print", Self.jobTarget]).contains("\tpid = ") ? 0 : quiet + 1
+                quiet = Self.applying ? 0 : quiet + 1
             }
             read()
             _ = LoginAgent.launchctl(["bootout", Self.jobTarget])

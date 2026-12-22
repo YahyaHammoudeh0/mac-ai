@@ -163,7 +163,7 @@ def _register(path: Path, spec: dict) -> None:
         return _run_skill(_path, args)
 
     tool(group="skills", name=f"skill_{spec['name']}", description=spec["description"], params=spec["params"],
-         required=spec["required"], action=bool(spec.get("action", False)))(fn)
+         required=spec["required"], action=bool(spec.get("action", False)), own=path.parent == BUILTIN_DIR)(fn)
 
 
 def scan() -> int:

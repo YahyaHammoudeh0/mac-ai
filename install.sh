@@ -314,11 +314,13 @@ for svc in $(/usr/bin/python3 scripts/services.py write); do
 done
 
 if [[ -n $SETTINGS ]]; then say "Done"; exit 0; fi
+# the `righthand` command (doctor, ask, todos ...), unless something else of that name is there already
+if [[ ! -e ~/.local/bin/righthand || -L ~/.local/bin/righthand ]]; then mkdir -p ~/.local/bin && ln -sf "$PWD/bin/righthand" ~/.local/bin/righthand; fi
 print
 say "Righthand is installed. Look for its icon in the menu bar."
 cat <<'EOF'
 
-The first time, macOS asks for these. Righthand cannot work without them:
+A window opens for the permissions macOS asks for. Righthand cannot work without them:
   Microphone                    dictation and meeting notes
   Accessibility                 the dictation key, and clicking and typing for you
   Screen & System Audio Recording   seeing your screen when you ask; the other side of calls
@@ -327,5 +329,6 @@ Settings are in the menu bar icon > Settings. Who you are (so answers fit you): 
 GitHub is off until you press Connect in Settings > Connections.
 
 Try it: double-tap Right Option and type a question, or hold Right Option and speak to dictate.
+Something not working: ~/.local/bin/righthand doctor
 Logs: ~/Library/Logs/righthand/     Remove everything: ./uninstall.sh
 EOF

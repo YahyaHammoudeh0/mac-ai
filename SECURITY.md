@@ -50,6 +50,9 @@ person's project: expect an answer within a week or so, not within hours.
 - Text on screen is given to the model as part of what it sees. A model can be talked into things.
 - The "asks for your yes" check misses what its rules do not describe: a Send button that is only an icon, or
   the Return key in a chat on a web page.
+- What Righthand remembers goes into every later conversation. The model may add to it unasked only when your request
+  speaks of remembering or forgetting; while it does, a page on screen could still influence what is written. The
+  island shows each line as it is added, and Settings > You lists them all.
 - A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check.
 - With Claude or another cloud model, what you ask, what is on your screen when you ask, and what Righthand looks up
   to answer go to that service.

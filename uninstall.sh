@@ -16,16 +16,18 @@ for svc in $(/usr/bin/python3 scripts/services.py labels); do
 done
 pkill -x Righthand 2>/dev/null
 rm -rf ~/Applications/Righthand.app
+[[ -L ~/.local/bin/righthand ]] && rm -f ~/.local/bin/righthand
 print "Righthand's services are stopped and the app is removed."
 if [[ -n $ALL ]]; then
   ENVF=$HOME/.config/righthand/machine.env
   DATA=$(grep '^RIGHTHAND_HOME=' $ENVF 2>/dev/null | cut -d= -f2- | tr -d '"')
   [[ -n $DATA && $DATA == "$HOME/Library/Application Support/Righthand" ]] && rm -rf "$DATA"
+  rm -f ~/Library/"Application Support"/Righthand/{conversations.json,settings.log,settings.plist}
   security delete-keychain ~/Library/Keychains/righthand-signing.keychain-db 2>/dev/null
   rm -rf ~/.config/righthand ~/Library/Logs/righthand ~/Library/Caches/righthand ~/.local/state/righthand .venv .venv-llm app/build
   print "Settings, downloaded models, Python environments, logs and caches are deleted."
   print "Kept: ~/Documents/Meetings, with the recordings in its .audio folder."
   print "To withdraw its permissions too: System Settings > Privacy & Security, remove Righthand from each list."
 else
-  print "Kept: ~/.config/righthand (settings), downloaded models, ~/Documents/Meetings. Use --all to delete the first two."
+  print "Kept: ~/.config/righthand (settings, what it remembers), recent conversations, downloaded models, ~/Documents/Meetings. Use --all to delete all but the last."
 fi

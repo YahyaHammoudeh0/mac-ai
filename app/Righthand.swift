@@ -450,6 +450,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let setup = SetupWindow()
     let todos = TodosWindow()
     let health = Health.shared
+    let ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     var dictated: [String] = []     // the last few dictations, in memory only: what was said is never lost to a wrong click
     let dot = NSView(frame: .zero)  // orange, on the menu bar icon: something needs looking at
     let assistant = AssistantModel()
@@ -497,7 +498,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settings.onSetup = { [weak self] in self?.openSetup() }
         setup.onTry = { [weak self] in self?.summon() }
-        setup.model.recording = { [weak self] in self?.meeting != nil }
+        health.recording = { [weak self] in self?.meeting != nil }
+        // Stopped from outside (an update, a restart, logging out): a recording in progress is closed properly first,
+        // so that its notes get written.
+        signal(SIGTERM, SIG_IGN)
+        ended.setEventHandler { [weak self] in
+            let m = self?.meeting
+            m?.stop(); self?.meeting = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + (m == nil ? 0 : 0.7)) { exit(0) }
+        }
+        ended.resume()
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         AVCaptureDevice.requestAccess(for: .audio) { ok in log("microphone access: \(ok)") }
@@ -699,6 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let pcm = mic.stopDictation(); setIcon()
             let held = Date().timeIntervalSince(pressAt)
             if assistant.phase == .listening { assistant.phase = .idle }
+            if !island.assistantOpen { return }  // closed with Esc while speaking: he thought better of it
             if comboUsed || held < 0.3 || pcm.count < 16000 { return }  // a tap: the assistant is open for typing
             assistant.askSpoken(pcm)
             return

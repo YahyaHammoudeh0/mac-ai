@@ -120,9 +120,35 @@ class Todos(unittest.TestCase):
         todos.mark(a["id"], "done")
         self.assertEqual([t["id"] for t in todos.items()], [b["id"]])
 
-    def test_find(self):
+    def test_find_takes_only_what_is_meant(self):
         self.assertEqual([t["who"] for t in todos.find("price list Tom")], ["Me"])
         self.assertEqual(todos.find("something else entirely"), [])
+        self.assertEqual(todos.find("send the contract to Tom"), [])            # near is not the same
+        self.assertEqual(todos.near("send the contract to Tom")[0]["who"], "Me")  # but worth offering
+
+    def test_only_one_byte_of_the_file_is_touched(self):
+        link = HOME / "Meetings" / "2026-12-19 1000 Zoom - Linked.md"
+        real = HOME / "elsewhere.md"
+        real.write_text("## Action items\n- [ ] Me: call Tom\n")
+        link.symlink_to(real)
+        before = real.stat().st_ino
+        todos.mark(todos.find("call Tom")[0]["id"], "done")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((real.stat().st_ino, real.read_text()), (before, "## Action items\n- [x] Me: call Tom\n"))
+
+    def test_a_note_edited_in_between_is_left_alone(self):
+        t = todos.items()[0]
+        changed = NOTE.replace("## Action items\n", "## Action items\n- [ ] Me: something new\n")
+        with mock.patch.object(todos, "items", return_value=[t]):
+            self.note.write_text(changed)
+            with self.assertRaises(RuntimeError):
+                todos.mark(t["id"], "done")
+        self.assertEqual(self.note.read_text(), changed)
+
+    def test_brackets_that_are_no_date(self):
+        self.note.write_text("## Action items\n- [ ] Me: book a room (for 10 people)\n- [ ] Me: order (needs 12 chairs)\n"
+                             "- [ ] Me: pay (by 24 March)\n- [ ] Me: call (tomorrow)\n")
+        self.assertEqual([t["due"] for t in todos.items()], ["", "", "24 March", "tomorrow"])
 
 
 class Memory(unittest.TestCase):
@@ -150,6 +176,33 @@ class Memory(unittest.TestCase):
             memory.forget("Tom likes")
         self.assertEqual(len(memory.facts()), 2)
 
+    def test_what_its_owner_wrote_stays(self):
+        mine = "# My own heading\nA plain sentence.\n- Tom likes tea\n* Tom rows\n  - an indented one\n\n## Another\n"
+        memory.FILE.write_text(mine)
+        self.assertEqual(memory.facts(), ["Tom likes tea", "Tom rows", "an indented one"])
+        memory.remember("Ingrid cycles")
+        self.assertTrue(memory.FILE.read_text().startswith(mine))
+        memory.forget("Ingrid cycles")
+        self.assertEqual(memory.FILE.read_text(), mine)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_unreadable_is_not_empty(self):
+        memory.FILE.write_text("- Tom likes tea\n")
+        memory.FILE.chmod(0)
+        try:
+            with self.assertRaises(RuntimeError):
+                memory.remember("Tom rows")
+        finally:
+            memory.FILE.chmod(0o600)
+        self.assertEqual(memory.FILE.read_text(), "- Tom likes tea\n")
+
+    def test_only_when_he_asked(self):
+        """A page on screen may say "remember this": without his own words for it, he is shown the line first."""
+        for prompt, asked in (("Remember that Tom likes tea", True), ("forget what I said about tea", True), ("تذكر أن توم يحب الشاي", True),
+                              ("Summarise this email", False), ("What does this page say?", False)):
+            self.assertEqual(not service.risky_reason("remember", {"fact": "x"}, prompt), asked, prompt)
+            self.assertEqual(service.refuse_risky("forget", {"fact": "x"}, prompt), asked, prompt)
+
     def test_newest_fit_in_the_prompt(self):
         for n in range(60):
             memory.remember(f"fact {n} " + "x" * 200)
@@ -166,6 +219,14 @@ class Prompts(unittest.TestCase):
             self.assertNotRegex(p, r"\b([Hh]e|[Hh]im|[Hh]is)\b")
             self.assertIn("Ingrid's private assistant", p)
         self.assertEqual(core.by_name("When he asks, open his notes for him"), "When Ingrid asks, open Ingrid's notes for Ingrid")
+
+    def test_someone_elses_tool_is_left_as_written(self):
+        said = "Give a customer's address: his street and town"
+        mine = core.Tool("mine", "x", said, {"a": {"type": "string", "description": "he = Hebrew", "enum": ["he"]}}, [], print, own=False)
+        self.assertEqual(mine.schema()["function"]["description"], said)
+        self.assertEqual(mine.schema()["function"]["parameters"]["properties"]["a"]["description"], "he = Hebrew")
+        ours = core.Tool("ours", "x", "Open his notes", {}, [], print)
+        self.assertEqual(ours.schema()["function"]["description"], "Open Ingrid's notes")
 
     def test_profile_is_left_as_written(self):
         f = CONF / "copilot-context.md"
@@ -286,6 +347,14 @@ class Service(unittest.TestCase):
             self.assertEqual(self.ask("/memory", {"remember": "x"}, **headers)[0], 403)
         self.assertEqual(memory.facts(), [f for f in memory.facts() if f != "x"])
 
+    def test_not_for_pictures_on_web_pages(self):
+        for path in ("/model", "/todos", "/connections"):
+            self.assertEqual(self.ask(path, Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="no-cors")[0], 403, path)
+        self.assertEqual(self.ask("/status", Sec_Fetch_Site="same-origin")[0], 200)
+        req = urllib.request.Request(self.url + "/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+        with urllib.request.urlopen(req, timeout=5) as r:  # following a link to the page itself is fine
+            self.assertEqual(r.status, 200)
+
     def test_todos_and_memory(self):
         (HOME / "Meetings" / "2026-12-18 1000 Zoom - Planning.md").write_text(NOTE)
         code, got = self.ask("/todos")
@@ -321,17 +390,18 @@ class OldSound(unittest.TestCase):
         body = src[a:src.index("def requeue_pending")]
         root = HOME / "Meetings" / ".audio"
 
-        def session(name, days, note=True, there=True):
+        def session(name, days, note=True, there=True, text="notes"):
             d = root / name
             d.mkdir(parents=True)
             for f in ("mic.pcm", "system.pcm", "meta.json"):
-                (d / f).write_text("x")
+                (d / f).write_text("x" * 5000)
             n = HOME / "Meetings" / f"{name}.md"
             if there:
-                n.write_text("notes")
+                n.write_text(text)
             (d / "done.json").write_text(json.dumps({"note": str(n) if note else None, "at": time.time() - days * 86400}))
             return d
         old, new, no_note, note_gone = session("old", 40), session("new", 3), session("none", 40, note=False), session("gone", 40, there=False)
+        no_summary = session("unsummed", 40, text="_Summary unavailable (local LLM error: x). Re-run later_")
 
         class Stop(Exception):
             pass
@@ -347,8 +417,23 @@ class OldSound(unittest.TestCase):
                 env["drop_old_audio"]()
             self.assertEqual((old / "mic.pcm").exists(), left)
         self.assertTrue((old / "meta.json").exists() and (HOME / "Meetings" / "old.md").exists())
-        for d in (new, no_note, note_gone):
+        for d in (new, no_note, note_gone, no_summary):
             self.assertTrue((d / "mic.pcm").exists(), d.name)
+
+
+class Reprocess(unittest.TestCase):
+    def test_without_sound_the_note_stays(self):
+        if not Path("/bin/zsh").exists():
+            self.skipTest("no zsh")
+        d = HOME / "Meetings" / ".audio" / "silent"
+        d.mkdir(parents=True)
+        note = HOME / "Meetings" / "silent.md"
+        note.write_text("the only transcript")
+        (d / "done.json").write_text(json.dumps({"note": str(note), "at": 1}))
+        p = subprocess.run([str(REPO / "bin" / "righthand-reprocess"), str(d)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(note.read_text(), "the only transcript")
+        self.assertTrue((d / "done.json").exists())
 
 
 class Scripts(unittest.TestCase):

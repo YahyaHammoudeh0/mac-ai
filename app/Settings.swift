@@ -95,6 +95,7 @@ final class SettingsModel: ObservableObject {
     @Published var memoryError = ""
     @Published var audioDays = 0
     @Published var audioBytes = 0.0
+    @Published var audioError = ""
     @Published var pane = SettingsPane.general
     let choice = ModelChoice()   // Settings > Model
 
@@ -194,7 +195,15 @@ final class SettingsModel: ObservableObject {
             if let f = r["facts"] as? [String] { self.facts = f } else { self.memoryError = r["error"] as? String ?? "The assistant service is not answering." }
         }
     }
-    func setAudioDays(_ days: Int) { audioDays = days; agentPost("preferences", ["audio_days": days]) }
+    /// The picker shows what is really set: when the change did not get through, it goes back and says so.
+    func setAudioDays(_ days: Int) {
+        let before = audioDays
+        audioDays = days; audioError = ""
+        agentPost("preferences", ["audio_days": days]) { r in
+            if let now = r["audio_days"] as? Int { self.audioDays = now }
+            else { self.audioDays = before; self.audioError = "Not changed: the assistant service is not answering. Try again in a moment." }
+        }
+    }
 
     func turnOffGitHub() { agentPost("connections/github/off", [:]) }
 
@@ -418,6 +427,7 @@ struct SettingsView: View {
                 Text(m.audioBytes > 0 ? "\(ByteCountFormatter.string(fromByteCount: Int64(m.audioBytes), countStyle: .file)) now. Notes and transcripts always stay; a meeting without its sound cannot be written up again."
                                       : "Notes and transcripts always stay; a meeting without its sound cannot be written up again.")
             }
+            if !m.audioError.isEmpty { Text(m.audioError).font(.footnote).foregroundStyle(.orange) }
             LabeledContent("Notes") { Button("Open Meetings Folder") { NSWorkspace.shared.open(MEETINGS_DIR) } }
         }
         Section("Copilot") {

@@ -1,0 +1,28 @@
+# Runs on every push and pull request: the tests, and whether the app still builds. No models, no secrets.
+name: Check
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        run: |
+          /usr/bin/python3 tests/test_righthand.py
+          /usr/bin/python3 -m compileall -q scripts bin
+      - name: Shell scripts parse
+        run: for f in install.sh uninstall.sh app/build.sh scripts/signing.sh bin/righthand bin/righthand-reprocess; do zsh -n "$f"; done
+      - name: Build the app
+        run: |
+          cd app
+          files=$(sed -n 's/^  \(Righthand\.swift .*\) -o .*/\1/p' build.sh)
+          test -n "$files"
+          swiftc -swift-version 5 -parse-as-library -target arm64-apple-macosx14.4 \
+            -framework AppKit -framework AVFoundation -framework CoreAudio -framework SwiftUI \
+            -framework ScreenCaptureKit -framework Network $files -o /tmp/Righthand
