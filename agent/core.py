@@ -396,6 +396,16 @@ def notice(text: str) -> None:
             pass
 
 
+def working(text: str) -> None:
+    """What a tool that takes a while is doing right now: shown on its step, where a notice is shown as a trouble."""
+    emit = NOTICE.get("emit")
+    if emit:
+        try:
+            emit({"working": text})
+        except Exception:  # noqa: BLE001  he closed the island
+            pass
+
+
 def user_profile() -> str:
     try:
         return (CONFIG_DIR / "copilot-context.md").read_text().strip()

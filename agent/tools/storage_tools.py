@@ -76,7 +76,7 @@ def _inside(state: dict, folder: str) -> str:
     params={"folder": {"type": "string", "description": "Only to look further into one folder: its path as an earlier answer gave it"}})
 def storage_look(folder: str = "") -> str:
     _here_only()
-    state = storage.current(tell=core.notice)
+    state = storage.current(tell=core.working)
     if folder.strip():
         one = _inside(state, folder.strip())
         if one:
@@ -115,7 +115,7 @@ def storage_look(folder: str = "") -> str:
         large = [x for x in look[what] if x[1] > 1e6][:6 if what == "models" else 4]
         if large:
             out.append(f"\n{title}:")
-            out += [f"- {short(p)}{' (' + storage.models_in(p) + ')' if what == 'models' and storage.models_in(p) else ''}: {gb(kb)}, last opened {_day(at)}" for p, kb, at in large]
+            out += [f"- {short(p)}{' (' + storage.models_in(p) + ')' if what == 'models' and storage.models_in(p) else ''}: {gb(kb)}, last opened {_day(at)}{', RIGHTHAND ITSELF USES IT: to be kept' if what == 'models' and storage.ours(p) else ''}" for p, kb, at in large]
     if any(x[1] > 1e6 for v in look.values() for x in v):
         out.append("\nOnly he knows which of these he needs. You cannot delete them: he does that in Finder, and you can open the folder for him.")
     text = "\n".join(out)
@@ -163,7 +163,7 @@ def storage_clear(folders: list[str] | None = None) -> str:
     which = [c for c in which if c["path"] in (yes or ())]
     if not which:
         raise RuntimeError("Nothing was deleted: he has to see the folders and say yes first, which works only when he asks in the notch.")
-    freed, done, left = storage.clear(which, tell=core.notice)
+    freed, done, left = storage.clear(which, tell=core.working)
     return ((f"Cleared {len(done)} folder{'' if len(done) == 1 else 's'}: {freed / storage.GB:.0f} GB came free." if done else "Nothing was cleared.")
             + (f" Left alone: {'; '.join(left[:6])}." if left else "")
             + "".join(f" {d['name']} now has {d['free'] / storage.GB:.0f} GB free." for d in storage.mounts() if done))

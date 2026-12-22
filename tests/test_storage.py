@@ -343,6 +343,10 @@ class Storage(unittest.TestCase):
         measured({m / "w.safetensors": 9})
         said = self.call("storage_look")
         self.assertIn("~/models--maker--name: 9.0 GB, last opened today", said)
+        self.assertNotIn("USES IT", said)
+        core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        (core.CONFIG_DIR / "machine.env").write_text(f'RIGHTHAND_LLM_MODEL="{m.parent}/snapshots/local"\n')
+        self.assertIn("last opened today, RIGHTHAND ITSELF USES IT", self.call("storage_look"))
         self.assertTrue(self.clear_with_a_yes(folders=[str(m.parent)])[1].startswith("error"))
 
 

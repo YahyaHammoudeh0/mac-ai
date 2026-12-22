@@ -126,6 +126,10 @@ result in its place:
 
 ### Ask, find, remember
 
+**What fills your disks.** Ask "what's taking up my storage?" and it measures every disk itself: the largest folders, what
+has grown, AI models and virtual machines you have not opened for a while. Say "clear what's safe" and it deletes old
+build results (Rust and Xcode make them again), after a card that names each folder. With less than 5 GB left it tells you.
+
 **Find anything.** Type a word or two in the ask field and what Righthand already has appears under it at once: what
 was said in meetings, to-dos, your notes, earlier conversations, what it remembers, your projects' documentation. **↓**
 picks one and **Return** opens it at the place; with nothing picked, Return asks Righthand as always. It finds words by

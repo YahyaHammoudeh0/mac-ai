@@ -432,6 +432,17 @@ def worth_a_look(sizes: dict[str, int]) -> dict[str, list[tuple[str, int, float]
     return {k: sorted(((p, kb, at) for p, (kb, at) in v.items()), key=lambda x: -x[1]) for k, v in out.items()}
 
 
+def ours(model: str) -> bool:
+    """Is this one of the models that Righthand's own settings name?"""
+    try:
+        said = [line.split("=", 1)[1].strip().strip("\"'") for line in (core.CONFIG_DIR / "machine.env").read_text().splitlines()
+                if re.match(r"RIGHTHAND_\w*(MODEL|MODELS|FALLBACK)=", line)]
+    except OSError:
+        return False
+    names = {n for v in said for part in v.split(",") for n in re.split(r"[/=]", part) if len(n) > 3}
+    return os.path.basename(model) in names
+
+
 def grown(state: dict, days: float = 8) -> list[tuple[str, int, float]]:
     """What has grown by a gigabyte or more since the oldest measurement of the last days: [(path, KB more, since when)]."""
     olds = [b for b in state.get("before") or [] if state["at"] - b["at"] <= days * DAY]

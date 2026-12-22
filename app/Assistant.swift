@@ -169,6 +169,7 @@ final class AssistantModel: ObservableObject {
             if t == "ui", allowAll, !acting { acting = true; onAct?() }  // its hands are at work: get out of the way
         }
         if let n = obj["notice"] as? String { notice = n }
+        if let w = obj["working"] as? String, !steps.isEmpty { steps[steps.count - 1].text = String(w.prefix(48)) }
         if let r = obj["result"] as? [String: Any], r["ok"] as? Bool == false {
             if let i = steps.lastIndex(where: { $0.tool == r["tool"] as? String }) { steps[i].failed = true }
             let line = "\(toolLabel(r["tool"] as? String ?? "step")): \(r["error"] as? String ?? "failed")"
@@ -376,7 +377,19 @@ struct AssistantView: View {
             Label(p.risky ? "Have a look before Righthand does this" : "Allow Righthand to \(toolLabel(p.tool))?",
                   systemImage: p.risky ? "exclamationmark.shield" : toolSymbol(p.tool))
                 .font(.system(size: 14, weight: .semibold))
-            if !p.summary.isEmpty { Text(p.summary).font(.system(size: 12)).foregroundStyle(.secondary) }
+            if p.summary.contains("\n") {   // a list of what it is about to delete: all of it can be read, and the buttons stay in view
+                let lines = p.summary.components(separatedBy: "\n")
+                Text(lines[0]).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(lines.dropFirst().enumerated()), id: \.offset) { _, line in
+                            Text(line).font(.system(size: 12)).lineLimit(1).truncationMode(.middle).help(line).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.padding(8)
+                }
+                .frame(height: min(CGFloat(lines.count - 1) * 18 + 16, 170))
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else if !p.summary.isEmpty { Text(p.summary).font(.system(size: 12)).foregroundStyle(.secondary) }
             if !p.args.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(p.args, id: \.0) { k, v in
