@@ -209,22 +209,39 @@ class Scan:
             self.todo.pop(str(place), None)
 
 
+def _lines(cmd: list[str], seconds: float):
+    """What a program says, line by line, without keeping it. TimeoutError when it takes longer than that."""
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20) as p:
+        late = threading.Event()
+        clock = threading.Timer(seconds, lambda: (late.set(), p.kill()))
+        clock.daemon = True
+        clock.start()
+        try:
+            for line in p.stdout:
+                yield line.rstrip(b"\n")
+        finally:
+            clock.cancel()
+            p.kill()
+    if late.is_set():
+        raise TimeoutError
+
+
 def measure(place: Path, gently: bool = False, seconds: float = 3600) -> dict[str, int] | None:
     """All that is large in a folder, at any depth, files too ({path: KB}); None when it took too long. A folder with
     nothing large in it has no entry."""
     cmd = (["/usr/sbin/taskpolicy", "-b"] if gently else []) + ["/usr/bin/du", "-xka", "-t", f"{LARGE}M", str(place)]
+    top, found, least = os.fsencode(place), {}, LARGE * 1024
     try:
-        out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=seconds).stdout.decode("utf-8", "surrogateescape")
-    except (OSError, subprocess.SubprocessError):
+        for line in _lines(cmd, seconds):
+            # macOS 15 takes no notice of -t and lists every file: what is small is dropped here, as it comes, not kept
+            kb, _, path = line.partition(b"\t")
+            if kb.isdigit() and int(kb) >= least and (path == top or path.startswith(top + b"/")):
+                found[os.fsdecode(path)] = int(kb)
+    except (OSError, TimeoutError):
         return None
-    top, found = str(place), {}
-    for line in out.split("\n"):
-        kb, _, path = line.partition("\t")
-        if kb.isdigit() and (path == top or path.startswith(top + "/")):
-            found[path] = int(kb)
     # A name can have a line break in it, and what follows then reads like a line of du's own. A folder is never smaller
     # than what is in it, so a line whose folder is not there, or is smaller, was not du's.
-    return {p: kb for p, kb in found.items() if p == top or found.get(os.path.dirname(p), 0) >= kb}
+    return {p: kb for p, kb in found.items() if p == str(place) or found.get(os.path.dirname(p), 0) >= kb}
 
 
 def _load() -> dict:

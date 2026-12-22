@@ -255,10 +255,25 @@ class Storage(unittest.TestCase):
         self.assertEqual(storage.clearable({str(t): 5}), [])
 
     def test_a_name_cannot_pose_as_a_line_of_du(self):
-        def du(cmd, **_):
-            return mock.Mock(stdout=b"5000\t/x/a/b\n99999999\t/x/other/target\n300\t/elsewhere\n6000\t/x/a\n7000\t/x\n")
-        with mock.patch.object(storage.subprocess, "run", du):
-            self.assertEqual(storage.measure(Path("/x")), {"/x": 7000, "/x/a": 6000, "/x/a/b": 5000})
+        said = b"5000000\t/x/a/b\n99999999\t/x/other/target\n9000000\t/elsewhere\n6000000\t/x/a\n7000000\t/x".split(b"\n")
+        with mock.patch.object(storage, "_lines", lambda *_: iter(said)):
+            self.assertEqual(storage.measure(Path("/x")), {"/x": 7000000, "/x/a": 6000000, "/x/a/b": 5000000})
+
+    def test_an_older_du_that_lists_every_file(self):
+        """On macOS 15 -t does nothing: 200,000 small files must not be kept."""
+        def said(*_):
+            yield from (b"4\t/x/a/%d" % n for n in range(200_000))
+            yield from (b"5000000\t/x/a", b"5000004\t/x")
+        with mock.patch.object(storage, "_lines", said):
+            self.assertEqual(storage.measure(Path("/x")), {"/x": 5000004, "/x/a": 5000000})
+
+    def test_one_that_takes_too_long(self):
+        t0 = time.time()
+        with self.assertRaises(TimeoutError):
+            list(storage._lines(["/bin/sleep", "20"], 0.3))
+        self.assertLess(time.time() - t0, 5)
+        with mock.patch.object(storage, "_lines", side_effect=TimeoutError):
+            self.assertIsNone(storage.measure(HOME / "code"))
 
     def test_folders_around_what_macos_guards(self):
         for p in ("Documents", "Library/Containers", "Library/Caches"):
