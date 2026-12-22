@@ -23,6 +23,13 @@ func vibrantHost<V: View>(_ view: V, material: NSVisualEffectView.Material) -> N
     return fx
 }
 
+/// Bold, italics and code as such, in text that is complete. Text with a link in it is left as it was written: a link
+/// must show where it leads.
+func inlineMarkdown(_ s: String) -> AttributedString {
+    if s.contains("](") { return AttributedString(s) }
+    return (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+}
+
 /// Set RIGHTHAND_SHOW_IN_CAPTURE=1 to let screenshots see the copilot (for testing); normally it is hidden from sharing.
 let SHOW_IN_CAPTURE = ProcessInfo.processInfo.environment["RIGHTHAND_SHOW_IN_CAPTURE"] == "1"
 

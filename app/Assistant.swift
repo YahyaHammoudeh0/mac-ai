@@ -419,7 +419,7 @@ struct AssistantView: View {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(m.steps.isEmpty ? "Thinking…" : "Working…").foregroundStyle(.secondary) }
                     .font(.system(size: 13))
             } else if !m.answer.isEmpty {
-                let text = Text(m.phase == .done ? styled(m.answer) : AttributedString(m.answer)).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+                let text = Text(m.phase == .done ? inlineMarkdown(m.answer) : AttributedString(m.answer)).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if m.answer.count < 700 {
                     text.fixedSize(horizontal: false, vertical: true)
@@ -429,13 +429,6 @@ struct AssistantView: View {
                 if m.phase == .done { answerActions }
             }
         }
-    }
-
-    /// Bold, italics and code as such, once the answer is complete. Text with a link in it is left as it was written:
-    /// a link must show where it leads.
-    private func styled(_ s: String) -> AttributedString {
-        if s.contains("](") { return AttributedString(s) }
-        return (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 
     private var selectionRow: some View {

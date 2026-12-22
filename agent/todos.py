@@ -34,7 +34,7 @@ def _whose(line: str) -> tuple[str, str]:
         return "", line
     who = m.group(1).strip()
     # "Check the settings: they changed" names nobody: an owner is a short name, or a word for one
-    words = who.split()
+    words = re.sub(r"\bSpeaker \d+\b", "Speaker", who).split()  # someone the notes tell apart by voice only is a name too
     if len(words) > 5 or not (who[0].isupper() or who.lower() in ("me", "they", "others")):
         return "", line
     if len(words) > 1 and not all(w[0].isupper() or w.lower() in ("and", "or", "&", "/", "the", "team") for w in words):
@@ -109,6 +109,31 @@ def mark(tid: str, state: str) -> dict:
             f.seek(sum(len(x) + 1 for x in lines[:found["line"]]) + box)
             f.write(STATES[state].encode())
         return {**found, "state": state}
+
+
+def name_speaker(note: str, old: str, new: str) -> int:
+    """Says who a voice in a note is: "Speaker 2" becomes a name (or one name another) wherever the note calls that
+    voice by it: in the transcript, as the owner of an action item and, as nothing else is written "Speaker 2", in the
+    text above. How many places were changed."""
+    path, new = MEETINGS_DIR / Path(note).name, " ".join(new.split())
+    if not re.fullmatch(r"[^\W_][\w .'\u2019-]{0,39}", new) or new.lower() in ("me", "others", "they", "i"):
+        raise RuntimeError("Type the person's name: letters, up to 40 of them.")
+    if old in ("", "Me") or new == old:
+        raise RuntimeError("Nothing to change.")
+    with _lock, open(path, "r+b") as f:
+        text = f.read().decode("utf-8", "surrogateescape")
+        head, mark, said = text.partition("\n## Transcript")
+        said, n = re.subn(rf"(?m)^(\*\*\[[\d:]+\] ){re.escape(old)}(:\*\*)", lambda m: m[1] + new + m[2], said)
+        if not n:
+            raise RuntimeError(f"Nobody is called {old} in that transcript.")
+        if re.fullmatch(r"Speaker \d+", old):
+            head, more = re.subn(rf"\b{old}\b", lambda _: new, head)
+        else:  # a name can also be somebody who is only spoken of: only where it says whose the action item is
+            head, more = re.subn(rf"(?m)^(\s*[-*]\s+\[[ xX-]\]\s+\**){re.escape(old)}(\**:)", lambda m: m[1] + new + m[2], head)
+        f.seek(0)
+        f.write((head + mark + said).encode("utf-8", "surrogateescape"))
+        f.truncate()
+    return n + more
 
 
 SMALL = set("the and for with that this from into onto about have has had was were will would should could been done them they their "

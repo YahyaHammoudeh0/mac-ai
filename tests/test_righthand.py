@@ -151,6 +151,134 @@ class Todos(unittest.TestCase):
         self.assertEqual([t["due"] for t in todos.items()], ["", "", "24 March", "tomorrow"])
 
 
+VOICES = """# Planning
+
+## Summary
+Speaker 1 will ask Tom. Speaker 12 agreed.
+## Action items
+- [ ] Speaker 1: send the list
+- [x] **Speaker 1:** already done
+- [ ] Tom: book the room
+## Transcript
+
+**[00:01] Me:** hello
+
+**[00:04] Speaker 1:** Speaker 1 is what they call me: funny
+
+**[01:00:09] Speaker 12:** and me
+
+**[01:00:11] Tom:** I am Tom, ask Tom
+"""
+
+
+class NamingSpeakers(unittest.TestCase):
+    def setUp(self):
+        self.note = HOME / "Meetings" / "2026-12-20 1000 Zoom - Voices.md"
+        self.note.write_text(VOICES)
+        self.addCleanup(self.note.unlink)
+
+    def test_a_number_becomes_a_name_everywhere(self):
+        self.assertEqual(todos.name_speaker(self.note.name, "Speaker 1", " Priya  Shah "), 4)
+        got = self.note.read_text()
+        self.assertIn("Priya Shah will ask Tom. Speaker 12 agreed.", got)
+        self.assertIn("- [ ] Priya Shah: send the list\n- [x] **Priya Shah:** already done", got)
+        self.assertIn("**[00:04] Priya Shah:** Speaker 1 is what they call me: funny", got)  # what was said stays as said
+        self.assertIn("**[01:00:09] Speaker 12:**", got)
+        self.assertEqual([t["who"] for t in todos.items() if t["note"] == str(self.note)], ["Priya Shah", "Tom"])
+
+    def test_a_wrong_name_is_changed_only_where_it_is_the_voice(self):
+        todos.name_speaker(self.note.name, "Tom", "Ingrid")
+        got = self.note.read_text()
+        self.assertIn("will ask Tom.", got)
+        self.assertIn("- [ ] Ingrid: book the room", got)
+        self.assertIn("**[01:00:11] Ingrid:** I am Tom, ask Tom", got)
+
+    def test_shorter_names_leave_nothing_behind(self):
+        todos.name_speaker(self.note.name, "Speaker 1", "Al")
+        self.assertTrue(self.note.read_text().endswith("ask Tom\n"))
+
+    def test_refused_and_nothing_changed(self):
+        for old, new in (("Speaker 1", "Me"), ("Speaker 1", "a:** b"), ("Speaker 1", "x\n## Transcript"), ("Speaker 1", ""),
+                         ("Me", "Tom"), ("Speaker 3", "Tom"), ("Speaker 1", "n" * 50)):
+            if new == "x\n## Transcript":
+                new = "x\n#"
+            with self.assertRaises(RuntimeError, msg=(old, new)):
+                todos.name_speaker(self.note.name, old, new)
+        self.assertEqual(self.note.read_text(), VOICES)
+
+    def test_only_a_note_of_the_meetings_folder(self):
+        outside = HOME / "outside.md"
+        outside.write_text(VOICES)
+        with self.assertRaises(OSError):
+            todos.name_speaker("../outside.md", "Speaker 1", "Priya")
+        self.assertEqual(outside.read_text(), VOICES)
+
+
+class Updating(unittest.TestCase):
+    """scripts/update.py on a made-up Righthand with a made-up GitHub."""
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(dir=str(HOME)))
+        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@t", "GIT_ALLOW_PROTOCOL": "file"}
+        self.theirs, self.mine = self.dir / "theirs", self.dir / "mine"
+        (self.theirs / "scripts").mkdir(parents=True)
+        (self.theirs / "scripts" / "update.py").write_text((REPO / "scripts" / "update.py").read_text())
+        (self.theirs / "install.sh").write_text("#!/bin/zsh\nprint '==> Building'\ntouch installed\n")
+        self.git(self.theirs, "init", "-q", "-b", "main")
+        self.commit("first")
+        self.git(self.dir, "clone", "-q", str(self.theirs), str(self.mine))
+
+    def git(self, where, *args):
+        return subprocess.run(["git", "-C", str(where), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()
+
+    def commit(self, words):
+        (self.theirs / "file").write_text(words)
+        self.git(self.theirs, "add", "-A")
+        self.git(self.theirs, "commit", "-qm", words)
+
+    def run_it(self, what):
+        p = subprocess.run([sys.executable, str(self.mine / "scripts" / "update.py"), what], capture_output=True, text=True, env=self.env)
+        return p.returncode, [json.loads(line) for line in p.stdout.splitlines()]
+
+    def test_check_and_apply(self):
+        self.assertEqual(self.run_it("check")[1][0]["new"], [])
+        self.commit("something better")
+        old = self.git(self.mine, "rev-parse", "HEAD")
+        self.assertEqual(self.run_it("check")[1][0]["new"], ["something better"])
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), old)  # looking changes nothing
+        if not Path("/bin/zsh").exists():
+            return
+        code, said = self.run_it("apply")
+        self.assertEqual((code, said[-1].get("done")), (0, True), said)
+        self.assertTrue((self.mine / "installed").exists())
+        self.assertEqual((self.mine / "file").read_text(), "something better")
+
+    def test_a_changed_copy_is_left_alone(self):
+        self.commit("something better")
+        (self.mine / "file").write_text("my own")
+        code, said = self.run_it("apply")
+        self.assertEqual(code, 1)
+        self.assertIn("changes of its own", said[-1]["error"])
+        self.assertEqual((self.mine / "file").read_text(), "my own")
+
+    def test_a_copy_that_went_its_own_way_is_left_alone(self):
+        (self.mine / "file").write_text("my own")
+        self.git(self.mine, "commit", "-qam", "mine")
+        mine = self.git(self.mine, "rev-parse", "HEAD")
+        self.commit("something better")
+        self.assertEqual(self.run_it("apply")[0], 1)
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), mine)
+
+    def test_a_failed_install_says_so(self):
+        if not Path("/bin/zsh").exists():
+            self.skipTest("no zsh")
+        (self.theirs / "install.sh").write_text("#!/bin/zsh\nprint 'no room on the disk'\nexit 1\n")
+        self.commit("broken")
+        code, said = self.run_it("apply")
+        self.assertEqual(code, 1)
+        self.assertIn("no room on the disk", said[-1]["error"])
+
+
 class Memory(unittest.TestCase):
     def setUp(self):
         memory.FILE.unlink(missing_ok=True)
@@ -342,9 +470,10 @@ class Service(unittest.TestCase):
 
     def test_not_for_web_pages(self):
         for headers in ({"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Tailscale_User_Login": "someone@else"}):
-            for path in ("/memory", "/todos", "/status", "/preferences"):
+            for path in ("/memory", "/todos", "/status", "/preferences", "/model"):
                 self.assertEqual(self.ask(path, **headers)[0], 403, (path, headers))
-            self.assertEqual(self.ask("/memory", {"remember": "x"}, **headers)[0], 403)
+            for path, body in (("/memory", {"remember": "x"}), ("/speaker", {}), ("/update", {"look": True}), ("/connections/web", {"enabled": True})):
+                self.assertEqual(self.ask(path, body, **headers)[0], 403, path)
         self.assertEqual(memory.facts(), [f for f in memory.facts() if f != "x"])
 
     def test_not_for_pictures_on_web_pages(self):

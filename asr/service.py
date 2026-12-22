@@ -14,7 +14,8 @@ Meetings (the Righthand app records <session>/mic.pcm and system.pcm: raw int16 
 GET /status
 
 Final notes go to MEETINGS_DIR as "<YYYY-MM-DD HHMM> <App> - <title>.md": summary, decisions and action items
-from the local LLM (127.0.0.1:8750), then the timestamped transcript (Me = your mic, Others = system audio).
+from the local LLM (127.0.0.1:8750), then the timestamped transcript (Me = your mic, Others = system audio, or
+Speaker 1, Speaker 2 ... where several people were heard there: speakers.py).
 """
 from __future__ import annotations
 
@@ -42,6 +43,9 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 import soundfile as sf
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+import speakers  # noqa: E402
+
 PORT = int(os.environ.get("RIGHTHAND_ASR_PORT", "8752"))
 LLM_URL = os.environ.get("RIGHTHAND_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
 AGENT_URL = os.environ.get("RIGHTHAND_AGENT_URL", "http://127.0.0.1:8753")  # LLM + tools (GitHub, past meetings)
@@ -49,6 +53,8 @@ ASR_MODEL = os.environ.get("RIGHTHAND_ASR_MODEL", "mlx-community/Qwen3-ASR-1.7B-
 BATCH_ASR_MODEL = os.environ.get("RIGHTHAND_BATCH_ASR_MODEL", "")  # a folder holding whisper-large-v3-turbo for MLX; the installer sets it
 BATCH_SCRIPT = Path(__file__).resolve().with_name("batch_mlx.py")
 BATCH_TIMEOUT_S = int(os.environ.get("RIGHTHAND_BATCH_TIMEOUT_S", "3600"))
+SPEAKER_MODEL = os.environ.get("RIGHTHAND_SPEAKER_MODEL", "mlx-community/Nemotron-3-Diarization")  # "" turns telling speakers apart off
+SPEAKER_TIMEOUT_S = 600
 VAD_MODEL = "mlx-community/silero-vad"
 MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
 CONFIG_DIR = Path.home() / ".config" / "righthand"
@@ -784,10 +790,17 @@ live: Live | None = None
 
 # ---------------------------------------------------------------------------------------------- final notes
 
-SUMMARY_PROMPT = """You turn a meeting transcript into notes. "Me" is the owner of these notes (__OWNER__); "Others" is \
+ONE_VOICE = """"Others" is \
 everyone else on the call (the transcript cannot tell remote speakers apart, so infer names from context when people \
-are addressed by name, otherwise say "they"). The speakers mix Arabic and English; the transcript is automatic, so \
-expect occasional misspellings and English terms written in Arabic letters, and go by the meaning. Write the notes in English.
+are addressed by name, otherwise say "they")."""
+SEVERAL_VOICES = """the \
+other people on the call were told apart by their voices: Speaker 1, Speaker 2 and so on, or a name where the \
+conversation showed whose voice it is ("Others" is a voice that could not be told). Refer to them as the transcript \
+does, in the owner of an action item too. Someone who is only spoken of, or asked to do something, by name keeps that \
+name; never guess which name belongs to which Speaker."""
+SUMMARY_PROMPT = """You turn a meeting transcript into notes. "Me" is the owner of these notes (__OWNER__); """ + ONE_VOICE + """ \
+The speakers mix Arabic and English; the transcript is automatic, so expect occasional misspellings and English \
+terms written in Arabic letters, and go by the meaning. Write the notes in English.
 
 Reply in Markdown with exactly these parts:
 TITLE: <a 3-8 word title, no quotes>
@@ -804,20 +817,25 @@ Write in English. Keep names, numbers and product names exactly as said. Ignore 
 only record decisions, action items and facts clearly supported by the transcript. Do not invent anything not in the transcript."""
 
 
-def summarize(transcript: str, app: str) -> tuple[str, str]:
+def summarize(transcript: str, app: str, told_apart: bool = False) -> tuple[str, str]:
     body = transcript
+    prompt = SUMMARY_PROMPT.replace(ONE_VOICE, SEVERAL_VOICES) if told_apart else SUMMARY_PROMPT
     if len(body) > SUMMARY_MAX_CHARS:
         half = SUMMARY_MAX_CHARS // 2
         body = body[:half] + "\n\n[... middle of long transcript omitted for length ...]\n\n" + body[-half:]
     out = llm([
-        {"role": "system", "content": SUMMARY_PROMPT.replace("__OWNER__", OWNER)},
+        {"role": "system", "content": prompt.replace("__OWNER__", OWNER)},
         {"role": "user", "content": f"Meeting app: {app}\n\nTranscript:\n\n{body}"},
     ], max_tokens=2000, temperature=0.2)
     title = "Meeting"
-    m = re.search(r"^\s*TITLE:\s*(.+)$", out, flags=re.M)
+    m = re.search(r"^\s*TITLE:\s*(.+)$", out, flags=re.M) or re.match(r"\s*# (.+)$", out, flags=re.M)  # some write it as a heading
     if m:
         title = m.group(1).strip().strip('"*# ')[:80]
         out = (out[:m.start()] + out[m.end():]).strip()
+    if told_apart:  # "Me (Ingrid): ..." becomes "Me: ...", or the to-do list does not know whose it is. Of "Tom (Speaker 2)",
+        # a guess, "Speaker 2" is kept.
+        out = re.sub(r"^(\s*- \[ \] \**)([^:*()\n]{1,40}?) \(([^)\n]*)\)(\**:)",
+                     lambda m: m[1] + (m[3] if m[3].startswith("Speaker ") else m[2]) + m[4], out, flags=re.M)
     return title, out
 
 
@@ -845,7 +863,49 @@ def track_duration_s(p: Path | None) -> float:
         return 0.0
 
 
-def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None) -> tuple[list[Seg], list[Seg], dict]:
+def find_speakers(sys_path: Path | None) -> list[list]:
+    """Who spoke when in the system track, from speakers.py in a subprocess of its own (for the same reasons as the
+    transcription below). [] unless two or more people clearly spoke, and after any failure: the notes then say
+    "Others", as they do without the model."""
+    if not SPEAKER_MODEL or sys_path is None:
+        return []
+    try:
+        proc = subprocess.run([sys.executable, "-I", speakers.__file__, str(sys_path), "--model", SPEAKER_MODEL],
+                              env={**os.environ, "HF_HUB_OFFLINE": "1"}, capture_output=True, text=True,
+                              timeout=SPEAKER_TIMEOUT_S, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or "").strip()[-300:] or f"exit {proc.returncode}")
+        spans = json.loads(proc.stdout)["spans"]
+        return spans if speakers.people(spans) else []
+    except Exception as e:  # noqa: BLE001
+        log(f"speakers not told apart: {e}")
+        return []
+
+
+def tell_apart(others: list[dict], spans: list[list]) -> list[Seg]:
+    """The others' part of the transcript, with who said it as far as the spans tell."""
+    try:
+        labelled = speakers.label(others, spans)
+    except Exception as e:  # noqa: BLE001
+        log(f"speakers not told apart: {e}")
+        labelled = speakers.label(others, [])
+    return [Seg(s["who"], float(s["start"]), float(s["end"]), str(s["text"])) for s in labelled]
+
+
+def name_speakers(segs: list[Seg]) -> int:
+    """Put a name in place of "Speaker 2" where the conversation gives it away. How many were named."""
+    try:
+        found = speakers.names([asdict(s) for s in segs], OWNER, lambda rules, cases: llm(
+            [{"role": "system", "content": rules}, {"role": "user", "content": cases}], max_tokens=100, timeout=180, temperature=0))
+    except Exception as e:  # noqa: BLE001
+        log(f"speakers not named: {e}")
+        return 0
+    for s in segs:
+        s.who = found.get(s.who, s.who)
+    return len(found)
+
+
+def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans: list[list]) -> tuple[list[Seg], list[Seg], dict]:
     """Run local MLX Whisper large-v3-turbo in a dedicated subprocess so Metal state stays isolated
     from the live Qwen3-ASR worker and GPU/RAM memory is released immediately when transcription ends."""
     cmd = [
@@ -863,6 +923,8 @@ def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None) -> tu
         cmd += ["--mic", str(mic_path)]
     if sys_path is not None:
         cmd += ["--system", str(sys_path)]
+    if spans:
+        cmd += ["--system-word-times"]
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONUNBUFFERED": "1"}
     proc = subprocess.run(
         cmd,
@@ -874,10 +936,13 @@ def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None) -> tu
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()[-800:]
+        if spans:
+            log(f"speakers not told apart: batch_mlx failed while timing the words: {err[-300:]}")
+            return transcribe_meeting_batch(mic_path, sys_path, [])
         raise RuntimeError(f"batch_mlx exited {proc.returncode}: {err}")
     data = json.loads(proc.stdout)
     me = [Seg("Me", float(s["start"]), float(s["end"]), str(s["text"])) for s in data.get("me", [])]
-    others = [Seg("Others", float(s["start"]), float(s["end"]), str(s["text"])) for s in data.get("others", [])]
+    others = tell_apart(data.get("others", []), spans)
     return me, others, data
 
 
@@ -903,9 +968,10 @@ def process_meeting(session: Path) -> Path | None:
         _write_skipped_done(session, "no_speech")
         return None
 
+    spans = find_speakers(sys_path)
     use_mlx_batch = Path(BATCH_ASR_MODEL).is_dir() and BATCH_SCRIPT.is_file()
     if use_mlx_batch:
-        me, others, info = transcribe_meeting_batch(mic_path, sys_path)
+        me, others, info = transcribe_meeting_batch(mic_path, sys_path, spans)
         lang = info.get("language", "?")
         stats = info.get("stats", {})
         log(f"{session.name}: batch_mlx ({lang}) Me={len(me)} Others={len(others)} "
@@ -917,6 +983,7 @@ def process_meeting(session: Path) -> Path | None:
         me = [s for s in (transcribe_track(tracks["Me"], "Me") if "Me" in tracks else []) if not is_echo(s, others)]
         if me or others:
             restore_english(me + others)
+        others = tell_apart([asdict(s) for s in others], spans)
         log(f"{session.name}: legacy transcribed {duration / 60:.1f} min in {time.time() - t0:.0f}s")
 
     all_segs = me + others
@@ -926,6 +993,9 @@ def process_meeting(session: Path) -> Path | None:
         _write_skipped_done(session, "no_speech")
         return None
 
+    told_apart = len({s.who for s in others} - {"Others"})
+    if told_apart:
+        log(f"{session.name}: {told_apart} other speakers told apart, {name_speakers(all_segs)} of them named")
     transcript = build_transcript(
         all_segs,
         markdown=True,
@@ -935,7 +1005,7 @@ def process_meeting(session: Path) -> Path | None:
 
     title, notes = "Meeting", ""
     try:
-        title, notes = summarize(transcript, app)
+        title, notes = summarize(transcript, app, told_apart=bool(told_apart))
     except Exception as e:  # noqa: BLE001
         notes = f"_Summary unavailable (local LLM error: {e}). Re-run later: `bin/righthand-reprocess '{session}'`._"
         log(f"{session.name}: summary failed: {e}")

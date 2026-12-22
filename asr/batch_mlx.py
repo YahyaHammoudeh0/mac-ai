@@ -582,6 +582,39 @@ def filter_echo_segments(
     return kept, dropped
 
 
+def word_times(model, chunk: np.ndarray, segments: list[dict[str, Any]], language: str | None) -> list[list]:
+    """When each word of the finished segments was said: for each segment, [[start, end, word], ...] in the chunk's time.
+
+    Worked out after the text is final. Whisper's own `word_timestamps` also decides from it where to listen next,
+    which changes the text, and telling speakers apart must not change what the notes say was said.
+    """
+    from mlx_audio.stt.models.whisper.audio import HOP_LENGTH, N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+    from mlx_audio.stt.models.whisper.timing import add_word_timestamps
+
+    out: list[list] = [[] for _ in segments]
+    windows: dict[int, list[int]] = {}
+    for i, seg in enumerate(segments):
+        if seg.get("tokens"):
+            windows.setdefault(int(seg["seek"]), []).append(i)
+    mel = log_mel_spectrogram(chunk, n_mels=model.dims.n_mels, padding=N_SAMPLES)
+    tokenizer = model.get_tokenizer(language=language, task="transcribe")
+    said_until = 0.0
+    for seek, idxs in sorted(windows.items()):
+        copies = [dict(segments[i]) for i in idxs]  # the call below moves their start and end
+        add_word_timestamps(
+            segments=copies,
+            model=model,
+            tokenizer=tokenizer,
+            mel=pad_or_trim(mel[seek : seek + N_FRAMES], N_FRAMES, axis=-2).astype(model.dtype),
+            num_frames=min(N_FRAMES, len(chunk) // HOP_LENGTH - seek),
+            last_speech_timestamp=said_until,
+        )
+        said_until = float(copies[-1]["end"])
+        for i, c in zip(idxs, copies):
+            out[i] = [[float(w["start"]), float(w["end"]), w["word"]] for w in c.get("words", [])]
+    return out
+
+
 def transcribe_track(
     audio: np.ndarray,
     model,
@@ -591,6 +624,7 @@ def transcribe_track(
     initial_prompt: str | None = None,
     word_timestamps: bool = False,
     who: str | None = None,
+    when: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Chunk an audio track into speech regions and transcribe each with MLX Whisper."""
     t0 = time.time()
@@ -615,7 +649,13 @@ def transcribe_track(
             initial_prompt=initial_prompt,
             verbose=None,
         )
-        for seg in result.segments or []:
+        words: list[list] = []
+        if when and result.segments:
+            try:
+                words = word_times(model, chunk, result.segments, language)
+            except Exception as exc:  # noqa: BLE001  the text matters more than when each word was said
+                print(f"no word times at {a:.0f}s: {exc}", file=sys.stderr)
+        for n, seg in enumerate(result.segments or []):
             text = " ".join(str(seg.get("text", "")).split())
             if not text:
                 continue
@@ -633,6 +673,8 @@ def transcribe_track(
             }
             if who is not None:
                 item["who"] = who
+            if n < len(words) and words[n]:
+                item["words"] = [[round(a + s, 2), round(a + e, 2), w] for s, e, w in words[n]]
             raw_segs.append(item)
 
     cleaned = clean_segments(raw_segs)
@@ -656,8 +698,13 @@ def transcribe_session(
     model_path: str | Path = MODEL_DIR,
     initial_prompt: str | None = None,
     word_timestamps: bool = False,
+    system_word_times: bool = False,
 ) -> dict[str, Any]:
-    """Transcribe a paired (mic + system) meeting session end-to-end."""
+    """Transcribe a paired (mic + system) meeting session end-to-end.
+
+    `system_word_times` adds "words" to the segments of the others: speakers.py needs them to split a segment in
+    which one person stops and another begins.
+    """
     t_total = time.time()
     t_load = time.time()
     if model is None:
@@ -689,6 +736,7 @@ def transcribe_session(
             initial_prompt=initial_prompt,
             word_timestamps=word_timestamps,
             who="Others",
+            when=system_word_times,
         )
 
     me_segs: list[dict[str, Any]] = []
@@ -715,8 +763,9 @@ def transcribe_session(
     # Strip internal diagnostic metrics from final segment dicts unless needed? Keep minimal clean fields
     def _public_seg(s: dict[str, Any]) -> dict[str, Any]:
         out = {"start": s["start"], "end": s["end"], "text": s["text"]}
-        if "who" in s:
-            out["who"] = s["who"]
+        for k in ("who", "words"):
+            if k in s:
+                out[k] = s[k]
         return out
 
     me_pub = [_public_seg(s) for s in me_segs]
@@ -757,6 +806,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Local combined MLX Whisper model directory")
     ap.add_argument("--prompt", default=None, help="Optional short initial prompt")
     ap.add_argument("--words", action="store_true", help="Compute word timestamps")
+    ap.add_argument("--system-word-times", action="store_true",
+                    help="Say when each word of the system track was said, without changing its text")
     ap.add_argument("--json-out", default=None, help="Write JSON output to path (or '-' for stdout)")
     args = ap.parse_args(argv)
 
@@ -783,6 +834,7 @@ def main(argv: list[str] | None = None) -> int:
                 model_path=args.model,
                 initial_prompt=args.prompt,
                 word_timestamps=args.words,
+                system_word_times=args.system_word_times,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"batch_mlx FAILED: {exc}", file=sys.stderr)

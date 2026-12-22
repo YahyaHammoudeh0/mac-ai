@@ -1,9 +1,10 @@
 # righthand: platform=darwin role=hub
-"""What Righthand is connected to, for the Connections section of Settings: GitHub, note folders, what the meeting
+"""What Righthand is connected to, for the Connections section of Settings: GitHub, note folders, the web, what the meeting
 copilot may read, whether the profile is filled in, and browsers that have page scripts switched off.
 Everything here can be done from the app; nobody should need a terminal or a config file for it."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -179,6 +180,47 @@ def copilot_change(sources: dict) -> dict[str, bool]:
     return now
 
 
+def plan_bridge():
+    """llm/plan_bridge.py as a module. It knows which Claude Code to run, under which of its sign-ins and with what
+    environment; whatever else runs Claude Code for him asks it, so that nothing is ever done on another account."""
+    if "righthand_plan_bridge" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("righthand_plan_bridge", Path(__file__).resolve().parent.parent / "llm" / "plan_bridge.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["righthand_plan_bridge"] = mod
+    return sys.modules["righthand_plan_bridge"]
+
+
+# Why there is no web lookup with the other models. (A key could do it, but Anthropic bills each search on top, and what
+# a lookup costs would be missing from the amount Settings shows: the adapter counts that, in a process of its own.)
+NO_WEB = {"": "Looking things up on the web needs Ask Righthand to run on a Claude subscription (Settings > Model).",
+          "anthropic-key": "Looking things up on the web is not built for an Anthropic API key yet, only for a Claude subscription.",
+          "codex": "Looking things up on the web is not built for ChatGPT yet, only for a Claude subscription."}
+
+
+def web(assistant: dict | None = None) -> dict:
+    """Can questions be looked up on the web (agent/tools/web.py), and does he want that? On until he says otherwise
+    where the assistant already runs on his Claude plan: what he asks goes to Anthropic there anyway. Elsewhere it
+    cannot be on. assistant: what _assistant() found, to tell whether Claude Code is signed in."""
+    via = os.environ.get("RIGHTHAND_ASSISTANT_VIA", "").strip().lower()
+    why = "" if via == "claude-code" else NO_WEB.get(via, NO_WEB[""])
+    if not why and not Path(plan_bridge().BIN).exists():
+        why = "Claude Code was not found on this Mac."
+    if not why and assistant and assistant.get("up") and not assistant.get("key", True):
+        why = "Claude Code is not signed in on this Mac."
+    return {"available": not why, "enabled": bool(core.config().get("web_enabled", via == "claude-code")), "why": why}
+
+
+def web_change(enabled: bool) -> dict:
+    """Turn looking things up on the web on or off; the tool comes and goes at once."""
+    core.save_config({"web_enabled": bool(enabled)})
+    if enabled:
+        reload_tools()
+    else:
+        core.unload_tools("web")
+    return web()
+
+
 def reload_tools() -> int:
     """Load tool files that were off because their source was not set up (see core.NotConfigured)."""
     before = len(core.TOOLS)
@@ -222,9 +264,10 @@ def status() -> dict:
             if time.time() - at < 3600:
                 browsers.append({"app": gui.JS_BROWSERS.get(bundle, bundle), "scripts": "off"})
     loaded = {t.group for t in core.TOOLS.values()}
+    assistant = _assistant()
     return {"github": {**_github(), "tools": "github" in loaded},
             "notes": {**_notes(), "tools": "notes" in loaded},
             "copilot": copilot_sources(),
             "profile": {"filled": bool(profile) and len(profile) > 40
                         and not any(p in profile for p in ("(say here who you are", "(Add a line or two"))},
-            "browsers": browsers, "assistant": _assistant()}
+            "browsers": browsers, "assistant": assistant, "web": web(assistant)}

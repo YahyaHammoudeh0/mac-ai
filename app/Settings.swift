@@ -82,6 +82,9 @@ final class SettingsModel: ObservableObject {
     @Published var ghError = ""
     @Published var noteFolders: [(path: String, source: String, notes: Int, missing: Bool)] = []
     @Published var copilot: [String: Bool] = [:]
+    @Published var webAvailable = false
+    @Published var webOn = false
+    @Published var webWhy = ""
     @Published var profileFilled = true
     @Published var scriptsOff: [String] = []
     @Published var agentUp = true
@@ -141,6 +144,10 @@ final class SettingsModel: ObservableObject {
                      missing: $0["missing"] as? Bool ?? false)
                 }
                 self.copilot = obj["copilot"] as? [String: Bool] ?? [:]
+                let web = obj["web"] as? [String: Any] ?? [:]
+                self.webAvailable = web["available"] as? Bool ?? false
+                self.webOn = web["enabled"] as? Bool ?? false
+                self.webWhy = web["why"] as? String ?? "The assistant service is not answering."
                 self.profileFilled = (obj["profile"] as? [String: Any])?["filled"] as? Bool ?? true
                 self.scriptsOff = (obj["browsers"] as? [[String: Any]] ?? []).compactMap { $0["app"] as? String }
                 let a = obj["assistant"] as? [String: Any] ?? [:]
@@ -230,6 +237,7 @@ final class SettingsModel: ObservableObject {
     }
 
     func removeNotesFolder(_ path: String) { agentPost("connections/notes", ["remove": path]) }
+    func setWeb(_ on: Bool) { webOn = on; agentPost("connections/web", ["enabled": on]) }
     func setCopilot(_ source: String, _ on: Bool) { copilot[source] = on; agentPost("connections/copilot", ["sources": [source: on]]) }
 
     func refresh() {
@@ -267,6 +275,7 @@ final class SettingsModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var m: SettingsModel
     @ObservedObject var health = Health.shared
+    @ObservedObject var updates = Updates.shared
     var onSetup: () -> Void = {}
     @AppStorage("autoRecord") var autoRecord = true
     @AppStorage("showCopilot") var showCopilot = true
@@ -301,6 +310,7 @@ struct SettingsView: View {
             }
         }
         .task(id: m.pane) {  // what only one pane shows is read when that pane is opened
+            if m.pane == .general { updates.check(look: false) }
             if m.pane == .you { m.refreshYou() }
             if m.pane == .meetings { m.refreshRecordings() }
         }
@@ -352,6 +362,20 @@ struct SettingsView: View {
         }
         Section {
             Toggle("Open at login", isOn: Binding(get: { m.openAtLogin }, set: { m.setLogin($0) }))
+            LabeledContent {
+                if updates.busy { ProgressView().controlSize(.small) }
+                else if updates.new.isEmpty { Button("Check for Updates") { updates.check(look: true) } }
+                else { Button("Update") { updates.update() }.buttonStyle(.borderedProminent).disabled(health.recording()) }
+            } label: {
+                Text(updates.version.isEmpty ? "Version" : "Version \(updates.version)")
+                if updates.busy { Text(updates.step) }
+                else if !updates.error.isEmpty { Text(updates.error).foregroundStyle(.orange) }
+                else if !updates.new.isEmpty {
+                    Text("Newer: " + updates.new.prefix(4).joined(separator: "; ") + (updates.new.count > 4 ? "; and \(updates.new.count - 4) more" : ""))
+                    Text(health.recording() ? "Update after the call: Righthand starts again for it." : "It is fetched from GitHub, built on this Mac, and Righthand starts again. A few minutes.")
+                } else if updates.checked { Text("This is the newest.") }
+                else { Text("Righthand never looks by itself.") }
+            }
         }
     }
 
@@ -491,6 +515,14 @@ struct SettingsView: View {
                                            : "Lets Righthand read your open pull requests and issues and your repositories' documentation, for meetings and questions. It never writes.")
                     }
                 }
+        }
+        Section("Web") {
+            Toggle(isOn: Binding(get: { m.webAvailable && m.webOn }, set: { m.setWeb($0) })) {
+                Text("Look things up on the web")
+                Text(m.webAvailable ? "For what may have changed: versions, prices, news. Only the question is sent, through your Claude plan, and no page is opened. Off: it can still use your browser on screen."
+                                    : m.webWhy)
+            }
+            .disabled(!m.webAvailable)
         }
         Section("Notes") {
                 // Notes

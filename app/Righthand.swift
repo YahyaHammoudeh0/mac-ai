@@ -449,6 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let settings = SettingsWindow()
     let setup = SetupWindow()
     let todos = TodosWindow()
+    let meetings = MeetingsWindow()
     let health = Health.shared
     let ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     var dictated: [String] = []     // the last few dictations, in memory only: what was said is never lost to a wrong click
@@ -498,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settings.onSetup = { [weak self] in self?.openSetup() }
         setup.onTry = { [weak self] in self?.summon() }
+        todos.onOpen = { [weak self] in self?.meetings.show(note: $0) }
         health.recording = { [weak self] in self?.meeting != nil }
         // Stopped from outside (an update, a restart, logging out): a recording in progress is closed properly first,
         // so that its notes get written.
@@ -570,6 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.island.openAssistant(); self.assistant.ask(q)
         }
         dnc.addObserver(forName: .init("app.righthand.openTodos"), object: nil, queue: .main) { [weak self] _ in self?.openTodos() }
+        dnc.addObserver(forName: .init("app.righthand.openMeetings"), object: nil, queue: .main) { [weak self] n in self?.meetings.show(note: n.object as? String) }
         dnc.addObserver(forName: .init("app.righthand.restart"), object: nil, queue: .main) { [weak self] n in
             if let label = n.object as? String, ["speech", "agent", "llm", "assistant"].contains(label) { self?.health.restart("app.righthand.\(label)") }
         }
@@ -652,7 +655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mine = todos.model.openMine
         item(mine > 0 ? "To-Dos from Meetings (\(mine))…" : "To-Dos from Meetings…", #selector(openTodos), symbol: "checklist")
         todos.model.load()  // so the number is right the next time the menu opens
-        item("Open Meetings Folder", #selector(openMeetings), symbol: "folder")
+        item("Meetings…", #selector(openMeetings), symbol: "person.2.wave.2")
         item("Settings…", #selector(openSettings), symbol: "gearshape", key: ",")
         menu.addItem(.separator())
         item("Quit Righthand", #selector(quit), key: "q")
@@ -674,7 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dictated = Array(([text] + dictated).prefix(10))
     }
     @objc func summon() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.island.toggleAssistant() } }
-    @objc func openMeetings() { NSWorkspace.shared.open(MEETINGS_DIR) }
+    @objc func openMeetings() { meetings.show() }
     @objc func quit() { meeting?.stop(); NSApp.terminate(nil) }
     @objc func ignoreCurrent() {
         guard let m = meeting else { return }
@@ -969,14 +972,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func notify(_ title: String, _ body: String, open path: String? = nil) {
         let c = UNMutableNotificationContent(); c.title = title; c.body = body
-        if let path { c.userInfo = ["open": path] }
+        if let path { c.userInfo = ["open": path] }  // a meeting's note: clicking it opens the Meetings window there
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 }
 
 final class NotificationOpener: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        if let p = r.notification.request.content.userInfo["open"] as? String { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        if let p = r.notification.request.content.userInfo["open"] as? String { DispatchQueue.main.async { Main.delegate.meetings.show(note: p) } }
         done()
     }
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {

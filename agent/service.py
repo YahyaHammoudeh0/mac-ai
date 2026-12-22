@@ -20,6 +20,8 @@ hub  (default, on the Mac with the LLM), 127.0.0.1:8753. Other devices reach it 
   GET  /todos[?days=30][&all=1]; POST /todos {"id", "state": done|dropped|open}    action items of the meeting notes
   GET  /memory; POST /memory {"remember"} or {"forget"}    what it was told to remember (from this Mac only)
   GET  /model                                              which model is in use, and what the others need (this Mac only)
+  POST /speaker {"note", "from", "to"}                    says who "Speaker 2" of a meeting note is (this Mac only)
+  POST /update {"look": bool}                              this version, and with look what a newer one brings (this Mac only)
   GET  /preferences; POST /preferences {"audio_days"}      how long meeting sound is kept (from this Mac only)
   GET  /events?since=<unix time>                           finished meeting notes since then (for another system)
   GET  /node/install.sh, /node/files/<path>                installer for a node on another device
@@ -238,15 +240,15 @@ def preferences() -> dict:
     return {"audio_days": core.config().get("audio_days") or 0, "audio_bytes": size}
 
 
-def model_choice() -> tuple[int, dict]:
-    """Which model is in use and what the others need, for Settings > Model (scripts/model.py status; reading only).
-    A process of its own, as scripts/model.py is one of the installer's scripts and not part of this service."""
+def script(name: str, *args: str, seconds: int = 35) -> tuple[int, dict]:
+    """What one of the installer's scripts says, for Settings (reading only: what changes something is a job of its
+    own that the app starts, see app/Job.swift). A process of its own, as those scripts are not part of this service."""
     try:
-        p = subprocess.run([sys.executable, "-I", str(HERE.parent / "scripts" / "model.py"), "status"], capture_output=True, text=True, timeout=35)
+        p = subprocess.run([sys.executable, "-I", str(HERE.parent / "scripts" / name), *args], capture_output=True, text=True, timeout=seconds)
         return 200, json.loads(p.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        core.log(f"model status: {type(e).__name__}")
-        return 502, {"error": "Which model is in use could not be read. In Terminal, righthand doctor says more."}
+        core.log(f"{name} {' '.join(args)}: {type(e).__name__}")
+        return 502, {"error": "That could not be read. In Terminal, righthand doctor says more."}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -345,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
             import todos
             q = parse_qs(urlparse(self.path).query)
             days = int(q.get("days", ["0"])[0] or 0) if q.get("days", ["0"])[0].isdigit() else 0
-            keep = ("id", "text", "who", "mine", "due", "state", "day", "meeting", "note")
+            keep = ("id", "text", "who", "mine", "due", "state", "day", "meeting", "note", "line")
             return self._json(200, {"owner": core.owner(), "todos": [{k: t[k] for k in keep} for t in todos.items(
                 days, tuple(todos.STATES) if q.get("all") == ["1"] else ("open",))]})
         if path == "/memory" and self._remote_ip() is None:
@@ -354,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/preferences" and self._remote_ip() is None:
             return self._json(200, preferences())
         if path == "/model" and self._remote_ip() is None:
-            return self._json(*model_choice())
+            return self._json(*script("model.py", "status"))
         if path == "/nodes":
             return self._json(200, [{"name": n, "label": d["label"], "online": d["online"], "tools": len(d["tools"])}
                                     for n, d in core.NODES.items()])
@@ -433,6 +435,11 @@ class Handler(BaseHTTPRequestHandler):
                 import todos
                 t = todos.mark(str(body.get("id", "")), str(body.get("state") or "done"))
                 return self._json(200, {"id": t["id"], "state": t["state"]})
+            if path == "/speaker" and self._remote_ip() is None:
+                import todos
+                return self._json(200, {"changed": todos.name_speaker(str(body.get("note", "")), str(body.get("from", "")), str(body.get("to", "")))})
+            if path == "/update" and self._remote_ip() is None:  # says what there is; updating is not possible from here
+                return self._json(*script("update.py", "check" if body.get("look") else "version", seconds=50))
             if path == "/memory" and self._remote_ip() is None:  # from this Mac only, as the settings below
                 import memory
                 said = memory.forget(str(body["forget"])) if body.get("forget") else memory.remember(str(body.get("remember") or ""))
@@ -452,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, connections.notes_change(str(body.get("add") or ""), str(body.get("remove") or "")))
                 if path == "/connections/copilot":
                     return self._json(200, connections.copilot_change(body.get("sources") or {}))
+                if path == "/connections/web":
+                    return self._json(200, connections.web_change(bool(body.get("enabled"))))
                 if path == "/connections/reload":
                     return self._json(200, {"added": connections.reload_tools()})
             if path == "/confirm":

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import socket
+import subprocess
 from pathlib import Path
 
 from core import tool
 
 MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
+POST = Path(__file__).resolve().parents[2] / "bin" / "righthand-post"
 
 
 def _notes() -> list[Path]:
@@ -75,17 +78,29 @@ def meeting_live() -> str:
     return "\n".join(out)
 
 
+def _in_window(note: Path) -> bool:
+    """Shows a note in Righthand's Meetings window. False when the app is not running: nobody would hear of it."""
+    try:
+        socket.create_connection(("127.0.0.1", 8756), timeout=1).close()  # app/Hands.swift
+        subprocess.run([str(POST), "app.righthand.openMeetings", note.name], check=True, timeout=10)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 @tool(group="meetings", action=True, description=(
-    "Open one meeting's notes file on screen, in the app that opens Markdown files (or reveal it in Finder with reveal=true). "
-    "Use when he asks to open or show a meeting's notes."),
+    "Open one meeting on screen, in Righthand's Meetings window: its notes, its transcript and its sound. "
+    "Use when he asks to open or show a meeting or its notes."),
       params={"name": {"type": "string", "description": "Meeting name from meetings_list or meetings_search (or part of it)"},
-              "reveal": {"type": "boolean", "description": "Show the file in Finder instead of opening it"}},
+              "file": {"type": "string", "enum": ["open", "reveal"], "description": "Only when he asks for the file itself: open it in the default app for Markdown files, or reveal it in Finder"}},
       required=["name"])
-def meetings_open(name: str, reveal: bool = False) -> str:
-    import subprocess
+def meetings_open(name: str, file: str = "") -> str:
     want = name.lower().removesuffix(".md")
     for p in _notes():
         if want in p.stem.lower():
+            if not file and _in_window(p):
+                return f"Opened {p.stem} in Righthand's Meetings window."
+            reveal = file == "reveal"
             subprocess.run(["/usr/bin/open", *(["-R"] if reveal else []), str(p)], check=True, timeout=15)
             return (f"{'Revealed' if reveal else 'Opened'} {p.name}. Meeting notes are plain files in {p.parent}, not in an "
                     "Obsidian vault, so it opened in this Mac's default app for Markdown files; say so if Obsidian was asked for.")

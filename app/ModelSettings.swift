@@ -116,10 +116,7 @@ final class ModelChoice: ObservableObject {
     /// whether they are signed in. Just after a change that service is starting again, so it is tried for a while.
     func load(tries: Int = 1) {
         guard !busy, !loading else { return }
-        if !loaded, Self.applying {  // begun by an earlier copy of the app
-            busy = true; step = "Applying"; finished = false; error = ""; follow(Self.said)
-            return
-        }
+        if !loaded, job.running { follow(); return }  // begun by an earlier copy of the app
         guard Self.service != nil else { unavailable = "Righthand is not set up on this Mac yet: run ./install.sh in its folder."; return }
         loading = true
         var req = URLRequest(url: AGENT.appendingPathComponent("model"))
@@ -162,53 +159,7 @@ final class ModelChoice: ObservableObject {
         loaded = true
     }
 
-    // Applying a choice restarts the services, the assistant among them, so none of them can do it. It is a job of its
-    // own under launchd, with the services' Python; what it says goes to a file, which is read here as it grows.
-    static let job = "app.righthand.settings"
-    static var jobTarget: String { "\(LoginAgent.domain)/\(job)" }
-    static let said = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Righthand/settings.log")
-    static var applying: Bool { LoginAgent.launchctl(["print", jobTarget]).contains("\tpid = ") }
-
-    private func start(_ args: [String]) -> URL? {
-        guard let service = Self.service else { return nil }
-        if Self.applying { return Self.said }  // one is still being applied: follow that one, never cut it short
-        let folder = Self.said.deletingLastPathComponent(), said = Self.said, plist = folder.appendingPathComponent("settings.plist")
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: said.path, contents: Data(), attributes: [.posixPermissions: 0o600])
-        let what: [String: Any] = ["Label": Self.job, "ProgramArguments": [service.python, "-I", service.script] + args,
-                                   "RunAtLoad": true, "StandardOutPath": said.path, "StandardErrorPath": "/dev/null", "ProcessType": "Interactive",
-                                   "EnvironmentVariables": ["PYTHONUNBUFFERED": "1", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]]
-        guard (what as NSDictionary).write(to: plist, atomically: true) else { return nil }
-        _ = LoginAgent.launchctl(["bootout", Self.jobTarget])
-        _ = LoginAgent.launchctl(["bootstrap", LoginAgent.domain, plist.path])
-        return LoginAgent.launchctl(["print", Self.jobTarget]).isEmpty ? nil : said
-    }
-
-    /// Follows the job's words until it has ended.
-    private func follow(_ said: URL) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var at = 0, rest = Data(), quiet = 0
-            func read() {
-                guard let h = try? FileHandle(forReadingFrom: said) else { return }
-                defer { try? h.close() }
-                try? h.seek(toOffset: UInt64(at))
-                guard let d = try? h.readToEnd(), !d.isEmpty else { return }
-                at += d.count; rest.append(d)
-                while let nl = rest.firstIndex(of: 10) {
-                    let one = rest.subdata(in: rest.startIndex..<nl)
-                    rest.removeSubrange(rest.startIndex...nl)
-                    if let obj = try? JSONSerialization.jsonObject(with: one) as? [String: Any] { DispatchQueue.main.async { self?.heard(obj) } }
-                }
-            }
-            while quiet < 2 {  // twice not running, so that its last words are in
-                usleep(500_000); read()
-                quiet = Self.applying ? 0 : quiet + 1
-            }
-            read()
-            _ = LoginAgent.launchctl(["bootout", Self.jobTarget])
-            DispatchQueue.main.async { self?.ended() }
-        }
-    }
+    private let job = Job("settings")
 
     private func heard(_ s: [String: Any]) {
         if let e = s["error"] as? String { error = e }
@@ -241,12 +192,16 @@ final class ModelChoice: ObservableObject {
         }
         var args = ["apply", "--local", local, "--assistant", assistant]
         if usesClaude { args += ["--claude-model", claudeModel] }
-        busy = true; step = "Applying"; canStop = false; finished = false
-        guard let words = start(args) else { busy = false; error = "The change could not be started."; return }
-        follow(words)
+        guard job.start("model.py", args) else { error = "The change could not be started."; return }
+        follow()
     }
 
-    func stop() { _ = LoginAgent.launchctl(["kill", "TERM", Self.jobTarget]) }
+    private func follow() {
+        busy = true; step = "Applying"; canStop = false; finished = false; error = ""
+        job.follow(heard: { [weak self] in self?.heard($0) }, ended: { [weak self] in self?.ended() })
+    }
+
+    func stop() { job.stop() }
 }
 
 struct ModelSection: View {

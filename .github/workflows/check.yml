@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tests
         run: |
-          /usr/bin/python3 tests/test_righthand.py
+          for t in tests/test_*.py; do echo "== $t"; /usr/bin/python3 "$t"; done
           /usr/bin/python3 -m compileall -q scripts bin
       - name: Shell scripts parse
         run: for f in install.sh uninstall.sh app/build.sh scripts/signing.sh bin/righthand bin/righthand-reprocess; do zsh -n "$f"; done

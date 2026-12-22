@@ -6,6 +6,7 @@ import SwiftUI
 
 struct Todo: Decodable, Identifiable, Equatable {
     let id: String, text: String, who: String, mine: Bool, due: String, day: String, meeting: String, note: String
+    var line: Int?                        // which line of the note it is, from 0
     var state: String
 }
 
@@ -17,11 +18,12 @@ final class TodosModel: ObservableObject {
     @Published var whose = "me"           // me | others
     @Published var older = false          // more than RECENT days old, too
     static let RECENT = 21
+    var all = false                       // those ticked off as well: for the Meetings window
 
     private struct Answer: Decodable { let todos: [Todo] }
 
     func load() {
-        URLSession.shared.dataTask(with: AGENT.appendingPathComponent("todos")) { data, _, _ in
+        URLSession.shared.dataTask(with: URL(string: AGENT.absoluteString + "/todos" + (all ? "?all=1" : ""))!) { data, _, _ in
             let got = data.flatMap { try? JSONDecoder().decode(Answer.self, from: $0) }
             DispatchQueue.main.async {
                 self.loaded = true
@@ -40,7 +42,8 @@ final class TodosModel: ObservableObject {
         guard let d = day.date(from: s) else { return s }
         if Calendar.current.isDateInToday(d) { return "Today" }
         if Calendar.current.isDateInYesterday(d) { return "Yesterday" }
-        return d.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        let words = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        return d.formatted(Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? words : words.year())
     }
 
     var listed: [Todo] { todos.filter { $0.mine == (whose == "me") } }
@@ -88,6 +91,7 @@ final class TodosModel: ObservableObject {
 
 struct TodosView: View {
     @ObservedObject var m: TodosModel
+    var onOpen: (String) -> Void = { _ in }   // a note's path
 
     var body: some View {
         VStack(spacing: 0) {
@@ -115,7 +119,7 @@ struct TodosView: View {
                                     Text(g.meeting).font(.headline).lineLimit(1)
                                     Text(TodosModel.dayName(g.day)).font(.subheadline).foregroundStyle(.secondary)
                                     Spacer()
-                                    Button("Open Notes") { NSWorkspace.shared.open(URL(fileURLWithPath: g.note)) }.buttonStyle(.link).font(.subheadline)
+                                    Button("Open Notes") { onOpen(g.note) }.buttonStyle(.link).font(.subheadline)
                                 }
                                 ForEach(g.todos) { TodoRow(m: m, t: $0) }
                             }
@@ -134,7 +138,7 @@ struct TodosView: View {
     }
 }
 
-private struct TodoRow: View {
+struct TodoRow: View {
     @ObservedObject var m: TodosModel
     let t: Todo
     @State private var hover = false
@@ -163,7 +167,7 @@ private struct TodoRow: View {
                 .opacity(hover || m.reminded.contains(t.id) ? 1 : 0)
             }
         }
-        .padding(.vertical, 3).contentShape(Rectangle())
+        .padding(.vertical, 3).reads(rightToLeft: readsRightToLeft(t.text)).contentShape(Rectangle())
         .onHover { hover = $0 }
         .contextMenu {
             Button("Done") { m.mark(t, "done") }
@@ -181,10 +185,11 @@ private struct TodoRow: View {
 final class TodosWindow {
     private var window: NSWindow?
     let model = TodosModel()
+    var onOpen: (String) -> Void = { _ in }
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: TodosView(m: model)))
+            let w = NSWindow(contentViewController: NSHostingController(rootView: TodosView(m: model, onOpen: { [weak self] in self?.onOpen($0) })))
             w.title = "To-Dos from Meetings"
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             w.isReleasedWhenClosed = false

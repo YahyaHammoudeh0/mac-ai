@@ -258,9 +258,12 @@ fi
 hf() { HF_HUB_OFFLINE=0 HF_HUB_DISABLE_TELEMETRY=1 "$(dirname $PY)/hf" "$@" 2> >(grep -v "^Hint:\|unauthenticated requests" >&2); }
 if [[ -x "$(dirname $PY)/hf" && -z ${RIGHTHAND_SKIP_DOWNLOADS:-} ]]; then
   export HF_HUB_CACHE=${HF_HUB_CACHE:-$HOME/.cache/huggingface/hub}
-  [[ -n $SETTINGS ]] || say "Speech models (about 2.5 GB the first time)"
+  [[ -n $SETTINGS ]] || say "Speech models (about 2.7 GB the first time)"
   [[ -n $SETTINGS ]] || hf download mlx-community/Qwen3-ASR-1.7B-8bit >/dev/null
   [[ -n $SETTINGS ]] || hf download mlx-community/silero-vad >/dev/null
+  # tells the other people on a call apart in the notes (200 MB; NVIDIA, licence OpenMDW 1.1: free for any use)
+  [[ -n $SETTINGS ]] || hf download mlx-community/Nemotron-3-Diarization >/dev/null ||
+    warn "the model that tells speakers apart could not be fetched; meeting notes will say Others for everyone else on a call."
   if [[ -z $SETTINGS && -n ${RIGHTHAND_BATCH_ASR_MODEL:-} && ! -f $RIGHTHAND_BATCH_ASR_MODEL/weights.safetensors ]]; then
     # the model that writes up finished meetings: its weights for MLX, plus the original's tokenizer files
     ( hf download mlx-community/whisper-large-v3-turbo --local-dir "$RIGHTHAND_BATCH_ASR_MODEL" >/dev/null &&

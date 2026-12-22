@@ -736,7 +736,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 per_tool[name] = per_tool.get(name, 0) + 1
             if name not in allowed:
                 result = f"error: tool {name} is not available here"
-            elif per_tool.get(name, 0) > 5 and name in ("mac_find_files", "mcpfs_search", "notes_search", "github_search", "github_code_search"):
+            elif per_tool.get(name, 0) > 5 and name in ("mac_find_files", "mcpfs_search", "notes_search", "github_search", "github_code_search", "web_lookup"):
                 # the sixth search in one request: searching again with other words is not getting anywhere
                 result = (f"error: you have searched with {name} five times in this request. Stop searching: act on "
                           "what is on screen, or say what you could not find.")
