@@ -128,8 +128,15 @@ def _split(seg: dict, spans: list[list]) -> list[dict]:
         if 2 * voices[r[1]:r[2]].count(r[0]) < r[2] - r[1]:
             r[0] = None
     runs = _at_sentence_ends(runs, [w for _, _, w in words])
-    return [{"voice": v, "start": words[i][0] if i else seg["start"], "end": words[j - 1][1] if j < len(words) else seg["end"],
-             "text": " ".join("".join(w for _, _, w in words[i:j]).split())} for v, i, j in runs]
+    out, at = [], seg["start"]
+    for v, i, j in runs:
+        # The words' own times can lie a little outside the segment's. Kept inside it and in order: the transcript is
+        # sorted by them, and nothing that was said may change places.
+        start = min(max(words[i][0], at), seg["end"]) if i else seg["start"]
+        end = min(max(words[j - 1][1], start), seg["end"]) if j < len(words) else seg["end"]
+        out.append({"voice": v, "start": start, "end": end, "text": " ".join("".join(w for _, _, w in words[i:j]).split())})
+        at = start
+    return out
 
 
 def _at_sentence_ends(runs: list[list], words: list[str]) -> list[list]:

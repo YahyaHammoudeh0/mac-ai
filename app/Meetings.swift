@@ -258,6 +258,7 @@ private func clock(_ s: Double) -> String {
 // MARK: - The window's state
 
 final class MeetingsModel: ObservableObject {
+    struct Naming: Equatable { let who: String; let note: String }  // the note as well: another may be opened meanwhile
     struct Jump: Equatable { let line: Int; let n: Int; let spoken: Bool }
     struct Trash { let note: MeetingNote; let sound: URL?; let bytes: Int64; let shared: Bool }  // shared: with another note
 
@@ -273,7 +274,7 @@ final class MeetingsModel: ObservableObject {
     @Published private(set) var sound: Bool?     // whether the open note has any; nil until that is known
     @Published var following = true              // keeps the line being heard in view, until he scrolls away
     @Published var trash: Trash?                 // asks first
-    @Published var naming: String?               // the voice he is asked to name
+    @Published var naming: Naming?               // the voice he is asked to name
     @Published var error = ""
     let folder: URL
     let player = MeetingPlayer()
@@ -424,11 +425,11 @@ final class MeetingsModel: ObservableObject {
     // MARK: doing something with a note
 
     /// "Speaker 2 is Priya": the assistant service puts the name in the note, which is read again.
-    func name(_ voice: String, _ name: String, in n: MeetingNote) {
+    func name(_ v: Naming, _ name: String) {
         var req = URLRequest(url: AGENT.appendingPathComponent("speaker"))
         req.httpMethod = "POST"; req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["note": n.id, "from": voice, "to": name])
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["note": v.note, "from": v.who, "to": name])
         URLSession.shared.dataTask(with: req) { data, _, _ in
             let got = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
@@ -506,12 +507,12 @@ struct MeetingsView: View {
             Button("Move to Trash", role: .destructive) { m.moveToTrash(t) }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.says) }
-        .alert("Who is \(m.naming ?? "")?", isPresented: Binding(get: { m.naming != nil }, set: { if !$0 { m.naming = nil } }), presenting: m.naming) { who in
+        .alert("Who is \(m.naming?.who ?? "")?", isPresented: Binding(get: { m.naming != nil }, set: { if !$0 { m.naming = nil } }), presenting: m.naming) { who in
             TextField("Name", text: $name)
-            Button("Save") { if let n = m.note { m.name(who, name, in: n) } }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Save") { m.name(who, name) }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("The name goes into this note: its transcript, its summary and its action items.") }
-        .onChange(of: m.naming) { _, who in name = who.map { $0.hasPrefix("Speaker ") || $0 == "Others" ? "" : $0 } ?? "" }
+        .onChange(of: m.naming) { _, now in name = (now?.who).map { $0.hasPrefix("Speaker ") || $0 == "Others" ? "" : $0 } ?? "" }
     }
 
     private var list: some View {
@@ -691,7 +692,7 @@ private struct MeetingDetail: View {
         ForEach(note.spoken) { s in
             SpokenRow(s: s, colour: note.colour(s.who), now: m.speaking == s.id, marks: marks(s.id),
                       hear: m.sound == true && s.at != nil ? { m.hear(s) } : nil,
-                      name: s.who.isEmpty || s.who == "Me" ? nil : { m.naming = s.who })
+                      name: s.who.isEmpty || s.who == "Me" ? nil : { m.naming = .init(who: s.who, note: note.id) })
         }
     }
 
@@ -811,11 +812,16 @@ final class MeetingsWindow: NSObject, NSWindowDelegate {
         return w
     }()
 
+    private var opened = false
+
     func show(note: String? = nil) {
+        opened = true
         model.watch(note)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }
 
     func windowWillClose(_ n: Notification) { model.rest() }
+
+    func quiet() { if opened { model.player.pause() } }
 }

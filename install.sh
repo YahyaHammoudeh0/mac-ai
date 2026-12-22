@@ -317,6 +317,9 @@ for svc in $(/usr/bin/python3 scripts/services.py write); do
 done
 
 if [[ -n $SETTINGS ]]; then say "Done"; exit 0; fi
+# what is installed now, for Check for Updates (scripts/update.py)
+mkdir -p ~/Library/"Application Support"/Righthand
+git rev-parse HEAD > ~/Library/"Application Support"/Righthand/installed 2>/dev/null || rm -f ~/Library/"Application Support"/Righthand/installed
 # the `righthand` command (doctor, ask, todos ...), unless something else of that name is there already
 if [[ ! -e ~/.local/bin/righthand || -L ~/.local/bin/righthand ]]; then mkdir -p ~/.local/bin && ln -sf "$PWD/bin/righthand" ~/.local/bin/righthand; fi
 print

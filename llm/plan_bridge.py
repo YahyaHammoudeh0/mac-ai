@@ -107,7 +107,8 @@ def child_env() -> dict:
     if CONFIG_DIR:
         env["CLAUDE_CONFIG_DIR"] = CONFIG_DIR
     env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", MCP_TOOL_TIMEOUT="3600000",
-               MCP_TIMEOUT="20000", ENABLE_TOOL_SEARCH="false")
+               MCP_TIMEOUT="20000", ENABLE_TOOL_SEARCH="false",
+               CLAUDE_CODE_DISABLE_FILE_MENTIONS="1", CLAUDE_CODE_DISABLE_ATTACHMENTS="1")  # see MENTION
     return env
 
 
@@ -142,18 +143,30 @@ SIGN_IN = {"codex": "Codex is not signed in on this Mac. In Terminal, run: codex
 
 # ------------------------------------------------------------------------------------------ what Righthand sends
 
+# Claude Code puts a file's contents in place of "@/path/to/file", in any text it is given and whatever tools it may use.
+# Righthand gives it what is on screen: a page could name one of the owner's files that way and then talk the model into
+# passing it on. The switches in child_env() stop it. Should a later version not know them, the sign is also taken apart
+# here, by a character that takes no room. (Tried 2026-12-22 with a file made for it: it was read without these, and
+# with either one alone it was not.)
+MENTION = re.compile(r"(?<![\w])@(?=[\"'~/.\\]|file:)")
+
+
+def _plain(text: str) -> str:
+    return MENTION.sub("@\u2060", text)
+
+
 def _blocks(content) -> list[dict]:
     """OpenAI message content (a string, or a list of text and picture parts) -> Claude content blocks."""
     if content is None:
         return []
     if isinstance(content, str):
-        return [{"type": "text", "text": content}] if content.strip() else []
+        return [{"type": "text", "text": _plain(content)}] if content.strip() else []
     out: list[dict] = []
     for p in content if isinstance(content, list) else []:
         if not isinstance(p, dict):
             continue
         if p.get("type") in ("text", "input_text") and str(p.get("text", "")).strip():
-            out.append({"type": "text", "text": str(p["text"])})
+            out.append({"type": "text", "text": _plain(str(p["text"]))})
         elif p.get("type") == "image_url":
             url = (p.get("image_url") or {}).get("url", "") if isinstance(p.get("image_url"), dict) else str(p.get("image_url") or "")
             m = re.match(r"data:(image/[a-z0-9.+-]+);base64,(.+)", url, flags=re.S | re.I)

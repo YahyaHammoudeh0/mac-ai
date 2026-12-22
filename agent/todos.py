@@ -120,8 +120,9 @@ def name_speaker(note: str, old: str, new: str) -> int:
         raise RuntimeError("Type the person's name: letters, up to 40 of them.")
     if old in ("", "Me") or new == old:
         raise RuntimeError("Nothing to change.")
-    with _lock, open(path, "r+b") as f:
-        text = f.read().decode("utf-8", "surrogateescape")
+    with _lock, open(path, "r+b", buffering=0) as f:
+        before = f.read()
+        text = before.decode("utf-8", "surrogateescape")
         head, mark, said = text.partition("\n## Transcript")
         said, n = re.subn(rf"(?m)^(\*\*\[[\d:]+\] ){re.escape(old)}(:\*\*)", lambda m: m[1] + new + m[2], said)
         if not n:
@@ -130,9 +131,17 @@ def name_speaker(note: str, old: str, new: str) -> int:
             head, more = re.subn(rf"\b{old}\b", lambda _: new, head)
         else:  # a name can also be somebody who is only spoken of: only where it says whose the action item is
             head, more = re.subn(rf"(?m)^(\s*[-*]\s+\[[ xX-]\]\s+\**){re.escape(old)}(\**:)", lambda m: m[1] + new + m[2], head)
-        f.seek(0)
-        f.write((head + mark + said).encode("utf-8", "surrogateescape"))
-        f.truncate()
+        after = (head + mark + said).encode("utf-8", "surrogateescape")
+        try:
+            f.seek(0)
+            if f.write(after) != len(after):
+                raise OSError("the disk is full")
+            f.truncate()
+        except OSError as e:  # put back as it was, which takes no more room than it had
+            f.seek(0)
+            f.write(before)
+            f.truncate()
+            raise RuntimeError(f"The name could not be written: {e.strerror or e}. The note is as it was.") from None
     return n + more
 
 

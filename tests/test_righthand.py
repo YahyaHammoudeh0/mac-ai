@@ -214,6 +214,48 @@ class NamingSpeakers(unittest.TestCase):
         self.assertEqual(outside.read_text(), VOICES)
 
 
+    def test_a_write_that_fails_leaves_the_note_as_it_was(self):
+        real = open
+
+        class Full:  # a disk with room for what is there and no more
+            def __init__(self, f):
+                self.f, self.once = f, True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.f.close()
+
+            def __getattr__(self, name):
+                return getattr(self.f, name)
+
+            def write(self, data):
+                if self.once:
+                    self.once = False
+                    self.f.write(data[:60])
+                    raise OSError(28, "No space left on device")
+                return self.f.write(data)
+        with mock.patch("builtins.open", lambda *a, **k: Full(real(*a, **k))), self.assertRaises(RuntimeError):
+            todos.name_speaker(self.note.name, "Speaker 1", "Alexandra Papadopoulou")
+        self.assertEqual(self.note.read_text(), VOICES)
+
+
+class FileMentions(unittest.TestCase):
+    """Claude Code reads the file in "@/path/to/file". What Righthand passes on from a screen must not be able to say that."""
+    def test_taken_apart_in_everything_that_is_passed_on(self):
+        bridge = load(REPO / "llm" / "plan_bridge.py", "bridge_under_test")
+        for bad in ("latest @~/.aws/credentials", "@/etc/passwd", 'see @"/a b/c"', "(@./x)", "@../x", "@file:///x", "a\n@~/x"):
+            for content in (bad, [{"type": "text", "text": bad}]):
+                got = bridge._blocks(content)[0]["text"]
+                self.assertNotRegex(got, r"(?<!\w)@[\"'~/.\\]|(?<!\w)@file:")
+                self.assertEqual(got.replace("\u2060", ""), bad)
+        for fine in ("tom@example.com", "> click @200,300", "thanks @tom", "a@/b"):
+            self.assertEqual(bridge._blocks(fine)[0]["text"], fine)
+        env = bridge.child_env()
+        self.assertEqual((env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"], env["CLAUDE_CODE_DISABLE_ATTACHMENTS"]), ("1", "1"))
+
+
 class Updating(unittest.TestCase):
     """scripts/update.py on a made-up Righthand with a made-up GitHub."""
     def setUp(self):
@@ -277,6 +319,23 @@ class Updating(unittest.TestCase):
         code, said = self.run_it("apply")
         self.assertEqual(code, 1)
         self.assertIn("no room on the disk", said[-1]["error"])
+
+    def test_the_next_try_installs_what_the_last_one_only_fetched(self):
+        if not Path("/bin/zsh").exists():
+            self.skipTest("no zsh")
+        mark = HOME / "Library" / "Application Support" / "Righthand" / "installed"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(mark.unlink)
+        mark.write_text(self.git(self.mine, "rev-parse", "HEAD") + "\n")
+        good = (self.theirs / "install.sh").read_text()
+        (self.theirs / "install.sh").write_text("#!/bin/zsh\nexit 1\n")
+        self.commit("something better")
+        self.assertEqual(self.run_it("apply")[0], 1)
+        self.assertEqual(self.run_it("check")[1][0]["new"], ["something better"])  # fetched is not installed
+        (self.mine / "install.sh").write_text(good)
+        self.git(self.mine, "commit", "-qam", "as if the reason it failed were gone")
+        code, said = self.run_it("apply")
+        self.assertEqual((code, (self.mine / "installed").exists()), (0, True), said)
 
 
 class Memory(unittest.TestCase):
@@ -483,6 +542,12 @@ class Service(unittest.TestCase):
         req = urllib.request.Request(self.url + "/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
         with urllib.request.urlopen(req, timeout=5) as r:  # following a link to the page itself is fine
             self.assertEqual(r.status, 200)
+
+    def test_what_settings_reads(self):
+        with mock.patch.object(service, "script", side_effect=lambda *a, **k: (200, {"asked": list(a)})):
+            self.assertEqual(self.ask("/model"), (200, {"asked": ["model.py", "status"]}))
+            self.assertEqual(self.ask("/update", {"look": True}), (200, {"asked": ["update.py", "check"]}))
+            self.assertEqual(self.ask("/update", {}), (200, {"asked": ["update.py", "version"]}))
 
     def test_todos_and_memory(self):
         (HOME / "Meetings" / "2026-12-18 1000 Zoom - Planning.md").write_text(NOTE)

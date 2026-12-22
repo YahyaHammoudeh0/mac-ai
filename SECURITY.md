@@ -31,7 +31,8 @@ person's project: expect an answer within a week or so, not within hours.
 - Keys (Anthropic, another cloud service), settings and logs are kept in folders only your account can read,
   never in the repository.
 - On a subscription, Righthand runs the tool you signed in to (Claude Code or Codex) with that tool's own
-  abilities (shell, files, web) switched off. Righthand never reads or stores the sign-in. Claude Code loads
+  abilities (shell, files, web) switched off. The one exception is a separate run for looking things up on the web,
+  which has Claude Code's web search and nothing else: it cannot open an address. Righthand never reads or stores the sign-in. Claude Code loads
   none of your own settings; Codex still reads your `~/.codex/AGENTS.md`, which then goes to OpenAI as it does
   whenever you use Codex.
 - The installer fetches its tools by version, and checks the model server's file against a known checksum.
@@ -53,6 +54,10 @@ person's project: expect an answer within a week or so, not within hours.
 - What Righthand remembers goes into every later conversation. The model may add to it unasked only when your request
   speaks of remembering or forgetting; while it does, a page on screen could still influence what is written. The
   island shows each line as it is added, and Settings > You lists them all.
+- A lookup sends its question to a search engine. The model is told to name only public things, and long texts, e-mail
+  addresses, long numbers and keys are refused, but a private name in a short question is not caught.
+- Check for Updates fetches and builds whatever is on the branch this copy was cloned from. It trusts that repository
+  as `git pull` does.
 - A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check.
 - With Claude or another cloud model, what you ask, what is on your screen when you ask, and what Righthand looks up
   to answer go to that service.

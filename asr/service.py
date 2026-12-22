@@ -834,8 +834,13 @@ def summarize(transcript: str, app: str, told_apart: bool = False) -> tuple[str,
         out = (out[:m.start()] + out[m.end():]).strip()
     if told_apart:  # "Me (Ingrid): ..." becomes "Me: ...", or the to-do list does not know whose it is. Of "Tom (Speaker 2)",
         # a guess, "Speaker 2" is kept.
-        out = re.sub(r"^(\s*- \[ \] \**)([^:*()\n]{1,40}?) \(([^)\n]*)\)(\**:)",
-                     lambda m: m[1] + (m[3] if m[3].startswith("Speaker ") else m[2]) + m[4], out, flags=re.M)
+        def one(m: re.Match) -> str:
+            who, more = m[2], m[3]
+            if re.fullmatch(r"Speaker \d+", more):
+                return m[1] + more + m[4]
+            known = who in ("Me", OWNER) or re.fullmatch(r"Speaker \d+", who)
+            return m[1] + who + m[4] if known and re.fullmatch(r"[^\W\d_][\w .'-]{0,39}", more) else m[0]  # else it says something
+        out = re.sub(r"^(\s*- \[ \] \**)([^:*()\n]{1,40}?) \(([^)\n]*)\)(\**:)", one, out, flags=re.M)
     return title, out
 
 
@@ -926,21 +931,16 @@ def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans
     if spans:
         cmd += ["--system-word-times"]
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONUNBUFFERED": "1"}
-    proc = subprocess.run(
-        cmd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=BATCH_TIMEOUT_S,
-        check=False,
-    )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()[-800:]
-        if spans:
-            log(f"speakers not told apart: batch_mlx failed while timing the words: {err[-300:]}")
-            return transcribe_meeting_batch(mic_path, sys_path, [])
-        raise RuntimeError(f"batch_mlx exited {proc.returncode}: {err}")
-    data = json.loads(proc.stdout)
+    try:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=BATCH_TIMEOUT_S, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"batch_mlx exited {proc.returncode}: {(proc.stderr or proc.stdout or '').strip()[-800:]}")
+        data = json.loads(proc.stdout)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
+        if not spans:
+            raise
+        log(f"speakers not told apart: failed while timing the words: {str(e)[-300:]}")
+        return transcribe_meeting_batch(mic_path, sys_path, [])  # the notes matter more than who said what
     me = [Seg("Me", float(s["start"]), float(s["end"]), str(s["text"])) for s in data.get("me", [])]
     others = tell_apart(data.get("others", []), spans)
     return me, others, data

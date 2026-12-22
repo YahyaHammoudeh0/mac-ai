@@ -366,8 +366,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"device": self._device(), "user": self.headers.get("Tailscale-User-Login"),
                                     "nodes": [{"name": n, "label": d["label"], "online": d["online"]} for n, d in core.NODES.items()]})
         if path == "/node/install.sh":
-            script = INSTALL_SH.replace("__HUB__", self._hub_url()).replace("__FILES__", " ".join(NODE_FILES))
-            return self._send(200, script.encode(), "text/x-shellscript; charset=utf-8")
+            text = INSTALL_SH.replace("__HUB__", self._hub_url()).replace("__FILES__", " ".join(NODE_FILES))
+            return self._send(200, text.encode(), "text/x-shellscript; charset=utf-8")
         if path.startswith("/node/files/"):
             rel = path[len("/node/files/"):]
             if rel in NODE_FILES:

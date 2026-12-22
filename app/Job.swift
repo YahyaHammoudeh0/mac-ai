@@ -59,6 +59,13 @@ final class Job {
         }
     }
 
+    /// How it ended, by its own last words; nil when it left none.
+    var last: [String: Any]? {
+        guard let d = try? Data(contentsOf: said) else { return nil }
+        return d.split(separator: 10).compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }.last { $0["done"] != nil || $0["error"] != nil }
+    }
+    func forget() { try? FileManager.default.removeItem(at: said) }
+
     func stop() { _ = LoginAgent.launchctl(["kill", "TERM", target]) }
 }
 
@@ -73,6 +80,23 @@ final class Updates: ObservableObject {
     @Published var error = ""
     private let job = Job("update")
     private var finished = false
+    var said: (String, String) -> Void = { _, _ in }   // a notification: title, words
+
+    /// As the app starts. An update replaces the app that began it, so the new copy sees it through and says how it went.
+    func goOn() {
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let running = job.running, last = running ? nil : job.last
+            DispatchQueue.main.async {
+                if running { self.go() } else if let last { self.tell(done: last["done"] as? Bool == true, last["error"] as? String ?? "") }
+            }
+        }
+    }
+
+    private func tell(done: Bool, _ why: String) {
+        job.forget()
+        if done { said("Righthand is up to date", "The newer version is installed and running.") }
+        else { error = why; said("Righthand could not be updated", why) }
+    }
 
     /// look: also ask GitHub. Without it only the version is read, which needs no network.
     func check(look: Bool) {
@@ -113,6 +137,7 @@ final class Updates: ObservableObject {
             guard let self else { return }
             self.busy = false
             if self.finished { self.new = []; self.checked = true } else if self.error.isEmpty { self.error = "The update stopped before it was done. In Terminal, righthand doctor says how things stand." }
+            self.tell(done: self.finished, self.error)
             self.check(look: false)
         })
     }

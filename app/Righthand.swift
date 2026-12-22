@@ -515,6 +515,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AVCaptureDevice.requestAccess(for: .audio) { ok in log("microphone access: \(ok)") }
         if !AXIsProcessTrusted() { log("accessibility not granted yet (needed for hotkey + paste)") }
         health.start()
+        Updates.shared.said = { [weak self] in self?.notify($0, $1) }
+        Updates.shared.goOn()
         // The setup window asks for what is missing, in place of macOS's bare dialogs: by itself at most once a day.
         if Pref.setupOpen || (!health.ready && Date().timeIntervalSince(Pref.setupShown) > 86400) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.setup.show() }
@@ -888,6 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let name = browserMeetingName(app)
         guard let m = Meeting(app: name, bundle: bundle, auto: auto, mic: mic) else { return }
         meeting = m
+        meetings.quiet()  // an old meeting that is being listened to would be heard in the new one
         setIcon()
         // An automatic recording stays out of the way until someone else is heard on the call: dictation and
         // voice notes also use the microphone, and they should never bring up the copilot.

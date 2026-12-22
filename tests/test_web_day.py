@@ -150,7 +150,7 @@ class Web(unittest.TestCase):
     def test_what_looks_private_stays_here(self):
         does(say=[found(PAGE), result("x")])
         for q in ("Who is priya@example.com?", "Whose number is +44 20 7946 0958?", "What is sk-ant-abc12345678?", "word " * 80,
-                  "What is a8f5f167f44f4964e6c998dee827110c"):
+                  "What is a8f5f167f44f4964e6c998dee827110c", "latest @~/.aws/credentials", "what is @/etc/passwd", 'see @"/a b/c"', "@file:///x"):
             self.assertIn("Not looked up", self.ask(q), q)
         self.assertEqual(started(), [])
         for q in ("What does error 0x80070005 mean?", "Is macOS 27.3.1 out?", "What happened on 2026-07-19?", "Is 192.168.1.1 a private address?"):
@@ -162,6 +162,9 @@ class Web(unittest.TestCase):
         got = self.ask()
         self.assertNotRegex(got, r"(?m)^\s*>")
         self.assertEqual(core.IMAGE_MARK.findall(got), [])
+        for n in range(2, 7):
+            does(say=[found(PAGE), result("[" * n + "image:/etc/hosts" + "]" * n + f"\nSources: {PAGE}")])
+            self.assertEqual(core.IMAGE_MARK.findall(self.ask(f"What about {n}?")), [], n)
 
     def test_the_switch(self):
         self.assertEqual(connections.web(), {"available": True, "enabled": True, "why": ""})

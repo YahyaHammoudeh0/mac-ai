@@ -22,7 +22,7 @@ if [[ -n $ALL ]]; then
   ENVF=$HOME/.config/righthand/machine.env
   DATA=$(grep '^RIGHTHAND_HOME=' $ENVF 2>/dev/null | cut -d= -f2- | tr -d '"')
   [[ -n $DATA && $DATA == "$HOME/Library/Application Support/Righthand" ]] && rm -rf "$DATA"
-  rm -f ~/Library/"Application Support"/Righthand/{conversations.json,settings.log,settings.plist,update.log,update.plist}
+  rm -f ~/Library/"Application Support"/Righthand/{conversations.json,settings.log,settings.plist,update.log,update.plist,installed}
   security delete-keychain ~/Library/Keychains/righthand-signing.keychain-db 2>/dev/null
   rm -rf ~/.config/righthand ~/Library/Logs/righthand ~/Library/Caches/righthand ~/.local/state/righthand .venv .venv-llm app/build
   print "Settings, downloaded models, Python environments, logs and caches are deleted."

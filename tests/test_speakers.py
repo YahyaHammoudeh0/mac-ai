@@ -7,6 +7,7 @@ stood in for: no download, no GPU, nothing outside a temporary folder.
 import importlib.util
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,26 @@ class Label(unittest.TestCase):
         for spans in ([], self.spans, talk((0, 300)), [[a + 1.3, b, v] for a, b, v in self.spans]):
             segs = [said(0.4 + 5 * i, self.ten + ("." if i % 2 else "")) for i in range(8)]
             self.assertEqual(" ".join(p["text"] for p in speakers.label(segs, spans)), " ".join(s["text"] for s in segs))
+
+    def test_nothing_said_changes_places(self):
+        """The transcript is sorted by the pieces' times, and the words' own times lie a little beside the segments'."""
+        rnd = random.Random(7)
+        for _ in range(400):
+            segs, at = [], 0.0
+            for i in range(rnd.randint(2, 7)):
+                s = said(round(at, 2), " ".join(f"w{i}x{j}{rnd.choice(['', '', '.'])}" for j in range(rnd.randint(1, 9))))
+                shift = rnd.uniform(-0.6, 0.6)
+                s["words"] = [[a + shift, b + shift + rnd.uniform(-0.2, 0.3), w] for a, b, w in s["words"]]
+                segs.append(s)
+                at = s["end"] + rnd.choice([0, 0, 0.1, 1.5])
+            spans, t = [], 0.0
+            while t < at:
+                b = t + rnd.uniform(0.3, 5)
+                spans.append([t, b, rnd.randint(0, 2)])
+                t = b + rnd.uniform(-0.3, 0.5)
+            with mock.patch.multiple(speakers, people=lambda s: [0, 1, 2], MIN_WORDS=0, MAX_UNSURE=1):
+                got = speakers.label(segs, spans)
+            self.assertEqual(" ".join(p["text"] for p in sorted(got, key=lambda p: p["start"])), " ".join(s["text"] for s in segs))
 
     def test_without_word_times_only_what_is_clear(self):
         plain = [{k: s[k] for k in ("start", "end", "text")} for s in (said(1, self.ten), said(6, self.ten), said(9, self.ten), said(18, self.ten), said(26, self.ten))]
@@ -193,6 +214,10 @@ class Notes(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, *fails)
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"spans": spans}), "")
             if words_fail and "--system-word-times" in cmd:
+                if isinstance(words_fail, Exception):
+                    raise words_fail
+                if words_fail == "cut short":
+                    return subprocess.CompletedProcess(cmd, 0, '{"me": [{"start": 40, "en', "")
                 return subprocess.CompletedProcess(cmd, -6, "", "Metal: out of memory")
             others = [said(9 * i + 0.5, t) for i, t in enumerate(self.text)]
             if "--system-word-times" not in cmd:
@@ -220,7 +245,8 @@ class Notes(unittest.TestCase):
         self.assertEqual(before.count("Others:**"), 2)  # four sentences, in two paragraphs
         self.assertIn("cannot tell remote speakers apart", prompt[0])
         two = talk(*[(0, 8.5), (1, 8.5)] * 3)
-        self.assertEqual(self.write_up(two, words_fail=True), before)  # the notes are written without the times of words
+        for how in (True, "cut short", subprocess.TimeoutExpired("batch_mlx.py", 3600), OSError("gone")):
+            self.assertEqual(self.write_up(two, words_fail=how), before, how)  # the notes are written without the times of words
         for name, spans, fails in (("one voice", talk((0, 40)), None), ("nobody", [], None), ("no model", two, (1, "", "not found in the cache")),
                                    ("not JSON", two, (0, "Killed: 9", "")), ("hangs", two, subprocess.TimeoutExpired("speakers.py", 600)),
                                    ("no such program", two, OSError("gone")), ("odd spans", [[1, 2]], None)):

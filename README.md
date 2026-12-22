@@ -48,7 +48,7 @@ carried over by `./install.sh`.
 ### Using a subscription you already have
 
 Righthand can run the command line tool you installed and signed in to yourself, without its window, and with
-none of that tool's own abilities (shell, files, web) switched on. Nothing is billed by use; it counts against
+none of that tool's own abilities (shell, files) switched on; its web search is used only to look things up (below). Nothing is billed by use; it counts against
 your plan's limits. Righthand never sees your sign-in.
 
 | Subscription | Through | Measured on four everyday tasks |
@@ -77,7 +77,7 @@ cd righthand
 ```
 
 The installer asks which model to use (it suggests one for your Mac's memory), downloads Python, the packages and
-the models, builds the app, and starts it. To update: `git pull`, then `./install.sh` again.
+the models, builds the app, and starts it. To update: Settings > General > Check for Updates, or `git pull`, then `./install.sh` again.
 To change the model later, open Settings > Model: it offers the same choices, shows whether Claude Code and Codex
 are signed in, says what would leave your Mac before you apply it, and downloads a local model if it is not there
 yet. (`./install.sh --reconfigure` asks the questions again in Terminal.) The app is built on your Mac and signed there, with your
@@ -133,6 +133,18 @@ that off".
 
 <img src="docs/pictures/todos.png" width="460" alt="The to-dos window: action items grouped by meeting, one ticked off.">
 
+**Past meetings** (Meetings… in the menu, or `righthand meetings`) lists every call by day. Search finds words in the
+summaries and in what was said, and jumps to the first place. Click a line of the transcript to hear the call from
+there, at normal speed, 1.5x or 2x. The other people on a call are told apart as Speaker 1, Speaker 2; click "Who is
+this?" beside one and the name goes everywhere in the note.
+
+<img src="docs/pictures/meetings.png" width="620" alt="The Meetings window: calls by day on the left; on the right a summary, action items, and a transcript playing from the line that was clicked.">
+
+**It looks things up and knows your day.** With Ask Righthand on a Claude subscription, ask "what's the latest version
+of Blender?" and it answers in about ten seconds with its sources, without touching your browser. Only the question is
+sent. (Settings > Connections turns that off.) Say "brief me" and it reads your calendar, reminders, to-dos from recent
+meetings and what waits on GitHub in one go, and says what it could not read.
+
 **Dictated into the wrong place?** If you click elsewhere while speaking, the rest is not typed there but offered to
 copy, and your last ten dictations are in the menu until Righthand quits.
 
@@ -150,8 +162,8 @@ list names it should spell right.
 ## Safety and privacy
 
 - With a model on your Mac, nothing you ask or show leaves it. Righthand itself has no telemetry and no update
-  check; it goes online only for what you connect (GitHub) or choose (a cloud model), and Settings > Connections
-  says what is sent and where.
+  check of its own; it goes online only for what you connect (GitHub), choose (a cloud model) or press (Check for
+  Updates), and to look things up on the web where that is on. Settings > Connections says what is sent and where.
 - Righthand asks macOS to keep its island, its marks and its meeting suggestions out of screenshots and screen
   sharing. The system screenshot tool leaves them out (checked on macOS 27). Whether every meeting app's screen
   sharing does has not been checked, so try it in yours before you rely on it.
@@ -187,6 +199,10 @@ list names it should spell right.
 - **Claude is better at long tasks** than the local model. Asked to find a conversation inside another app, the
   local model went in circles; Claude Opus 5.5 handled requests of that kind, at about a cent a step. The
   cheaper Claude models have only had the four-task check above.
+- **Who said what**: in the notes, the other people on a call are told apart by their voices, and named only when the
+  conversation makes it clear. On made-up calls, 0.4% of words went to the wrong person with two voices and 5% with
+  three; with four, a quarter was left as "Others". Real calls have not been measured. Two similar voices can be taken
+  for one.
 - **Languages**: dictation and meetings are built for English and Arabic, mixed in one sentence. Other
   languages in Latin letters mostly work; text in Cyrillic, Chinese, Japanese, Korean, Thai or Devanagari is
   thrown away as noise (`FOREIGN_RE` in `asr/service.py`), so those languages do not work yet.
@@ -217,7 +233,7 @@ How it all works, what was measured and what was tried and dropped: [docs/NOTES.
 Bug reports are welcome, most of all "it said it did X and it did not", with the line from
 `~/Library/Logs/righthand/agent.log` and what `righthand doctor` prints. Before sharing a log, read it: it contains what you asked and the names of
 things on your screen. Changes are welcome too; keep them small, say what you measured, and run
-`python3 tests/test_righthand.py`, `python3 mcpfs/test_mcpfs.py` and `./install.sh` before sending them. After changing
+the tests (`for t in tests/test_*.py; do python3 $t; done`), `python3 mcpfs/test_mcpfs.py` and `./install.sh` before sending them. After changing
 what the model is told, run `.venv/bin/python tests/eval_island.py`: it puts everyday requests to the real model over
 made-up screens, with every tool replaced by a stand-in. For anything that touches safety, see
 [SECURITY.md](SECURITY.md).
