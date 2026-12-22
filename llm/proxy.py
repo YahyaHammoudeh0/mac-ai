@@ -23,6 +23,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,6 +40,7 @@ DATA = Path(os.environ.get("RIGHTHAND_HOME", str(Path.home() / "Library" / "Appl
 OMLX_BIN = os.environ.get("RIGHTHAND_OMLX_BIN", str(HERE.parent / ".venv-llm" / "bin" / "omlx"))
 OMLX_MODEL_DIR = os.environ.get("RIGHTHAND_OMLX_MODEL_DIR", str(DATA / "models"))
 OMLX_CACHE_DIR = os.environ.get("RIGHTHAND_OMLX_CACHE_DIR", str(DATA / "kv-cache"))
+OMLX_CACHE_MAX = os.environ.get("RIGHTHAND_OMLX_CACHE_MAX", "").strip()  # e.g. "8GB"; empty: by the room on that disk
 # A model somewhere else instead of on this Mac: any OpenAI-compatible service (Ollama Cloud, OpenAI, OpenRouter, a
 # server of your own). With RIGHTHAND_LLM_CLOUD_URL set nothing is loaded locally and every request goes there, with
 # the key from ~/.config/righthand/cloud-key. What Righthand sends (your questions, what is on your screen when you ask,
@@ -68,6 +70,20 @@ def complete(model_dir: str) -> bool:
     except (OSError, ValueError, KeyError):
         return (Path(model_dir) / "model.safetensors").exists()
     return all((Path(model_dir) / f).exists() for f in files)
+
+
+def cache_limit(folder: str) -> str:
+    """How large the saved prompt states may grow: a quarter of the room there would be without them, 1 to 8 GB. It was
+    16 GB on every disk until 2026-12-22, when it had taken the last room on a nearly full one. The server trims to this
+    as it starts, oldest first; what is gone is worked out again when it is needed."""
+    if OMLX_CACHE_MAX:
+        return OMLX_CACHE_MAX
+    GB = 1024 ** 3
+    try:
+        room = shutil.disk_usage(folder).free + sum(f.stat().st_blocks * 512 for f in Path(folder).rglob("*.safetensors"))
+    except OSError:
+        return "4GB"
+    return f"{max(1, min(8, room // 4 // GB))}GB"
 
 
 def pick_backend() -> tuple[str, str]:
@@ -141,7 +157,7 @@ class Backend:
                         "--port", str(BACKEND_PORT),
                         "--headless",
                         "--paged-ssd-cache-dir", OMLX_CACHE_DIR,
-                        "--paged-ssd-cache-max-size", "16GB",
+                        "--paged-ssd-cache-max-size", cache_limit(OMLX_CACHE_DIR),
                         # Keep recently used prompt states in RAM as well. Without it every request restores its
                         # saved state from the SSD first, which the island's rounds (each a quarter of a second)
                         # pay for in full. RIGHTHAND_OMLX_HOT_CACHE=0 turns it off again.

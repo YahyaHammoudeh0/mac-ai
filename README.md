@@ -77,7 +77,8 @@ cd righthand
 ```
 
 The installer asks which model to use (it suggests one for your Mac's memory), downloads Python, the packages and
-the models, builds the app, and starts it. To update: Settings > General > Check for Updates, or `git pull`, then `./install.sh` again.
+the models, builds the app, and starts it. To update: Settings > General > Check for Updates. It can look once a day by
+itself if you switch that on there; nothing is installed until you press Update.
 To change the model later, open Settings > Model: it offers the same choices, shows whether Claude Code and Codex
 are signed in, says what would leave your Mac before you apply it, and downloads a local model if it is not there
 yet. (`./install.sh --reconfigure` asks the questions again in Terminal.) The app is built on your Mac and signed there, with your
@@ -237,9 +238,9 @@ list names it should spell right.
 
 ## Safety and privacy
 
-- With a model on your Mac, nothing you ask or show leaves it. Righthand itself has no telemetry and no update
-  check of its own; it goes online only for what you connect (GitHub), choose (a cloud model) or press (Check for
-  Updates), and to look things up on the web where that is on. Settings > Connections says what is sent and where.
+- With a model on your Mac, nothing you ask or show leaves it. Righthand itself has no telemetry, and looks for
+  updates only when you press the button or have switched on looking once a day; it goes online only for that, for what
+  you connect (GitHub) or choose (a cloud model), and to look things up on the web where that is on. Settings > Connections says what is sent and where.
 - Righthand asks macOS to keep its island, its marks and its meeting suggestions out of screenshots and screen
   sharing. The system screenshot tool leaves them out (checked on macOS 27). Whether every meeting app's screen
   sharing does has not been checked, so try it in yours before you rely on it.

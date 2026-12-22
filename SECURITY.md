@@ -77,8 +77,15 @@ person's project: expect an answer within a week or so, not within hours.
   island shows each line as it is added, and Settings > You lists them all.
 - A lookup sends its question to a search engine. The model is told to name only public things, and long texts, e-mail
   addresses, long numbers and keys are refused, but a private name in a short question is not caught.
-- Check for Updates fetches and builds whatever is on the branch this copy was cloned from. It trusts that repository
-  as `git pull` does.
+- Check for Updates takes a new version from the address in `scripts/updates.json` only if it is signed with Righthand's
+  release key (`scripts/release-signers`), and only forward. The server and the way there are not trusted; whoever holds that
+  key is. A server can keep a newer version from a copy that has not heard of it; one that goes back to an older version is
+  noticed, and Settings shows the date of the newest. The first install
+  (`get.sh`) trusts the address it came from. Where no address is set, updates come from the repository this copy was cloned
+  from, which is trusted as `git pull` does.
+- What takes up your disks is measured by reading sizes and names, never contents. With a cloud model, the names of your large
+  folders go to that service when you ask. Righthand can delete only what Rust and Xcode have built and build again, after
+  a card that names each folder.
 - A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check; except the tools for
   the screen, which ask you first.
 - The search index (`~/Library/Caches/righthand/find.sqlite`) holds a copy of the text of your notes, meetings and kept

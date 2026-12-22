@@ -59,6 +59,7 @@ enum Pref {
     static var assistantStyle: String { get { d.string(forKey: "assistantStyle") ?? "notch" } set { d.set(newValue, forKey: "assistantStyle") } }
     /// Show an Allow card before the assistant clicks, types or changes anything. Off: it just does it (Esc stops it).
     static var askBeforeActing: Bool { get { d.object(forKey: "askBeforeActing") as? Bool ?? false } set { d.set(newValue, forKey: "askBeforeActing") } }
+    static var lookForUpdates: Bool { d.bool(forKey: "lookForUpdates") }
     static var reviewRisky: Bool { get { d.object(forKey: "reviewRisky") as? Bool ?? true } set { d.set(newValue, forKey: "reviewRisky") } }
     static var yieldToUser: Bool { get { d.object(forKey: "yieldToUser") as? Bool ?? true } set { d.set(newValue, forKey: "yieldToUser") } }
     static var showHands: Bool { get { d.object(forKey: "showHands") as? Bool ?? true } set { d.set(newValue, forKey: "showHands") } }

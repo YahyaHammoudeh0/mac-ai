@@ -7,6 +7,7 @@ that get edited, who may talk to the services. No model, no network, nothing out
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -336,6 +337,224 @@ class Updating(unittest.TestCase):
         self.git(self.mine, "commit", "-qam", "as if the reason it failed were gone")
         code, said = self.run_it("apply")
         self.assertEqual((code, (self.mine / "installed").exists()), (0, True), said)
+
+
+@unittest.skipUnless(Path("/usr/bin/ssh-keygen").exists() and Path("/bin/zsh").exists(), "only on a Mac")
+class Releases(Updating):
+    """The same, and more, with new versions coming from a web address (scripts/release.py) and no GitHub anywhere."""
+    def setUp(self):
+        super().setUp()
+        import functools
+        import http.server
+        for f in ("release.py", "update.py"):
+            (self.theirs / "scripts" / f).write_text((REPO / "scripts" / f).read_text())
+        self.maker = self.dir / "maker"   # the home folder of whoever puts out versions
+        self.maker.mkdir()
+        self.out = self.maker / "Library" / "Application Support" / "Righthand" / "release"
+        self.out.mkdir(parents=True)
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(self.out)))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        self.at = f"http://127.0.0.1:{web.server_address[1]}/"
+        (self.theirs / "scripts" / "updates.json").write_text(json.dumps({"from": self.at}))
+        self.release("key")
+        self.commit("with a key")
+        shutil.rmtree(self.mine)
+        self.git(self.dir, "clone", "-q", str(self.out / "righthand-2.bundle"), str(self.mine), "-b", "main")
+        self.git(self.mine, "remote", "remove", "origin")
+
+    def release(self, *args, code=0):
+        p = subprocess.run([sys.executable, str(self.theirs / "scripts" / "release.py"), *args], capture_output=True, text=True, env={**self.env, "HOME": str(self.maker)})
+        self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def commit(self, words):
+        super().commit(words)
+        if hasattr(self, "at"):   # from the moment there is an address
+            self.release("make")
+
+    def refused(self, words):
+        old = self.git(self.mine, "rev-parse", "HEAD")
+        for what in ("check", "apply"):
+            said = self.run_it(what)[1][-1]
+            self.assertIn(words, said.get("error", ""), said)
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), old)
+
+    def test_where_it_comes_from_is_said(self):
+        self.assertEqual(self.run_it("check")[1][0]["from"], "127.0.0.1")
+
+    def test_several_versions_at_once(self):
+        for words in ("two", "three", "four"):
+            self.commit(words)
+        self.assertEqual(self.run_it("check")[1][0]["new"], ["four", "three", "two"])
+        self.assertEqual(self.run_it("apply")[0], 0)
+        self.assertEqual(self.run_it("check")[1][0]["new"], [])
+
+    def test_what_is_not_signed_with_the_key_is_not_used(self):
+        self.commit("something better")
+        note = self.out / "latest.json"
+        note.write_text(note.read_text().replace("something better", "something else"))
+        self.refused("not signed")
+
+    def test_a_signature_by_another_key_is_not_used(self):
+        self.commit("something better")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.dir / "other")], check=True)
+        (self.out / "latest.json.sig").unlink()
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(self.dir / "other"), "-n", "righthand-update", str(self.out / "latest.json")], check=True, capture_output=True)
+        self.refused("not signed")
+
+    def test_a_signature_for_something_else_is_not_used(self):
+        self.commit("something better")
+        (self.out / "latest.json.sig").unlink()
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(self.maker / ".config/righthand/release-key"), "-n", "file", str(self.out / "latest.json")], check=True, capture_output=True)
+        self.refused("not signed")
+
+    def test_a_version_changed_on_the_way_is_not_used(self):
+        self.commit("something better")
+        with open(self.out / "righthand-3.bundle", "ab") as f:
+            f.write(b"x")
+        old = self.git(self.mine, "rev-parse", "HEAD")
+        self.assertIn("did not arrive as it was sent", self.run_it("apply")[1][-1]["error"])
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), old)
+
+    def test_an_old_version_put_back_is_noticed(self):
+        old = {n: (self.out / n).read_bytes() for n in ("latest.json", "latest.json.sig")}
+        self.commit("something better")
+        self.assertEqual(self.run_it("apply")[0], 0)
+        for n, data in old.items():
+            (self.out / n).write_bytes(data)
+        self.refused("an older version")
+        self.assertEqual((self.mine / "file").read_text(), "something better")
+
+    def test_a_version_that_cannot_be_written_leaves_everything_as_it_was(self):
+        """As when the disk fills up half way."""
+        (self.theirs / "sub").mkdir()
+        (self.theirs / "sub" / "one").write_text("1")
+        self.commit("with a folder")
+        self.assertEqual(self.run_it("apply")[0], 0)
+        (self.theirs / "a new file").write_text("new")
+        (self.theirs / "sub" / "one").write_text("2")
+        self.commit("something better")
+        (self.mine / "his own").write_text("his")
+        os.chmod(self.mine / "sub", 0o500)
+        self.addCleanup(os.chmod, self.mine / "sub", 0o700)
+        self.assertIn("everything is as it was", self.run_it("apply")[1][-1]["error"])
+        self.assertEqual(self.git(self.mine, "status", "--porcelain").splitlines(), ["?? \"his own\"", "?? installed"])
+        self.assertEqual((self.mine / "file").read_text(), "with a folder")
+        os.chmod(self.mine / "sub", 0o700)   # there is room again
+        self.assertEqual(self.run_it("apply")[0], 0)
+        self.assertEqual((self.mine / "sub" / "one").read_text(), "2")
+
+    def test_a_file_of_his_in_the_way_stays(self):
+        (self.mine / "notes").write_text("his")
+        (self.theirs / "notes").write_text("theirs")
+        self.commit("something better")
+        self.assertIn("as it was", self.run_it("apply")[1][-1]["error"])
+        self.assertEqual((self.mine / "notes").read_text(), "his")
+
+    def test_what_was_fetched_and_never_installed_is_installed(self):
+        self.assertFalse((HOME / "Library" / "Application Support" / "Righthand" / "installed").exists())
+        self.assertEqual(self.run_it("apply")[0], 0)
+        self.assertTrue((self.mine / "installed").exists())
+
+    def test_a_key_or_an_address_that_is_not_committed_puts_nothing_out(self):
+        signers = self.theirs / "scripts" / "release-signers"
+        kept = signers.read_text()
+        self.git(self.theirs, "rm", "-q", "--cached", "scripts/release-signers")
+        self.git(self.theirs, "commit", "-qm", "forgot the key")
+        self.assertIn("Commit it", self.release("make", code=1))
+        self.assertEqual(signers.read_text(), kept)
+        self.git(self.theirs, "reset", "-q", "--hard", "HEAD~1")
+        (self.theirs / "scripts" / "updates.json").write_text('{"from": ""}')
+        self.git(self.theirs, "commit", "-qam", "forgot the address")
+        self.env["RIGHTHAND_UPDATES_FROM"] = self.at
+        self.assertIn("would not know where to look", self.release("put", code=1))
+
+    def test_a_new_key_has_to_be_brought_by_the_old_one(self):
+        conf = self.maker / ".config" / "righthand"
+        for f in ("release-key", "release-key.pub"):
+            (conf / f).rename(conf / f"old-{f}")
+        self.release("key")
+        self.git(self.theirs, "commit", "-qam", "a new key")
+        self.assertIn("copies out there now", self.release("make", code=1))
+        for f in ("release-key", "release-key.pub"):   # signed with the old one, it brings the new one
+            (conf / f).rename(conf / f"new-{f}")
+            (conf / f"old-{f}").rename(conf / f)
+        self.release("make")
+        self.assertEqual(self.run_it("apply")[0], 0)
+        for f in ("release-key", "release-key.pub"):
+            (conf / f"new-{f}").rename(conf / f)
+        self.commit("signed with the new key")
+        self.assertEqual(self.run_it("check")[1][0]["new"], ["signed with the new key"])
+
+    def test_another_mac_that_puts_out_versions_goes_by_what_is_out_there(self):
+        there = self.dir / "there"
+        shutil.copytree(self.out, there)
+        (self.maker / ".config/righthand/release-put").write_text("true\n")
+        self.git(self.theirs, "commit", "-q", "--amend", "-m", "another history")
+        shutil.rmtree(self.out)   # it has never made one
+        self.out.mkdir()
+        self.assertIn("release.py put --first", self.release("put", code=1))
+        for f in there.iterdir():
+            shutil.copy(f, self.out)
+        self.assertIn("could not move on", self.release("put", code=1))
+
+    def test_nothing_there(self):
+        (self.out / "latest.json").unlink()
+        self.refused("could not be fetched")
+
+    def test_only_https(self):
+        self.env["RIGHTHAND_UPDATES_FROM"] = "http://example.org/"
+        self.refused("https://")
+
+    def test_a_version_that_copies_could_not_move_on_to_is_not_made(self):
+        self.commit("something better")
+        self.git(self.theirs, "reset", "-q", "--hard", "HEAD~1")
+        (self.theirs / "file").write_text("another way")
+        self.git(self.theirs, "commit", "-qam", "another way")
+        self.assertIn("could not move on", self.release("make", code=1))
+        (self.theirs / "file").write_text("not committed")
+        self.assertIn("not committed", self.release("make", code=1))
+
+    def test_only_main_goes_out(self):
+        self.git(self.theirs, "checkout", "-q", "-b", "private")
+        (self.theirs / "secret").write_text("x")
+        self.git(self.theirs, "add", "-A")
+        self.git(self.theirs, "commit", "-qm", "a secret")
+        self.assertIn("branch main", self.release("make", code=1))
+        self.git(self.theirs, "checkout", "-q", "main")
+        self.commit("something better")
+        heads = self.git(self.dir, "bundle", "list-heads", str(self.out / "righthand-3.bundle"))
+        self.assertEqual([h.split()[1] for h in heads.splitlines()], ["refs/heads/main"])
+
+    def test_put(self):
+        self.assertIn("Write that command", self.release("put", code=1))
+        (self.maker / ".config/righthand/release-put").write_text("touch put-there\n")
+        self.assertIn("hands out", self.release("put", "--say", "In plain words"))
+        self.assertTrue((self.out / "put-there").exists())
+        self.assertIn("In plain words", self.release("check"))
+
+    def test_a_first_install(self):
+        env = {**self.env, "HOME": str(self.dir / "new"), "RIGHTHAND_FOLDER": str(self.dir / "new" / "Righthand"), "RIGHTHAND_ONLY_FETCH": "1"}
+        (self.dir / "new").mkdir()
+        get = lambda: subprocess.run(["/bin/zsh", "-c", f"curl -fsSL {self.at}get.sh | zsh"], env=env, capture_output=True, text=True)  # noqa: E731
+        p = get()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((self.dir / "new" / "Righthand" / "file").read_text(), "with a key")
+        (self.dir / "new" / "Righthand" / "install.sh").chmod(0o644)
+        self.assertIn("there already", get().stderr)
+        (self.dir / "new" / "Righthand" / "install.sh").chmod(0o755)
+        self.assertIn("To go on:  cd", get().stderr)   # fetched, but the installer broke off
+        shutil.rmtree(self.dir / "new" / "Righthand")
+        note = self.out / "latest.json"
+        note.write_text(note.read_text() + " ")
+        self.assertIn("not signed", get().stderr)
+        self.assertFalse((self.dir / "new" / "Righthand").exists())
 
 
 class Memory(unittest.TestCase):

@@ -291,6 +291,7 @@ struct SettingsView: View {
     @AppStorage("showHands") var showHands = true
     @AppStorage("smoothPointer") var smoothPointer = false
     @AppStorage("keepConversations") var keepConversations = true
+    @AppStorage("lookForUpdates") var lookForUpdates = false
     @State private var newFact = ""
     @State private var cleared = false
 
@@ -373,9 +374,13 @@ struct SettingsView: View {
                 else if !updates.error.isEmpty { Text(updates.error).foregroundStyle(.orange) }
                 else if !updates.new.isEmpty {
                     Text("Newer: " + updates.new.prefix(4).joined(separator: "; ") + (updates.new.count > 4 ? "; and \(updates.new.count - 4) more" : ""))
-                    Text(health.recording() ? "Update after the call: Righthand starts again for it." : "It is fetched from GitHub, built on this Mac, and Righthand starts again. A few minutes.")
-                } else if updates.checked { Text("This is the newest.") }
-                else { Text("Righthand never looks by itself.") }
+                    Text(health.recording() ? "Update after the call: Righthand starts again for it." : "It is fetched from \(updates.from.isEmpty ? "GitHub" : updates.from), built on this Mac, and Righthand starts again. A few minutes.")
+                } else if updates.checked { Text(updates.date.isEmpty ? "This is the newest." : "This is the newest, from \(updates.date).") }
+                else { Text(lookForUpdates ? "Righthand looks once a day." : "Righthand looks only when you press this.") }
+            }
+            Toggle(isOn: $lookForUpdates) {
+                Text("Look for a newer version once a day")
+                Text("It tells you when there is one. Nothing is installed until you press Update.")
             }
         }
     }

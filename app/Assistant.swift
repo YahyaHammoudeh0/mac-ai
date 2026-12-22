@@ -42,6 +42,7 @@ func toolSymbol(_ name: String) -> String {
     if name.contains("mail") { return "envelope" }
     if name.contains("browser") || name.contains("url") || name.contains("web") { return "safari" }
     if name.contains("music") { return "music.note" }
+    if name.contains("storage") { return "internaldrive" }
     if name.contains("file") || name.contains("finder") { return "folder" }
     return "bolt.horizontal"
 }
@@ -179,7 +180,7 @@ final class AssistantModel: ObservableObject {
             let args = raw.sorted { $0.key < $1.key }.map { ($0.key, "\($0.value)") }
             let risky = c["risky"] as? Bool == true
             pending = PendingAction(id: id, tool: c["tool"] as? String ?? "", summary: c["summary"] as? String ?? "", args: args, risky: risky)
-            if allowAll, !(risky && Pref.reviewRisky) { decide(true) }
+            if allowAll, !(risky && Pref.reviewRisky), c["always"] as? Bool != true { decide(true) }
             else { acting = false; NSApp.activate(ignoringOtherApps: true); onReview?() }  // show the card, with the keyboard on it
         }
         if let done = obj["done"] as? [String: Any] {

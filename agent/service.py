@@ -125,6 +125,8 @@ def risky_reason(name: str, args: dict, prompt: str = "") -> str:
         return "" if routines.ASKED.search(prompt) else "You did not ask for this. It would come up by itself later, or change what does."
     if name == "learn_word" and not ABOUT_WORDS.search(prompt):  # the same: it changes every later dictation
         return "You did not ask for this. It would change what is typed when you dictate."
+    if name == "storage_clear":
+        return sys.modules[core.TOOLS[name].fn.__module__].preview(args)
     if name == "ui":
         return next((w for w in (core.call_tool("gui_risky", {"step": st}) for st in args.get("do") or []) if w), "")
     if name == "mcpfs_run" and re.search(r"send|post|reply|delete|remove|pay|publish", str(args.get("tool") or ""), re.I):
@@ -419,6 +421,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/tool":
                 if self._remote_ip() is not None and getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "memory":
                     return self._json(403, {"error": "what Righthand remembers is changed on the Mac itself"})
+                if body.get("name") == "storage_clear":  # it would refuse by itself, as nobody has said yes
+                    return self._json(403, {"error": "clearing is done from the notch, where he sees what goes"})
                 if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "internal":  # parts of others, without their checks
                     return self._json(403, {"error": "this is not a tool to be called by itself"})
                 if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "gui":  # the screen: only as a guest, whom he has let in
@@ -621,17 +625,22 @@ class Handler(BaseHTTPRequestHandler):
             # a step that sends, posts, pays for or deletes something is shown to him first, whatever the mode
             if confirm == "refuse":
                 return refuse_risky(name, args, prompt)
+            always = name == "storage_clear"  # deletes for good: he sees what, also where he has switched the questions off
+            if not confirm and not always:
+                return True
             why = risky_reason(name, args, prompt)
-            if confirm == "risky" and not why:
+            if (confirm == "risky" or always) and not why:
                 return True
             cid = os.urandom(6).hex()
             ev = threading.Event()
             PENDING[cid] = [ev, False]
             t = core.TOOLS.get(name)
-            emit({"confirm": {"id": cid, "tool": name, "args": args, "risky": bool(why),
+            emit({"confirm": {"id": cid, "tool": name, "args": {} if always else args, "risky": bool(why), "always": always,
                               "summary": why or (t.description.split(". ")[0] if t else name)[:160]}})
             try:
                 ev.wait(CONFIRM_TIMEOUT)
+                if always and PENDING[cid][1]:
+                    sys.modules[core.TOOLS[name].fn.__module__].agreed(args)
                 return PENDING[cid][1]
             finally:
                 PENDING.pop(cid, None)
@@ -639,7 +648,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if notice:
                 emit({"notice": notice})
-            emit({"done": core.run(prompt, on_event=emit, confirm=ask if confirm else None, **kw)})
+            emit({"done": core.run(prompt, on_event=emit, confirm=ask, **kw)})
         except OSError:  # he stopped the run (Esc Esc) or closed the island
             core.log("ask: ended without an answer (stopped, the island closed, or a new request took its place)")
             self.close_connection = True

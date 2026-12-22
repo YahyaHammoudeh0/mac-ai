@@ -69,7 +69,8 @@ final class Job {
     func stop() { _ = LoginAgent.launchctl(["kill", "TERM", target]) }
 }
 
-/// Settings > General: which version this is, and a newer one when he asks for it. Nothing looks for updates by itself.
+/// Settings > General: which version this is, and a newer one when he asks for it. It looks by itself, once a day, only
+/// where he has switched that on (Pref.lookForUpdates), and installs nothing by itself.
 final class Updates: ObservableObject {
     static let shared = Updates()
     @Published var version = ""
@@ -78,6 +79,9 @@ final class Updates: ObservableObject {
     @Published var busy = false
     @Published var step = ""
     @Published var error = ""
+    @Published var from = ""                 // where newer versions come from: "GitHub" or a web address
+    @Published var date = ""                 // of the newest version there is, where that is told
+    private var timer: Timer?
     private let job = Job("update")
     private var finished = false
     var said: (String, String) -> Void = { _, _ in }   // a notification: title, words
@@ -90,6 +94,32 @@ final class Updates: ObservableObject {
                 if running { self.go() } else if let last { self.tell(done: last["done"] as? Bool == true, last["error"] as? String ?? "") }
             }
         }
+        timer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in self?.lookByItself() }
+    }
+
+    /// Once a day where he has asked for it. It says that there is something newer, once for each version, and no more.
+    private func lookByItself() {
+        let d = UserDefaults.standard
+        guard Pref.lookForUpdates, !busy, Date().timeIntervalSince1970 - d.double(forKey: "lookedForUpdates") > 86_400 else { return }
+        d.set(Date().timeIntervalSince1970, forKey: "lookedForUpdates")
+        ask(look: true) { got in
+            // Looking that never works would look the same as nothing being new: after a week he is told, once a week.
+            if got?["new"] == nil {
+                let since = d.double(forKey: "couldLookForUpdates"), now = Date().timeIntervalSince1970
+                if since == 0 { d.set(now, forKey: "couldLookForUpdates") }
+                else if now - since > 7 * 86_400 {
+                    d.set(now, forKey: "couldLookForUpdates")
+                    self.said("Righthand could not look for updates for a week", got?["error"] as? String ?? "The assistant service is not answering.")
+                }
+                return
+            }
+            d.set(Date().timeIntervalSince1970, forKey: "couldLookForUpdates")
+            guard let new = got?["new"] as? [String], let first = new.first, !self.busy else { return }
+            self.new = new; self.error = ""; self.from = got?["from"] as? String ?? self.from
+            guard d.string(forKey: "toldOfUpdate") != first else { return }
+            d.set(first, forKey: "toldOfUpdate")
+            self.said("There is a newer Righthand", "\(first). Settings > General installs it.")
+        }
     }
 
     private func tell(done: Bool, _ why: String) {
@@ -98,25 +128,38 @@ final class Updates: ObservableObject {
         else { error = why; said("Righthand could not be updated", why) }
     }
 
-    /// look: also ask GitHub. Without it only the version is read, which needs no network.
+    /// look: also ask where updates come from. Without it only the version is read, which needs no network.
     func check(look: Bool) {
         guard !busy else { return }
         if job.running { go(); return }     // begun by the copy of the app that this one has replaced
         if look { busy = true; step = "Looking for a newer version"; error = "" }
+        ask(look: look) { got in
+            if look { self.busy = false }
+            self.version = got?["version"] as? String ?? self.version
+            guard look else { return }
+            self.error = got == nil ? "The assistant service is not answering." : got?["error"] as? String ?? ""
+            self.new = got?["new"] as? [String] ?? []
+            self.from = got?["from"] as? String ?? self.from
+            self.date = Self.day(got?["date"] as? String ?? "")
+            self.checked = self.error.isEmpty
+        }
+    }
+
+    /// "2026-12-22" as he writes a date.
+    private static func day(_ s: String) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: s).map { $0.formatted(date: .long, time: .omitted) } ?? ""
+    }
+
+    private func ask(look: Bool, _ then: @escaping ([String: Any]?) -> Void) {
         var req = URLRequest(url: AGENT.appendingPathComponent("update"))
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["look": look])
         URLSession.shared.dataTask(with: req) { data, _, _ in
             let got = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            DispatchQueue.main.async {
-                if look { self.busy = false }
-                self.version = got?["version"] as? String ?? self.version
-                guard look else { return }
-                self.error = got == nil ? "The assistant service is not answering." : got?["error"] as? String ?? ""
-                self.new = got?["new"] as? [String] ?? []
-                self.checked = self.error.isEmpty
-            }
+            DispatchQueue.main.async { then(got) }
         }.resume()
     }
 

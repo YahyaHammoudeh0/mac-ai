@@ -24,7 +24,11 @@ if [[ -n $ALL ]]; then
   ENVF=$HOME/.config/righthand/machine.env
   DATA=$(grep '^RIGHTHAND_HOME=' $ENVF 2>/dev/null | cut -d= -f2- | tr -d '"')
   [[ -n $DATA && $DATA == "$HOME/Library/Application Support/Righthand" ]] && rm -rf "$DATA"
-  rm -f ~/Library/"Application Support"/Righthand/{conversations.json,settings.log,settings.plist,update.log,update.plist,installed}
+  rm -f ~/Library/"Application Support"/Righthand/{conversations.json,settings.log,settings.plist,update.log,update.plist,installed,updates-seen.json}
+  if [[ -f ~/.config/righthand/release-key ]]; then   # whoever puts out versions: without it no copy can be updated any more
+    mkdir -p -m 700 ~/righthand-release-key && mv -n ~/.config/righthand/release-key* ~/righthand-release-key/ || { print -u2 "The release key could not be moved out of ~/.config/righthand, so nothing more was deleted."; exit 1; }
+    print "The key that versions are signed with is now in ~/righthand-release-key."
+  fi
   security delete-keychain ~/Library/Keychains/righthand-signing.keychain-db 2>/dev/null
   rm -rf ~/.config/righthand ~/Library/Logs/righthand ~/Library/Caches/righthand ~/.local/state/righthand .venv .venv-llm app/build
   print "Settings, downloaded models, Python environments, logs and caches are deleted."
