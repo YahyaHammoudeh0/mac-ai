@@ -63,6 +63,26 @@ def boxes(text):
 
 
 class Todos(unittest.TestCase):
+    def test_a_tick_never_moves_to_another_thing(self):
+        """Alike in most words, and not the same: the model is asked, and without its yes both are kept."""
+        for a, b in (("Me: write the test plan for the export", "Me: review the test plan for the export"),
+                     ("Me: send Tom the draft contract", "Me: send Tom the signed contract"), ("Me: open the ticket for the printer", "Me: close the ticket for the printer")):
+            got = boxes(carry(note(todo=[("x", a)]), note(todo=[(" ", b)]), lambda rules, cases: "[]")["text"])
+            self.assertIn(f"- [ ] {b}", got, a)
+            self.assertIn(f"- [x] {a}", got, "what he did is not lost")
+
+    def test_his_own_lines_under_the_action_items_stay(self):
+        old = note(todo=[(" ", "Me: call the bank")]).replace("- [ ] Me: call the bank", "- [ ] Me: call the bank\n  ask for Mrs Lind\nBring the old folder.")
+        got = carry(old, note(todo=[(" ", "Me: call the bank")]))["text"]
+        self.assertIn("- [ ] Me: call the bank\n  ask for Mrs Lind", got)
+        self.assertIn("Bring the old folder.", got)
+
+    def test_a_name_he_gave_to_file_and_heading_stays(self):
+        old = note(title="Budget with Tom")
+        got = again.carry(old, note(title="Quarterly numbers"), "2026-12-18 1000 Zoom - Budget with Tom.md", again.Same(None), "2026-12-18 1000 Zoom - Demo.md")
+        self.assertIn("Budget with Tom", got["name"])
+        self.assertTrue(got["text"].lstrip().startswith("# Budget with Tom") or "# Budget with Tom" in got["text"][:200])
+
     def test_nothing_done_nothing_changed(self):
         new = note("Demo and room", [(" ", "Me: book the room (Monday)")], OTHERS)
         got = carry(note(todo=[(" ", "Me: book a room (by Monday)")], said=OTHERS), new)

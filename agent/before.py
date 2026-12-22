@@ -263,8 +263,12 @@ def _person(name: str, every: list[dict], known: list[str]) -> dict | None:
             return None
         by_name = {n["note"]: n for n in every}
         calls = [by_name[c] for c in (Path(str(x["note"])).name for x in got["calls"]) if c in by_name]
-        dated = {f"{t['text']} ({t['due']})": _line(t) for t in todos.items() if t["due"]}
-        return {"name": got["name"], "calls": calls, **{w: [dated.get(x) or _sentence(x) for x in got[w]] for w in ("mine", "theirs")}}
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - TODO_DAYS * 86400))
+        lines: dict[str, list] = {}  # the same words may be there twice, from two days: both lists begin with the newest
+        for t in todos.items():
+            lines.setdefault(t["text"] + (f" ({t['due']})" if t["due"] else ""), []).append(_line(t) if t["day"] >= since else "")
+        return {"name": got["name"], "calls": calls,
+                **{w: [s for s in (lines[x].pop(0) if lines.get(x) else _sentence(x) for x in got[w]) if s] for w in ("mine", "theirs")}}
     spelled = _spelled(name, known)
     if not spelled:
         return None
@@ -324,6 +328,8 @@ def find(title: str = "", people=()) -> dict | None:
         names = names or [max(_spelled(p, known), key=lambda s: (len(_words(s)), s)) for p in _in_title(title, known)]
         if len(names) == 1:
             one = _person(names[0], every, known)
+            if one and STRANGERS & set(_words(title)) and len(_words(one["name"])) < 2:
+                one = None  # an interview: the Tom of the notes, who has no surname there, is probably another
             got = _of_person(one, names[0], every) if one else None
         elif names:
             last = _by_title(title, names, every) or _by_group(names, every)
@@ -377,7 +383,7 @@ def events() -> list[dict] | None:
 
     macOS asks once whether that is allowed. The question may only come up while he is waiting for an answer: something
     that runs by itself (a routine at nine in the morning) has nobody to stream to, and is told that it is not allowed."""
-    ask = core.NOTICE.get("emit") is not None
+    ask = core.NOTICE.get("emit") is not None and not getattr(core._run_state, "alone", False)
     try:
         token = (core.CONFIG_DIR / "hands-token").read_text().strip()
         req = urllib.request.Request(HANDS_URL + "/calendar", data=json.dumps({"ask": ask}).encode(),
@@ -414,7 +420,11 @@ def calendar_text() -> str:
     """For the day brief: the calendar through the app, which sees repeating meetings too; the older script where the
     app cannot tell."""
     got = events()
-    return core.call_tool("skill_calendar_today", {}, limit=None) if got is None else as_list(got)
+    if got is not None:
+        return as_list(got)
+    if getattr(core._run_state, "alone", False):  # the script may bring up a question of macOS's as well
+        raise RuntimeError("The calendar could not be read: the Righthand app did not answer.")
+    return core.call_tool("skill_calendar_today", {}, limit=None)
 
 
 def prepare(who: str) -> str:

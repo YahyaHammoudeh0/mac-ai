@@ -302,6 +302,10 @@ def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temper
         return {"content": content, "tool_calls": calls}
 
 
+class Stopped(Exception):
+    """A run nobody waits for has made way for something else."""
+
+
 REFUSED = "This action was not allowed: the answer was no."  # what the model is told when he presses Don't Allow
 STATS: dict = {}  # timing of the last streamed LLM turn, for the log
 QUESTION = re.compile(r"\?|\b(tell me|what|how many|how much|which|who|whose|when|where|why|is there|are there|does|do i|"
@@ -594,7 +598,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
         on_event: Callable[[dict], None] | None = None, only: list[str] | None = None,
         history: list[dict] | None = None, device: str | None = None,
         confirm: Callable[[str, dict], bool] | None = None, screen: bool = False,
-        observation: str | None = None, url: str = "") -> dict:
+        observation: str | None = None, url: str = "", stop: Callable[[], bool] | None = None) -> dict:
     """Run the tool loop. Returns {"answer", "steps": [{"tool","args","result"}], "ms"}.
 
     With on_event the run is streamed: {"delta": text} as the answer is written, {"tool": name, "args": {...}}
@@ -648,6 +652,8 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
     failed: list[dict] = []  # tool calls that did not work: shown to him as they are, whatever the model says
     answer = ""
     for step in range(max_steps + 1):
+        if stop and stop():
+            raise Stopped
         last = step == max_steps or stuck >= 2  # going round in circles: no more tools, say where things stand
         if last:  # out of tool budget: make it answer with what it has
             messages.append({"role": "user", "content": "Stop using tools now and give your final answer."})

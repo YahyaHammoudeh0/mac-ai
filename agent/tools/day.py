@@ -60,7 +60,10 @@ PARTS: list[tuple[str, str | Callable[[], str], float, int]] = [
 def _ask(title: str, what: str | Callable[[], str]) -> tuple[threading.Thread, list]:
     """Start asking for one part, or join the last time it was asked if that has still not come back: a script that
     waits for his answer to a question of macOS's must not be started again and again behind it."""
+    alone = getattr(core._run_state, "alone", False)
+
     def go(box: list) -> None:
+        core._run_state.alone = alone  # that nobody waits for this is kept by thread
         try:
             box.append(core.call_tool(what, {}, limit=None) if isinstance(what, str) else what())
         except Exception as e:  # noqa: BLE001

@@ -263,7 +263,7 @@ private struct AgainSheet: View {
                     }
                     .pickerStyle(.radioGroup).labelsHidden()
                 }
-                Text("The sound is transcribed and summarised afresh with what Righthand can do today: telling the other people apart, and clearer notes. What you ticked or dropped, the names you gave and what you wrote yourself are carried over.")
+                Text("The sound is transcribed and summarised afresh with what Righthand can do today: telling the other people apart, and clearer notes. What you ticked or dropped, the names you gave, sections of your own and your lines under Action items are carried over. Changes inside the summary or the decisions stay in the version you have now.")
                     .fixedSize(horizontal: false, vertical: true)
                 Text("The note you have now is kept, and one click brings it back. This goes on in the background and waits while a call is recorded.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

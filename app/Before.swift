@@ -252,6 +252,7 @@ final class BeforeCall {
 
     private var seen: Set<String> = []         // meetings whose card has come (or that have none)
     private var refused: Set<String> = []      // put away with Esc or its cross: not shown again when the call starts
+    private var putAway: (who: String, at: Date)?   // the same card is not brought back by the names of the call either
     private var entry: Diary.Entry?, until = Date.distantPast, goes = Date.distantPast, came = Date.distantPast, ofCall = false
     private var heights: (notch: CGFloat, side: CGFloat) = (0, 0)   // of the card that is shown, or about to be
     private var timer: Timer?, watch: Timer?, monitors: [Any] = []
@@ -344,7 +345,7 @@ final class BeforeCall {
     static func current(_ all: [Diary.Entry], _ now: Date) -> Diary.Entry? {
         let on = all.filter { !$0.allDay && $0.end > now && $0.end.timeIntervalSince($0.start) < 8 * 3600 }
         let near = on.filter { abs($0.start.timeIntervalSince(now)) <= 600 }
-        return near.count == 1 ? near[0] : near.isEmpty && on.count == 1 ? on[0] : nil
+        return near.count == 1 ? near[0] : nil     // one that is long under way says nothing about a call that begins now
     }
 
     private func byNames(_ began: Date) {
@@ -353,7 +354,12 @@ final class BeforeCall {
         let firsts = Set(talking.map(first))
         if ofCall, let c = model.card, c.people.isEmpty || c.people.contains(where: { firsts.contains(first($0)) }) { return }
         find("", talking.sorted()) { [weak self] _, card in
-            guard let self, let card, self.call == began, self.inCall() else { return }
+            guard let self, self.call == began, self.inCall() else { return }
+            guard let card else {     // somebody the notes do not know: then what is shown, or in the menu, is of the wrong meeting
+                if self.ofCall { self.close(refuse: false); self.model.card = nil }
+                return
+            }
+            if let p = self.putAway, p.who == card.name, Date().timeIntervalSince(p.at) < 3600 { return }
             self.ofCall = true
             self.offer(card, nil, until: Date().addingTimeInterval(120), replace: true)
         }
@@ -415,6 +421,7 @@ final class BeforeCall {
     func close(refuse: Bool) {
         guard model.shown else { return }
         if refuse, let e = entry { refused.insert(e.id) }
+        if refuse, let c = model.card { putAway = (c.name, Date()) }
         model.shown = false; model.hovering = false
         watch?.invalidate(); watch = nil
         monitors.forEach(NSEvent.removeMonitor); monitors = []

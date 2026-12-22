@@ -19,9 +19,12 @@ import Foundation
         check(see(" It is ready.", "own words. Send the address to Tom. It was read"), .changed, "a word was changed")
         check(see(" to Tom. It is ready.", "own words. Send the address to Thomas. It is ready."), .changed, "one further back")
         check(see(" It is ready.", "own words. Send the address"), .changed, "the app has swallowed the end of it")
-        check(see(" It is ready.", "Something else altogether, in another place."), .unknown, "the app speaks of something else")
-        check(see(" It is ready.", "ready."), .unknown, "an editor that shows the last word only")
-        check(see(" It is ready.", ""), .unknown, "an empty field")
+        check(see(" It is ready.", "Something else altogether, in another place."), .other, "the app speaks of something else")
+        check(see(" is", "Nobody knows where Leo is", "The export is"), .other, "his own text that happens to end alike")
+        check(see(".", "Shopping for the weekend.", "The export is ready."), .other, "many a text ends in a full stop")
+        check(see(" is", "own words. The export is", "The export is"), .ours(3), "and ours does too")
+        check(see(" It is ready.", "ready."), .other, "an editor that shows the last word only")
+        check(see(" It is ready.", ""), .other, "an empty field: it was sent, or cleared")
         check(see(" It is ready.", nil), .unknown, "an app that says nothing")
 
         // Whatever stands there, what may be deleted is never more than the dictated words themselves.

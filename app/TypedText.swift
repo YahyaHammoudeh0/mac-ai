@@ -9,19 +9,21 @@ enum TypedText {
     enum Seen: Equatable {
         case ours(Int)   // it stands there; so many backspaces take it away
         case changed     // it was there, and the app or its owner has changed it since
-        case unknown     // the app does not say, or speaks of something else (terminals, some web pages)
+        case other       // there is text, and none of it is ours: the caret is elsewhere, or the app speaks of something else
+        case unknown     // the app does not say (terminals, some web pages)
     }
 
     /// `typed` is all that was typed so far, `gone` the end of it that is to be deleted. Is that what stands before the
     /// caret? `before` is a little more than its length.
     static func look(for gone: String, of typed: String, before: String?) -> Seen {
-        guard let before, !before.isEmpty else { return .unknown }
-        let want = plain(gone), all = Array(before)
+        guard let before else { return .unknown }
+        // Also the few letters before the part to go: many a text ends in " is" or in a full stop.
+        let want = plain(gone), all = Array(before), lead = plain(String(typed.dropLast(gone.count).suffix(6)))
         for n in max(0, gone.count - 12)...(gone.count + 12) where n <= all.count {
-            if plain(String(all.suffix(n))) == want { return .ours(n) }
+            if plain(String(all.suffix(n))) == want, plain(String(all.dropLast(n).suffix(lead.count + 6))).hasSuffix(lead) { return .ours(n) }
         }
         let there = plain(before), words = plain(String(typed.suffix(60))).split { !$0.isLetter }.filter { $0.count > 2 }.suffix(6)
-        return words.count > 1 && words.filter { there.contains($0) }.count * 2 >= words.count ? .changed : .unknown
+        return words.count > 1 && words.filter { there.contains($0) }.count * 2 >= words.count ? .changed : .other
     }
 
     /// The same text whatever an app makes of quotes, dots, spaces and line ends as they are typed.
@@ -105,13 +107,14 @@ enum TypedText {
     }
 
     /// The same, asked of the app. What it says may lag behind the keys, so "changed" is only believed the fourth time.
-    static func look(for gone: String, of typed: String, in pid: pid_t?) -> Seen {
+    /// sure: it has shown this dictation's words before, so other text there means something, once it is there to stay.
+    static func look(for gone: String, of typed: String, in pid: pid_t?, sure: Bool = false) -> Seen {
         guard let pid, let f = Field.focused(in: pid) else { return .unknown }
         var seen = Seen.unknown
         for turn in 0..<4 {
             if turn > 0 { usleep(50_000) }
-            seen = look(for: gone, of: typed, before: f.before(max(gone.utf16.count, 60)))
-            if seen != .changed { break }
+            seen = look(for: gone, of: typed, before: f.before(max(gone.utf16.count + 12, 60)))
+            if seen != .changed, !(sure && seen == .other) { break }
         }
         return seen
     }
@@ -120,13 +123,13 @@ enum TypedText {
     /// they are asked to describe themselves (as Hands.swift does while it works in one): asked here for that moment.
     static func lookHard(for gone: String, of typed: String, in pid: pid_t?) -> Seen {
         var seen = look(for: gone, of: typed, in: pid)
-        guard seen == .unknown, let pid else { return seen }
+        guard seen == .unknown || seen == .other, let pid else { return seen }
         let app = AXUIElementCreateApplication(pid), name = "AXManualAccessibility" as CFString
         AXUIElementSetMessagingTimeout(app, 0.1)
         var was: AnyObject?
         AXUIElementCopyAttributeValue(app, name, &was)
         if was as? Bool != true { AXUIElementSetAttributeValue(app, name, kCFBooleanTrue) }
-        for _ in 0..<8 where seen == .unknown { usleep(80_000); seen = look(for: gone, of: typed, in: pid) }
+        for _ in 0..<8 where seen == .unknown || seen == .other { usleep(80_000); seen = look(for: gone, of: typed, in: pid) }
         if was as? Bool != true { AXUIElementSetAttributeValue(app, name, kCFBooleanFalse) }
         return seen
     }

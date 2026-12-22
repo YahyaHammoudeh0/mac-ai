@@ -296,11 +296,21 @@ DICTATE, LIVE, BATCH = 0, 3, 8  # priorities
 
 def llm(messages: list[dict], max_tokens: int = 1500, timeout: int = 900, temperature: float = 0.3) -> str:
     body = json.dumps({"model": "local", "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
-                       "chat_template_kwargs": {"enable_thinking": False}}).encode()
+                       "chat_template_kwargs": {"enable_thinking": False}, "stream": True}).encode()
     req = urllib.request.Request(LLM_URL, data=body, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        out = json.load(r)
-    text = out["choices"][0]["message"]["content"] or ""
+    text, other = "", b""
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # word by word: ended in the middle (again.py), the model stops too
+        for raw in r:
+            if not raw.startswith(b"data:"):
+                other += raw if len(other) < 5_000_000 else b""
+            elif raw[5:].strip() != b"[DONE]":
+                got = json.loads(raw[5:])
+                if got.get("error"):
+                    raise RuntimeError(f"the model stopped: {str(got['error'])[:200]}")
+                for choice in got.get("choices") or []:
+                    text += (choice.get("delta") or {}).get("content") or ""
+    if not text and other.strip().startswith(b"{"):  # a server that answers in one piece whatever it is asked
+        text = json.loads(other)["choices"][0]["message"]["content"] or ""
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
@@ -1071,7 +1081,15 @@ def busy() -> str:
     return "notes" if jobs.qsize() or current_job["name"] else ""
 
 
-desk = again.Desk(lambda: audio_dir(), busy, jobs.put, log)
+def first_time(session: Path) -> None:
+    """A recording without a note: written up as after a call, once, and not while it is still being recorded."""
+    if (session / "recording").exists():
+        raise again.Failed("This meeting is still being recorded.")
+    if session.name != current_job["name"] and session not in list(jobs.queue):
+        jobs.put(session)
+
+
+desk = again.Desk(lambda: audio_dir(), busy, first_time, log)
 
 
 def drop_old_audio() -> None:
@@ -1161,6 +1179,11 @@ def call_on_this_mac() -> tuple[str, list] | None:
     """The call being recorded on this Mac and what the others have said in it, for subtitles.py."""
     c = live
     if not c or c.stop_evt.is_set() or c.meta.get("device"):
+        return None
+    try:  # its sound has stopped coming: the app ended in the middle of the call
+        if time.time() - (c.session / "system.pcm").stat().st_mtime > 15:
+            return None
+    except OSError:
         return None
     with c.lock:
         return c.session.name, [(s.start, s.name, s.text) for s in c.segs if s.who == "Others"]
@@ -1427,6 +1450,7 @@ def main() -> None:
     threading.Thread(target=drop_old_audio, daemon=True).start()
     requeue_pending()
     desk.start()
+    threading.Thread(target=dictation.ordinary, args=("",), daemon=True).start()  # the Mac's list of words, before it is needed
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"righthand speech service on 127.0.0.1:{PORT}")

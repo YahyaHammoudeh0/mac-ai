@@ -135,7 +135,7 @@ struct WhoIsWho: ToolbarContent {
                     }
                     if !who.also.isEmpty {
                         Divider()
-                        ForEach([who.name] + who.also, id: \.self) { name in Button("“\(name)” Is Somebody Else") { p.say(["part": name]) } }
+                        ForEach([who.name] + who.also, id: \.self) { name in Button("“\(name)” Is Somebody Else") { p.say(["part": name, "of": who.name]) } }
                     }
                 }
             } label: { Label("Who Is Who", systemImage: "person.2").labelStyle(.titleAndIcon) }

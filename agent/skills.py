@@ -19,6 +19,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import core
 from core import TOOLS, call_tool, log, notice, tool
 
 BUILTIN_DIR = Path(__file__).resolve().parent / "skills"
@@ -75,6 +76,14 @@ def _run_or_wait_for_him(language: str, src: str, argv: list[str], limit: float)
 
 
 MAX_OUT = 5000
+WORKED = core.CONFIG_DIR / "scripts-that-worked.json"  # so he has answered macOS's question about their apps
+
+
+def _worked() -> list[str]:
+    try:
+        return list(json.loads(WORKED.read_text()))
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def _load(path: Path) -> dict:
@@ -134,6 +143,8 @@ def _run_skill(path: Path, args: dict) -> str:
         # service makes macOS ask about "python3.12" instead, and while that dialog waits, nothing reaches the
         # app, not even from Righthand, which he has already allowed.
         # A skill that just hung is probably waiting on a dialog: it is tried again, but only briefly.
+        if getattr(core._run_state, "alone", False) and spec["name"] not in _worked():
+            raise RuntimeError(f"not read: macOS may first have to ask whether Righthand may use that app, and nobody is there to answer. Ask Righthand for it once ({spec['name']}).")
         limit = 2 if BLOCKED.get(spec["name"], 0) > time.time() else SCRIPT_TIMEOUT
         r = _run_or_wait_for_him("JavaScript" if kind == "jxa" else "AppleScript", src, list(vals.values()), limit)
         if r is not None:
@@ -144,6 +155,8 @@ def _run_skill(path: Path, args: dict) -> str:
             BLOCKED.pop(spec["name"], None)
             if code != 0:
                 raise RuntimeError(_hint((err or out).strip()[:400] or f"exit {code}"))
+            if spec["name"] not in _worked():
+                WORKED.write_text(json.dumps([*_worked(), spec["name"]]))
             out = (out or err).strip()
             return (out if len(out) <= MAX_OUT else out[:MAX_OUT] + "\n…(truncated)") or f"Done: {spec['name']}."
     env = {**os.environ, **{f"RIGHTHAND_{n.upper()}": v for n, v in vals.items()}}

@@ -535,11 +535,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e) }
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e); return e }
         NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] e in
-            guard let self, self.optionDown else { return }
-            if e.type == .keyDown {
-                if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SYNTH_TAG { return }  // our own typing
-                self.comboUsed = true
-            }
+            guard let self, self.optionDown || self.liveID != nil else { return }  // also between letting go and the last words
+            if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SYNTH_TAG { return }  // our own typing
+            if e.type == .keyDown, self.optionDown { self.comboUsed = true }
             self.liveFrozen = true  // the user typed or clicked: stop editing their text
         }
 
@@ -804,7 +802,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard self.liveID == id else { return }  // a newer dictation has started
                 self.liveBusy = false
-                let text = self.writer.read(answer)
+                var text = self.writer.read(answer)
+                // Nothing at all after words were typed is a slip of the recogniser, not a wish to have them deleted.
+                if final, text == "", !self.liveTyped.isEmpty, (answer?["taken"] as? Int ?? 0) == 0 { text = nil }
                 if final {
                     self.hud.hide(); self.liveID = nil; self.liveFinal = nil
                     if let text { self.keep(self.writer.everything ?? ""); self.keep(text); self.applyLive(text, final: true); self.writer.finished(text) }
@@ -853,7 +853,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let here = liveApp
         writer.change(into: target, in: here, last: final, still: { !self.liveFrozen && NSWorkspace.shared.frontmostApplication?.processIdentifier == here }) { typed in
             self.liveTyped = typed  // the text there is not what was typed: it was left alone, and the rest is offered
-            if final || self.liveID == nil { self.writer.refused = !self.liveFrozen; self.liveFrozen = true; self.applyLive(text, final: true) }
+            if final || self.liveID == nil, self.writer.idle { self.writer.refused = !self.liveFrozen; self.liveFrozen = true; self.applyLive(text, final: true) }
         }
     }
 
@@ -891,17 +891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func paste(_ text: String) {
         guard canType(text) else { return }
         log("pasted \(text.count) characters")
-        let pb = NSPasteboard.general
-        let old = pb.string(forType: .string)
-        pb.clearContents(); pb.setString(text, forType: .string)
-        let src = CGEventSource(stateID: .combinedSessionState)
-        let v: CGKeyCode = 9
-        let d = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: true); d?.flags = .maskCommand
-        let u = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: false); u?.flags = .maskCommand
-        d?.post(tap: .cghidEventTap); u?.post(tap: .cghidEventTap)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            if let old { pb.clearContents(); pb.setString(old, forType: .string) }
-        }
+        writer.paste(text)
     }
 
     // MARK: meetings

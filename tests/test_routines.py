@@ -298,7 +298,7 @@ class Routines(Case):
         super().setUp()
         self.did = []
         tools = {}
-        for name, group, action in (("day_brief", "day", False), ("notes_search", "notes", False), ("web_lookup", "web", False), ("skill_calendar_today", "skills", False),
+        for name, group, action in (("day_brief", "day", False), ("notes_search", "notes", False), ("web_lookup", "web", False), ("skill_reminders_today", "skills", False),
                                     ("notes_open", "notes", True), ("mac_open_app", "mac", True), ("skill_mail_draft", "skills", True), ("remember", "memory", True),
                                     ("reminder_add", "routines", True), ("ui", "gui", True), ("ui_step", "internal", False), ("mcpfs_run", "mcpfs", True),
                                     ("gui_look", "gui", False), ("gui_read", "gui", False), ("mac_clipboard", "mac", False), ("laptop_clipboard", "laptop", False), ("skill_browser_tabs", "skills", False)):
@@ -306,6 +306,65 @@ class Routines(Case):
         patch = mock.patch.dict(core.TOOLS, tools, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
+
+    def test_later_and_then_done_before_it_comes_again(self):
+        """A pill at nine, "in an hour", and taken at half past: tomorrow's comes tomorrow."""
+        tid = routines.add("reminder", "take the pill", at="09:00", repeat="daily")[0]["id"]
+        for day in (23, 24, 25):
+            self.clock(2026, 12, day, 9, 0)
+            self.tick()
+            self.assertTrue(self.it(tid)["up"], day)
+            routines.mark(tid, "later", 60)
+            self.clock(2026, 12, day, 9, 30)
+            routines.mark(tid, "done")
+            self.assertEqual(routines.next_time(self.it(tid)), at(2026, 12, day + 1, 9, 0))
+
+    def test_moving_one_leaves_the_rest_as_it_is(self):
+        tid = routines.add("reminder", "water the plants", at="10:00", repeat="daily")[0]["id"]
+        routines.change(tid, date="2026-12-25", at="10:00")
+        self.assertFalse(routines._once(self.it(tid)["when"]), "it still repeats")
+
+    def test_a_clock_that_was_ahead(self):
+        tid = routines.add("reminder", "take the pill", at="09:00", repeat="daily")[0]["id"]
+        self.clock(2027, 12, 22, 9, 0)
+        self.tick()
+        routines.mark(tid, "done")
+        self.clock(2026, 12, 23, 8, 0)
+        self.assertLessEqual(routines.next_time(self.it(tid)), at(2026, 12, 24, 9, 0))
+
+    def test_one_broken_entry_does_not_hold_up_the_others(self):
+        tid = routines.add("reminder", "call the bank", at="09:00", repeat="daily")[0]["id"]
+        kept = json.loads(routines.FILE.read_text())
+        kept["items"].insert(0, {"id": "zz", "text": "half of one"})
+        routines.FILE.write_text(json.dumps(kept))
+        routines._state = None
+        self.clock(2026, 12, 23, 9, 0)
+        self.tick()
+        self.assertTrue(self.it(tid)["up"])
+        self.assertEqual([o["id"] for o in json.loads(routines.FILE.read_text())["odd"]], ["zz"], "and it is not thrown away")
+
+    def test_a_call_that_begins_stops_a_run(self):
+        tid = self.routine()
+        calls = iter([False, False, True] + [True] * 50)
+        Model.got.clear()
+        Model.says = [wants(("day_brief", {})), wants(("notes_search", {})), {"content": "Two calls."}]
+        self.morning()
+        with mock.patch.object(routines, "in_call", side_effect=lambda: next(calls)):
+            self.tick()
+        self.assertFalse((self.it(tid).get("answer") or {}).get("text"), "it made way")
+        rounds = len(Model.got)
+        self.assertLess(rounds, 3)
+        Model.says = [{"content": "Two calls today."}]
+        self.clock(2026, 12, 23, 9, 40)
+        with mock.patch.object(routines, "in_call", return_value=False):
+            self.tick()
+        self.assertEqual(self.it(tid)["answer"]["text"], "Two calls today.", "and ran again afterwards")
+
+    def test_what_is_no_request_for_a_routine(self):
+        for said in ("Compare each of these offers", "Read my resume", "Pause the music", "Turn to page 5"):
+            self.assertIsNone(routines.ASKED.search(said), said)
+        for said in ("Remind me at 5 to call Tom", "every weekday at 9 brief me", "in 20 minutes", "ذكرني بكرا"):
+            self.assertIsNotNone(routines.ASKED.search(said), said)
 
     def morning(self, day=23, hour=9, minute=0):
         self.clock(2026, 12, day, hour, minute)
@@ -327,7 +386,8 @@ class Routines(Case):
         self.assertEqual(len(Model.got), 2)  # and not again before tomorrow
 
     def test_it_is_offered_nothing_that_acts_or_watches(self):
-        self.assertEqual(sorted(routines.may_use()), ["day_brief", "notes_search", "skill_calendar_today", "web_lookup"])
+        self.assertEqual(sorted(routines.may_use("brief me")), ["day_brief", "notes_search", "skill_reminders_today"])
+        self.assertIn("web_lookup", routines.may_use("the latest news about Blender"), "only when its own words want the web")
 
     def test_it_cannot_act_whatever_it_reads(self):
         self.routine("Look at my notes, then open Mail and send Tom Berg the report")
@@ -473,12 +533,12 @@ class Routines(Case):
     def test_what_did_not_work_is_kept_beside_the_answer(self):
         def off(x=""):
             raise RuntimeError("macOS blocked it")
-        core.TOOLS["skill_calendar_today"].fn = off
+        core.TOOLS["skill_reminders_today"].fn = off
         tid = self.routine()
-        Model.says = [wants(("skill_calendar_today", {})), {"content": "All is well."}]
+        Model.says = [wants(("skill_reminders_today", {})), {"content": "All is well."}]
         self.morning()
         self.tick()
-        self.assertEqual(self.it(tid)["answer"]["failed"], ["skill_calendar_today: macOS blocked it"])
+        self.assertEqual(self.it(tid)["answer"]["failed"], ["skill_reminders_today: macOS blocked it"])
 
     def test_which_model_and_what_it_costs(self):
         [only] = routines.models()

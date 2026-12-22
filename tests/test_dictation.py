@@ -57,6 +57,14 @@ COMMANDS = [
     ("New line.", "\n"),
     ("Is it ready? New line. I need it today.", "Is it ready?\nI need it today."),
     ("That is all, period, new line, next topic.", "That is all.\nNext topic."),
+    # Arabic that talks about lines and sentences, without a comma or with one
+    ("توم راجع الملف، حذف آخر جملة، وبعته", SAME),
+    ("كان يحكي، نسى آخر كلمة، وسكت.", SAME),
+    ("هو مسح آخر جملة، وبعدين رجعها", SAME),
+    ("ضفنا سطر جديد وخلصنا", SAME),
+    ("كتبوا سطر جديد بالملف", SAME),
+    ("المدير طلب فقرة جديدة عن الميزانية", SAME),
+    ("لازم نحكي عن نقطة أول سطر بالعقد", SAME),
     # taking back
     ("Let's meet on Monday. Scratch that. Let's meet on Tuesday.", "Let's meet on Tuesday."),
     ("The price is fine. Let's meet on Monday. Scratch that. Let's meet on Tuesday.", "The price is fine. Let's meet on Tuesday."),
@@ -160,6 +168,13 @@ STYLES = [
     ("tidy", "Uh-huh. Uh oh, it broke.", SAME),
     ("tidy", "Um.", SAME),                              # all there was: better typed than lost
     ("tidy", "هذا يعني انه جاهز", SAME),
+    ("tidy", "We drive to Umm Al Quwain tomorrow.", SAME),
+    ("tidy", "Um Khaled called.", SAME),
+    ("tidy", "Um I think so.", "I think so."),
+    ("plain", "Tom said it is done.", "Tom said it is done"),
+    ("plain", "Docker is down.", "Docker is down"),
+    ("plain", "Send it to Tom.", "send it to Tom"),
+    ("plain", "Will it run?", "will it run?"),
     ("spoken", "Um, so I think it is ready.", SAME),
     ("", "Um, so I think it is ready.", SAME),
     ("plain", "List the files in this folder.", "list the files in this folder"),
@@ -289,6 +304,11 @@ class Words(unittest.TestCase):
         self.assertEqual(self.read(), WORDS)
         dictation.FILE.write_text("Theo (heard as: the)\n", encoding="utf-8")   # written by hand: not used
         self.assertEqual(dictation.put_right("the house"), "the house")
+
+    def test_an_ordinary_word_is_not_given_away(self):
+        said = dictation.learn("Priya", "prior, prea")
+        self.assertIn("“prior” stays as it is", said)
+        self.assertEqual(dictation.put_right("The prior version was better. Ask prea."), "The prior version was better. Ask Priya.")
 
     def test_a_file_that_cannot_be_read_is_not_written_over(self):
         dictation.FILE.unlink()

@@ -61,6 +61,24 @@ class Case(unittest.TestCase):
 
 
 class WhoIsWho(Case):
+    def test_another_tom_is_nobody_the_notes_know(self):
+        """Tom Berg, Tom Hansen and a plain Tom are in the notes. Tom Hale is none of them, and gets nobody's promises."""
+        note(1, "Launch", ["Me", "Tom Berg"])
+        note(2, "Printing", ["Me", "Tom Hansen"])
+        note(3, "Salary", ["Me", "Tom"], todo=["Me: raise Tom's salary offer"])
+        self.assertIsNone(people.about("Tom Hale"))
+        self.assertEqual(people.about("Tom Berg")["name"], "Tom Berg")
+
+    def test_taking_a_name_apart_on_somebodys_page(self):
+        note(1, "Launch", ["Me", "Tom Berg", "Tom"])
+        note(2, "Printing", ["Me", "Tom Hansen"])
+        try:
+            people.part("Tom", "Tom Hansen")
+        except RuntimeError:
+            pass  # his entry is not written that way: nothing is done to the other's
+        self.assertIn("Tom Berg", self.names())
+        self.assertIn("Tom Hansen", self.names())
+
     def test_one_person_several_spellings(self):
         note(1, "A", ["Me", "Tom Berg"])
         note(2, "B", ["Me", "Berg, Tom"])

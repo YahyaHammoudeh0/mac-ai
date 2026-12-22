@@ -428,9 +428,15 @@ class Service(unittest.TestCase):
         S = self.s.Seg
 
         class Call:
-            stop_evt, lock, session, meta = threading.Event(), threading.Lock(), Path("/x/20261222-101500"), {}
+            stop_evt, lock, session, meta = threading.Event(), threading.Lock(), HOME / "20261222-101500", {}
             segs = [S("Me", 0, 1, "mine"), S("Others", 1, 2, "hi", name="Tom Berg"), S("Others", 2, 3, "yes")]
+        Call.session.mkdir()
+        sound = Call.session / "system.pcm"
+        sound.touch()
         with mock.patch.object(self.s, "live", Call()):
+            os.utime(sound, (1, 1))  # the app ended in the middle of the call, and nobody said so
+            self.assertIsNone(self.s.call_on_this_mac())
+            sound.write_bytes(b"\0\0")
             self.assertEqual(self.s.call_on_this_mac(), ("20261222-101500", [(1, "Tom Berg", "hi"), (2, "", "yes")]))
             with mock.patch.dict(Call.meta, device="laptop"):  # its sound is not what this Mac plays
                 self.assertIsNone(self.s.call_on_this_mac())

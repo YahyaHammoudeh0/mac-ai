@@ -365,11 +365,14 @@ final class Subtitles: NSObject {
 
     // MARK: sound out, lines in
 
+    private var triedAt = Date.distantPast
+
     private func tick() {
         if model.hover, !panel.frame.contains(NSEvent.mouseLocation) { model.hover = false }
         model.turn()
         let call = inCall()
-        if call { sound.stop() } else if !sound.running, !sound.start() {
+        if !call, !sound.running, Date().timeIntervalSince(triedAt) < 5 { return }   // it did not start a moment ago: not five times a second
+        if call { sound.stop() } else if !sound.running, { triedAt = Date(); return !sound.start() }() {
             model.tell("Righthand cannot hear what this Mac plays. Allow it in System Settings, Privacy & Security, Screen & System Audio Recording.")
             return
         }

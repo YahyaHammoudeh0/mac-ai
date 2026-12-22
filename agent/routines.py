@@ -49,14 +49,18 @@ DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sun
 # another group is not in by itself.
 # Left out on purpose, though they change nothing: the screen, the clipboard and the browser's tabs. Nobody has chosen to
 # show those at nine in the morning.
-LOOKS = {"github", "meetings", "notes", "day", "web"}
-LOOKS_TOO = {"skill_calendar_today", "skill_reminders_today", "skill_notes_search"}
+LOOKS = {"github", "meetings", "notes", "day"}
+# The web only for a routine whose own words want something from there: what is looked up leaves the Mac, and a note that is
+# read on the way could talk the model into looking up something private, with nobody watching.
+WEB = re.compile(r"\b(web|internet|online|google|search for|look up|news|latest|headlines?|weather|forecast|prices? of|price|stock|exchange rate|releases?|"
+                 r"new version|scores?)\b|[أا]خبار|الطقس|سعر|[أا]سعار|ابحث|الانترنت|الإنترنت", re.I)
+LOOKS_TOO = {"skill_reminders_today", "skill_notes_search"}  # the calendar comes with day_brief and call_prepare, through the app
 
 # His own words speak of a time or a reminder. Otherwise a page on screen may be the one that wants something set up for
 # later, and he is asked first (service.risky_reason).
-ASKED = re.compile(r"\b(remind\w*|reminders?|routines?|schedul\w*|every|each|daily|weekly|monthly|week-?days?|weekends?|tomorrow|tonight|"
-                   r"later|alarm|snooze|pause|resume|make it|(?:in|at|by|to|until) \d|\d+ ?(?:am|pm|min\w*|hours?)|\d\d?[:.]\d\d|o'?clock|"
-                   r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b|ذك[ّ]?ر|كل يوم|كل اسبوع|كل أسبوع|بكر[اةه]|غد[اً]|الساعة|دقيقة|دقايق|دقائق", re.I)
+ASKED = re.compile(r"\b(remind\w*|routines?|schedule|alarm|snooze|make it|daily|weekly|monthly|"
+                   r"(?:every|each) (?:\w+ )?(?:day|week-?day|week-?end|week|month|morning|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?|"
+                   r"in \d+ ?(?:min\w*|hours?|days?)|at \d\d?(?:[:.]\d\d)?)\b|ذك[ّ]?ر|كل يوم|كل اسبوع|كل أسبوع|بكر[اةه]|غد[اً]|الساعة|دقيقة|دقايق|دقائق", re.I)
 
 # A request for a routine that plainly wants something done. It would only say every morning that it cannot.
 ACTS = re.compile(r"(?:please )?(?:open (?!issues|pull|prs?\b|questions|to-?dos|tasks|tickets|items|points)|launch|send|e-?mail (?!s\b)|message|post|reply|"
@@ -72,12 +76,22 @@ _health: dict = {"at": 0.0, "is": {}}
 
 # ---------------------------------------------------------------------------------------------- keeping them
 
+def _whole(i) -> bool:
+    return (isinstance(i, dict) and isinstance(i.get("id"), str) and i.get("kind") in ("reminder", "routine") and isinstance(i.get("text"), str)
+            and isinstance(i.get("when"), dict) and ("moment" in i["when"] or isinstance(i["when"].get("at"), str)) and isinstance(i.get("after"), (int, float))
+            and "paused" in i)
+
+
 def _read() -> dict:
     """The file as it is. Only a missing one is empty: one that cannot be read must never be written over."""
     new = {"limit": LIMIT, "ran": {"day": "", "n": 0}, "items": []}
     try:
         got = json.loads(FILE.read_text())
-        return {**new, **got, "items": [dict(i) for i in got["items"]]}
+        whole = [dict(i) for i in got["items"] if _whole(i)]
+        odd = [i for i in got["items"] if not _whole(i)]  # one that is incomplete does not hold up the others; it is kept as it is
+        if odd:
+            core.log(f"routines: {len(odd)} entries in {FILE} are incomplete and left alone")
+        return {**new, **got, "items": whole, "odd": [*(got.get("odd") or []), *odd]}
     except FileNotFoundError:
         return new
     except (OSError, ValueError, KeyError, TypeError):
@@ -284,14 +298,17 @@ def next_time(it: dict) -> float | None:
     when = it["when"]
     if _once(when):
         return None if it.get("done") else when["moment"] if "moment" in when else _moment(date.fromisoformat(when["date"]), when["at"])
-    day = date.fromtimestamp(it["after"])
-    if it.get("done"):
+    after, far = it["after"], _now() + 62 * 86400
+    if after > far:  # the Mac's clock was ahead for a while: what was dealt with then was not
+        after = _now()
+    day = date.fromtimestamp(after)
+    if it.get("done") and date.fromisoformat(it["done"]) <= date.fromtimestamp(far):
         # never twice for one day, also when that day's 09:00 comes again further west
         day = max(day, date.fromisoformat(it["done"]) + timedelta(1))
     for n in range(70):
         if _falls_on(when, day + timedelta(n)):
             t = _moment(day + timedelta(n), when["at"])
-            if t > it["after"]:
+            if t > after:
                 return t
     return None
 
@@ -498,9 +515,11 @@ def change(tid: str, text: str = "", name: str = "", model: str | None = None, *
             it["model"] = _model(model)
         if any(time_given.values()):
             when, after = when_from(**time_given, old=it["when"])
-            if "moment" in when and not _once(it["when"]):  # "again in 20 minutes" puts today's off, and leaves the rest as it is
-                _pass(it, _now())
-                it["later"] = when["moment"]
+            if _once(when) and not _once(it["when"]) and not str(time_given.get("repeat") or "").strip():
+                # "again in 20 minutes" puts today's off, "on Friday this time" moves the next one; the rest stays as it is
+                t = when["moment"] if "moment" in when else _moment(date.fromisoformat(when["date"]), when["at"])
+                _pass(it, _now() if "moment" in when else max(t, next_time(it) or t))
+                it["later"] = t
                 if it["kind"] == "reminder":
                     it["up"] = 0
                 _tell()
@@ -522,7 +541,7 @@ def mark(tid: str, do: str, later: object = LATER_MIN) -> dict | None:
             s["items"].remove(it)
             it = None
         elif do == "done" and it["kind"] == "reminder":
-            _pass(it, now if it["up"] else next_time(it) or now)  # done before it came up: then the next one is dealt with
+            _pass(it, now if it["up"] or it["later"] else next_time(it) or now)  # done before it came up: then the next one is dealt with
             it["up"] = 0
         elif do == "later" and it["kind"] == "reminder":
             _pass(it, now)
@@ -597,8 +616,9 @@ About {owner}:
 {profile}"""
 
 
-def may_use() -> list[str]:
-    return [t.name for t in list(core.TOOLS.values()) if not t.action and (t.group in LOOKS or t.name in LOOKS_TOO)]
+def may_use(text: str = "") -> list[str]:
+    looks = LOOKS | ({"web"} if WEB.search(text) else set())
+    return [t.name for t in list(core.TOOLS.values()) if not t.action and (t.group in looks or t.name in LOOKS_TOO)]
 
 
 def _instructions() -> str:
@@ -624,13 +644,16 @@ def _why(e: Exception) -> str:
 
 def _go(it: dict) -> None:
     """One run, on a thread of its own, so that a reminder that is due meanwhile is not late for it."""
-    out, error, reached = {}, "", True
+    out, error, reached, call = {}, "", True, False
+    core._run_state.alone = True  # nobody is there to answer a question of macOS's (agent/before.py)
     tid, model = it["id"], model_of(it)
     try:
-        out = core.run(it["text"], system=_instructions(), actions=False, only=may_use(), confirm=lambda name, args: False,
-                       url=model["url"], max_steps=MAX_STEPS, max_tokens=MAX_TOKENS)
+        out = core.run(it["text"], system=_instructions(), actions=False, only=may_use(it["text"]), confirm=lambda name, args: False,
+                       url=model["url"], max_steps=MAX_STEPS, max_tokens=MAX_TOKENS, stop=in_call)
         if not out["answer"].strip():
             error = "The model gave no answer."
+    except core.Stopped:
+        call = True
     except Exception as e:  # noqa: BLE001
         error, reached = _why(e), not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError)
     now = _now()
@@ -642,13 +665,18 @@ def _go(it: dict) -> None:
             if it is None:
                 return  # removed while it ran
             it["started"] = 0
+            if call:  # one has begun: anew when it is over
+                it.update(later=now, tries=it["tries"] - 1)
+                return
             if error and it["tries"] < TRIES and not it["paused"]:
                 it["later"] = now + AGAIN_S * it["tries"]
                 core.log(f"routines: {it['id']} failed ({error}); again in {AGAIN_S * it['tries']} s")
                 return
             it["tries"] = 0
             it["answer"] = {"at": now, "ask": it["text"], "text": "" if error else out["answer"].strip(), "error": error, "state": "new", "model": model["name"],
-                            "looked": list(dict.fromkeys(st["tool"] for st in out.get("steps") or [])),
+                            # what went to the web is shown word for word
+                            "looked": list(dict.fromkeys(st["tool"] + (": " + str((st.get("args") or {}).get("question") or "")[:200] if st["tool"] == "web_lookup" else "")
+                                                         for st in out.get("steps") or [])),
                             "failed": [f"{f['tool']}: {f['error']}"[:300] for f in out.get("failed") or []][:5]}
     finally:
         _on["run"] = ""
@@ -826,7 +854,7 @@ def view() -> dict:
                     "model": model_of(it)["id"] if it["kind"] == "routine" else "",
                     "answer": {**a, "when": _at_words(a["at"], now)} if a else None})
     _left(s, now)
-    return {"error": "", "items": out, "models": [{k: m[k] for k in ("id", "name", "paid", "short", "cost")} for m in every],
+    return {"call": in_call(), "error": "", "items": out, "models": [{k: m[k] for k in ("id", "name", "paid", "short", "cost")} for m in every],
             "limit": s["limit"], "limits": LIMITS, "ran": s["ran"]["n"], "workdays": workdays()}
 
 

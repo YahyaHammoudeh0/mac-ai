@@ -54,7 +54,7 @@ final class DictationWriter {
         terminal = WritingStyle.group(bundle) == "terminals"
         query = "&style=\(WritingStyle.of(app: bundle).rawValue)&edits=\(Pref.spokenCommands ? 1 : 0)"
         taken = 0; done = 0; everything = nil; lineLost = false; refused = false; session += 1
-        typist.async { self.typed = "" }
+        typist.async { self.typed = ""; self.shown = false; self.asked = 0; self.home = nil }
     }
 
     /// The text of an answer of the speech service, as this app can take it.
@@ -71,7 +71,8 @@ final class DictationWriter {
 
     /// While he speaks text is only added, or a short end of it mended; more goes only when he took it back.
     func allows(delete: Int, adds: Bool, whole: Bool) -> Bool {
-        adds ? delete <= 40 || taken > done : whole && taken > done
+        if taken > done, waiting > 0 { return false }   // one taking back at a time: it may have to ask the app for its text first
+        return adds ? delete <= 40 || taken > done : whole && taken > done
     }
 
     /// Turns what this dictation typed so far into `new`. `refused`: the field no longer holds what was typed, so nothing
@@ -101,20 +102,31 @@ final class DictationWriter {
     private var waiting = 0  // changes on their way into the app
     var idle: Bool { waiting == 0 }
 
-    private var typed = ""   // what this dictation has put into the app and not taken back; only the typist's
+    // only the typist's:
+    private var typed = ""   // what this dictation has put into the app and not taken back
+    private var shown = false, asked = 0   // whether the field has been seen to show it, and how often it was asked
+    private var home: AXUIElement?         // the field it began in
 
     /// back: something was taken back. Then the text to go must be seen to stand there; what the recogniser corrects by
     /// itself, a word or two, may be deleted by count where an app does not say, as it always was.
     private func write(_ new: String, _ pid: pid_t?, _ back: Bool, _ still: @escaping () -> Bool) -> Bool {
         let a = Array(typed), b = Array(new), same = TypedText.shared(a, b)
         var gone = a.count - same, add = String(b[same...]), now = new
+        if home == nil, typed.isEmpty, !terminal, let pid { home = TypedText.Field.focused(in: pid)?.el }
+        if gone == 0, !shown, !terminal, asked < 3, typed.count > 8, let pid {   // does this app show what is typed into it?
+            asked += 1
+            if case .ours = TypedText.look(for: String(typed.suffix(3)), of: typed, before: TypedText.Field.focused(in: pid)?.before(60)) { shown = true }
+        }
         if gone > 0 {
             let end = String(a[same...])
-            switch back ? TypedText.lookHard(for: end, of: typed, in: pid) : TypedText.look(for: end, of: typed, in: pid) {
-            case .ours(let n): gone = n
+            // A terminal shows its whole screen, or the line as it is wrapped: nothing to compare with.
+            let seen = terminal ? .unknown : back ? TypedText.lookHard(for: end, of: typed, in: pid) : TypedText.look(for: end, of: typed, in: pid, sure: shown)
+            switch seen {
+            case .ours(let n): gone = n; shown = true
             case .changed: return false
-            case .unknown:
-                if back { return false }
+            case .other, .unknown:
+                // Another field by now, or this one shows text and none of it is ours any more: counting would take his.
+                if back || shown && seen == .other || elsewhere(pid) { return false }
                 if end.contains("\n") {
                     guard let only = TypedText.lastLine(typed, new) else { return false }
                     gone = only.gone; add = only.add
@@ -130,13 +142,22 @@ final class DictationWriter {
         return true
     }
 
+    private func elsewhere(_ pid: pid_t?) -> Bool {
+        guard !terminal, let home, let pid, let now = TypedText.Field.focused(in: pid)?.el else { return false }
+        return !CFEqual(home, now)
+    }
+
     // MARK: line breaks
 
     private var held: [NSPasteboardItem]?, pastes = 0
 
     /// A line break is pasted, never typed: the Return key sends a message in one app and runs a command in another.
-    private func pasteLines(_ s: String) {
-        DispatchQueue.main.sync {
+    private func pasteLines(_ s: String) { DispatchQueue.main.sync { paste(s) } }
+
+    /// Puts text into the app in front by way of the clipboard, and what he had copied back: whatever it is, and with the
+    /// mark that a password manager gives its entries. On the main queue.
+    func paste(_ s: String) {
+        do {
             let pb = NSPasteboard.general
             if held == nil {   // what he had copied, whatever kind it is; not our own from a moment ago
                 held = (pb.pasteboardItems ?? []).map { old in

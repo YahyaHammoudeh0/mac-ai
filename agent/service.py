@@ -471,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/people" and self._remote_ip() is None:
                 import people
                 two = body.get("join") or []
-                return self._json(200, {"name": people.join(str(two[0]), str(two[1])) if len(two) == 2 else people.part(str(body.get("part") or ""))})
+                return self._json(200, {"name": people.join(str(two[0]), str(two[1])) if len(two) == 2 else people.part(str(body.get("part") or ""), str(body.get("of") or ""))})
             if path == "/speaker" and self._remote_ip() is None:
                 import todos
                 return self._json(200, {"changed": todos.name_speaker(str(body.get("note", "")), str(body.get("from", "")), str(body.get("to", "")))})

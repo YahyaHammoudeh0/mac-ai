@@ -399,8 +399,8 @@ class _Book:
             return [there]
         longer = [p for p in self.people.values() if any(_fits(k, j) for j in p["group"])]
         # asked for Tom Berg, and the notes only ever say Tom: that is him, if they know no other
-        return longer or [p for p in self.people.values() if any(_fits(j, k) for j in p["group"])
-                          and all(_fits(j, k) for j in p["group"] if j.split()[0] == k.split()[0])]
+        others = [j for p in self.people.values() for j in p["group"] if j.split()[0] == k.split()[0] and not _fits(j, k)]
+        return longer or ([] if others else [p for p in self.people.values() if any(_fits(j, k) for j in p["group"])])
 
 
 # ------------------------------------------------------------------------------------------ what he has said about it
@@ -449,12 +449,13 @@ def join(a: str, b: str) -> str:
         return next((p["name"] for p in now.people.values() if x["group"] <= p["group"]), "Me")
 
 
-def part(spelling: str) -> str:
-    """One of the ways an entry is written is somebody else after all. The entry it is no longer part of."""
+def part(spelling: str, of: str = "") -> str:
+    """One of the ways an entry is written is somebody else after all. The entry it is no longer part of. of: whose entry,
+    as two can be written "Tom" in different notes."""
     with _lock:
         kept, book = _kept(), _book()
         k = key(spelling)
-        p = next((p for p in book.people.values() if p["used"][k]), None)
+        p = next((p for p in book.people.values() if p["used"][k] and (not of or p["name"] == of)), None)
         rest = [j for j in p["used"] if p["used"][j] and j != k] if p else [ME] if k in his_own(kept) else []
         if not rest:
             raise RuntimeError(f"{spelling} is not joined with anybody.")

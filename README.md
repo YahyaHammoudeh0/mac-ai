@@ -145,7 +145,7 @@ meetings and what waits on GitHub in one go, and says what it could not read.
 **Reminders and routines.** "Remind me in 20 minutes to call the bank" brings up a card in the notch at its time; it
 stays until you press Done or Later. "Every weekday at 9 brief me" or "every Thursday at 4 write what I got done this
 week" is a routine: Righthand looks it up by itself, and a small card opens the answer. A routine can only look things
-up and write. It cannot click, open or send. It runs on the model on your Mac, which is free, unless you choose the paid
+up and write. It cannot click, open or send, and it asks the web only if its own words want something from there. It runs on the model on your Mac, which is free, unless you choose the paid
 one, which uses some of your plan or key each time; there is a daily limit. It waits while a call is recorded, and what
 was missed while the Mac slept comes up once. See them all under Reminders and Routines… in the menu. (Apple's Reminders
 app is separate: name it if you want something there.)
@@ -193,7 +193,8 @@ nothing is sent.
 **Write an old meeting up again.** Righthand gets better at notes, and the sound of old meetings is still there: Write Up
 Again in the Meetings window does one, or all older ones, with what it can do today. Half an hour of sound takes about a
 minute and a half on an M3 Max, in the background, and it waits while a call is recorded. What you ticked, the names you
-gave and the parts you wrote yourself are carried over, and one click brings the earlier version back.
+gave, sections of your own and your lines under Action items are carried over. Changes inside the summary stay in the
+earlier version, which one click brings back.
 
 ### Dictation and subtitles
 

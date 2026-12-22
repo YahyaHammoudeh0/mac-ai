@@ -117,6 +117,10 @@ def learn(word: object, heard: object = "", only: bool = False) -> str:
     if len(word) > MAX_WORD or re.search(r"[()]", word):
         raise RuntimeError(f"A name or a term, up to {MAX_WORD} characters and without brackets.")
     many = [h for h in many if h != word.lower()]
+    # "prior" written as "Priya" every time would spoil other sentences: the name helps the recogniser, and that is all
+    spoils = [h for h in many if " " not in h and h not in COMMON and len(h) > 2 and ordinary(h)]
+    many = [h for h in many if h not in spoils]
+    but = f" “{'”, “'.join(spoils)}” stays as it is: that is a word too." if spoils else ""
     with _lock:
         lines = _lines()
         others = {_fold(h): e[0] for e in map(_entry, lines) if e and e[0].lower() != word.lower() for h in [e[0], *e[1]]}
@@ -133,13 +137,13 @@ def learn(word: object, heard: object = "", only: bool = False) -> str:
         line = word + (f" (heard as: {', '.join(heard_now)})" if heard_now else "")
         if at:
             if [lines[i] for i in at] == [line]:
-                return f"“{word}” is in the list already."
+                return f"“{word}” is in the list already." + but
             lines[at[0]] = line
             lines = [x for i, x in enumerate(lines) if i not in at[1:]]
         else:
             lines.append(line)
         _save(lines)
-    return f"Learned “{word}”" + (f", also when it is heard as “{'”, “'.join(many)}”." if many else ".")
+    return f"Learned “{word}”" + (f", also when it is heard as “{'”, “'.join(many)}”." if many else ".") + but
 
 
 def forget(word: object) -> str:
@@ -232,12 +236,13 @@ _stop = r"(?:full stop|period|نقط[ةه])[\s,.،]+"          # "نقطة سط�
 _no = r"(?:no|nope|wait|sorry|oops|oh|actually|لا|آسف|اسف|عفوا|لحظ[ةه]|استنى|استني)[\s,.،!]+"
 _last = r"(?:(?:آخر|اخر) (?:جمل[ةه]|شي|شيء|كلم[ةه])|(?:اللي|الي) (?:قلته|حكيته)|هالجمل[ةه])"
 _mark = r"(?:علام[ةه] |علامات )?(?:ال)?(?:تنصيص|تنسيس|تنصيس|اقتباس)"
+# The alef makes it an order: "حذف آخر جملة" is "he deleted the last sentence".
 KINDS = ("start", "para", "line", "down", "back", "open", "close")
 COMMAND = re.compile(r"(?<![\w'’-])(?:" + "|".join((
-    rf"(?P<start>{_stop}(?:و?من )?[أا]ول (?:ال)?سطر)",
+    rf"(?P<start>{_stop}و?من [أا]ول (?:ال)?سطر)",      # without "من" it is a point, or a dot, in the first line
     rf"(?P<stop>{_stop})?(?:(?P<para>{_para})|(?P<line>{_line}))",
     r"(?P<down>[اإ]?نزل (?:سطر(?: جديد)?|(?:على|ع|ل) ?سطر جديد))",
-    rf"(?P<back>(?:{_no}){{0,4}}(?:(?:scratch|strike) that|(?:[اأ]?مسح|[اأ]?حذف|شيل|[اأإ]?لغي|[اأ]?نسى) {_last}|سكراتش ذات))",
+    rf"(?P<back>(?:{_no}){{0,4}}(?:(?:scratch|strike) that|(?:[اأإ]مسح|[اأإ]حذف|شيل|[اأإ]لغي|[اأإ]نسى) {_last}|سكراتش ذات))",
     rf"(?P<open>open quotes?|(?:افتح|فتح) {_mark})",
     rf"(?P<close>(?:close|end) quotes?|(?:سكّ?ر|[أا]غلق|[أا]?قفل) {_mark})",
 )) + r")(?![\w'’-])", re.I)
@@ -249,9 +254,10 @@ LEFT = set("""a an the this that another each every any no one per brand your ou
 type press use need want put on in at with without from to and or of for is
 في فى ب على ع من كل اي أي هذا هذه هاد هاي هيدا مثل اضف أضف ضيف ضيفي زيد اكتب أكتب كتب حط حطي ابدأ ابدا بدأ بدا افتح فتح اعمل أعمل عمل سوي
 سوى ادخل أدخل دخل عندي عندنا بدي بدنا بده اريد أريد ابغى أبغى ابي أبي محتاج احتاج أحتاج واحد ثاني تاني بعد قبل الى إلى مع بدون عن اول أول آخر اخر
-هناك فيه فيها اضافة إضافة كتابة انزل إنزل او أو و هو هي كان صار ليس بين اسمه رقم خط لازم ممكن انه أنه إنه ان أن إن اهم أهم""".split())
+هناك فيه فيها اضافة إضافة كتابة انزل إنزل او أو و هو هي كان صار ليس بين اسمه رقم خط لازم ممكن انه أنه إنه ان أن إن اهم أهم
+طلب يطلب ضف ضاف عنا عنّا""".split())
 RIGHT = set("""of for in on at with from to and or is was are has have will item items break breaks character characters
-من في فى على ع تحت فوق بين قبل بعد مع او أو فيه فيها اسمه يحتوي يبدأ لكل كل هو هي كان يكون عشان للملف داخل غير واحد""".split())
+من في فى على ع تحت فوق بين قبل بعد مع او أو فيه فيها عن اسمه يحتوي يبدأ لكل كل هو هي كان يكون عشان للملف داخل غير واحد""".split())
 SAID = re.compile(r"\b(?:said|says|say|saying|wrote|writes|asked|asks|replied|called|titled|named|told \w+|قال|قالت|قالوا|يقول|كتب|كتبت|لي|اسمه|بعنوان)[,،:]?$", re.I)
 GREETING = re.compile(r"^(?:dear|hi|hello|hey|good (?:morning|afternoon|evening)|thanks|thank you|best|kind regards|regards|best regards|"
                       r"sincerely|cheers|yours|عزيزي|عزيزتي|مرحبا|اهلا|أهلا|السلام عليكم|صباح|مساء|شكرا|تحياتي)\b[^,،.!?]{0,40}[,،]$", re.I)
@@ -269,7 +275,8 @@ VERB = re.compile(r"(?:ب|ح|س|م)?[أاينت](?:ضيف|كتب|حتاج|حط|�
 def _governs(word: str) -> bool:
     """A word that takes "سطر جديد" for its object: one of the above, or a verb (نضيف, كتبت). Going by the shape of a
     verb alone would take names for one: ياسر, نور."""
-    return word in LEFT or word.endswith("ت") and not word.startswith("ال") or bool(VERB.match(word))
+    did = word.endswith(("ت", "نا", "وا")) and not word.startswith("ال") and word not in ("هنا", "انا", "أنا", "احنا", "إحنا")   # "we added", "they wrote"
+    return word in LEFT or did or bool(VERB.match(word))
 
 
 def _meant(text: str, a: int, b: int, kind: str) -> bool:
@@ -431,6 +438,8 @@ def tidied(text: str) -> str:
         mark = m.group(2)
         if not rest:
             return ""
+        if not mark and m.group(0).strip(' "')[:1].isupper() and re.match(r"[A-Z][a-z]", rest):
+            return m.group(0)              # Um Khaled, Umm Al Quwain
         if at and at[-1] not in PUNCT and mark:
             return mark[0] + " "           # "went home um, and then" keeps its comma
         return m.group(1)
@@ -449,13 +458,28 @@ def tidied(text: str) -> str:
     return out if out.strip() else text     # it was all there was: better typed than lost
 
 
+CODE_NAMES = set("""docker python react java javascript typescript kubernetes postgres redis linux windows chrome firefox safari brave claude github
+gitlab terraform ansible django flask rails laravel swift kotlin""".split())
+
+
+ORDERS = set("""list show open close run add fix make set get check test build install update remove delete create write read print move copy rename
+change use start stop send call find look mark commit push pull merge deploy reset clear go keep put turn try wait help return import export""".split())
+
+
+def _is_a_name(word: str) -> bool:
+    """Written with a capital also in the middle of a sentence, by the Mac's own list: Tom, but not Send. What is said all
+    the time (Will, The) is not taken for one."""
+    ordinary("")
+    return word.lower() not in COMMON | ORDERS and (word in (_proper or ()) or word.lower() in CODE_NAMES)
+
+
 def plain(text: str, names: list[str]) -> str:
     """For code and terminals: no capital at the start and no full stop at the end, of every line."""
     keep = {n.split()[0].lower() for n in names if n[:1].isupper()} | CALENDAR | {"i", "i'm", "i'll", "i've", "i'd"}
     out = []
     for line in text.split("\n"):
         first = re.match(r"([A-Z][a-z'’]*)(?![\w@/]|\.\w)", line)
-        if first and first.group(1).lower().replace("’", "'") not in keep:
+        if first and first.group(1).lower().replace("’", "'") not in keep and not _is_a_name(first.group(1)):
             line = line[0].lower() + line[1:]
         out.append(line[:-1] if line.endswith(".") and not line.endswith("..") else line)
     return "\n".join(out)
@@ -527,17 +551,20 @@ def change(data: dict) -> tuple[int, dict]:
 # ---------------------------------------------------------------------------------------------- a correction by hand
 
 _ordinary: set[str] | None = None
+_proper: set[str] | None = None
 
 
 def ordinary(word: str) -> bool:
     """A word of plain English, by the Mac's own list."""
-    global _ordinary
+    global _ordinary, _proper
     if _ordinary is None:
         try:
             with open("/usr/share/dict/words", encoding="utf-8", errors="replace") as f:
-                _ordinary = {w for w in f.read().split("\n") if w[:1].islower()} | COMMON | MODERN
+                every = f.read().split("\n")
         except OSError:
-            _ordinary = COMMON | MODERN
+            every = []
+        _proper = {w for w in every if w[:1].isupper()}
+        _ordinary = {w for w in every if w[:1].islower()} | COMMON | MODERN
     w = re.sub(r"['’]s?$", "", word.lower())
     return any(x in _ordinary for x in (w, re.sub(r"(?:es|s|d|ed|ing|ly|er|r)$", "", w), re.sub(r"(?:ed|ing)$", "e", w),
                                         re.sub(r"s$", "", w), re.sub(r"ies$", "y", w), re.sub(r"(.)\1(?:ed|ing)$", r"\1", w)) if x)

@@ -30,12 +30,14 @@ struct RoutineList: Decodable {
     struct Choice: Decodable, Identifiable, Equatable { let id: String, name: String, paid: Bool, cost: String, short: String }
     var error = "", items: [RoutineItem] = [], models: [Choice] = [], limit = 10, limits = [5, 10, 20, 50], ran = 0
     var workdays: [Int]? = [0, 1, 2, 3, 4]
+    var call: Bool? = false   // one is being recorded, here or on another device
 }
 
 final class RoutinesModel: ObservableObject {
     @Published var list = RoutineList()
     @Published var loaded = false
     @Published var error = ""
+    private var told = false
     @Published var editing: RoutineDraft?
     var onOpen: (RoutineItem) -> Bool = { _ in false }   // the answer of a routine, in the island; false while that is busy
 
@@ -63,7 +65,11 @@ final class RoutinesModel: ObservableObject {
             let said = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["error"] as? String
             DispatchQueue.main.async {
                 self.loaded = true
-                if let got { self.list = got }
+                if let got {
+                    self.list = got
+                    // nothing comes up then, and only the window would say so
+                    if !got.error.isEmpty, !self.told { self.told = true; Main.delegate.notify("Reminders are not working", got.error) }
+                }
                 done(said ?? (got == nil ? "The assistant service is not answering. Nothing was changed." : ""))
             }
         }.resume()

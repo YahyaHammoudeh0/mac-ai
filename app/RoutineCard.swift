@@ -171,10 +171,11 @@ final class RoutineCard {
     }
 
     private func look() {
-        let rows = Self.rows(model.list.items, quiet: Health.shared.recording() || island.assistant.busy)
+        let calling = Health.shared.recording() || model.list.call == true  // also one on the laptop
+        let rows = Self.rows(model.list.items, quiet: calling || island.assistant.busy)
         guard !rows.isEmpty else { return hide() }
         let calls = Set(rows.filter { $0.up > 0 }.map { "\($0.id) \($0.up)" })
-        if !calls.subtracting(rung).isEmpty, Pref.reminderSound, !Health.shared.recording() { NSSound(named: "Glass")?.play() }  // never into a call
+        if !calls.subtracting(rung).isEmpty, Pref.reminderSound, !calling { NSSound(named: "Glass")?.play() }  // never into a call
         rung = calls
         if rows.map(\.id) != card.rows.map(\.id) { seen = 0 }
         if !rows.contains(where: { $0.id == card.later }) { card.later = "" }

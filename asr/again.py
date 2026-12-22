@@ -20,6 +20,7 @@ asr/service.py keeps one Desk (GET and POST /again) and that runs, for one meeti
 from __future__ import annotations
 
 import difflib
+import filecmp
 import json
 import os
 import re
@@ -207,7 +208,7 @@ class Same:
     hide something he still has to do. What the model said is remembered: it is not asked twice about one pair."""
 
     def __init__(self, ask=None) -> None:
-        self.ask, self.said = ask, {}
+        self.ask, self.said, self.careful = ask, {}, bool(ask)
 
     def pairs(self, old: list[dict], new: list[dict]) -> list[tuple[dict, dict]]:
         out: list[tuple[dict, dict]] = []
@@ -220,9 +221,12 @@ class Same:
             return [s for s in every if all(old[s[1]] is not a and new[s[2]] is not b for a, b in out)]
         shared = {(i, j): (1.0, 99) if a["text"] == b["text"] else alike(a["text"], b["text"]) for i, a in enumerate(old) for j, b in enumerate(new)}
         every = [(share, i, j) for (i, j), (share, _) in shared.items()]
-        take([s for s in every if s[0] >= CLEAR])
+        def sure(i: int, j: int) -> bool:
+            a, b = _task(old[i]["text"])[1], _task(new[j]["text"])[1]
+            return not self.careful or not (a - b and b - a)
+        take([s for s in every if s[0] == 1 or s[0] >= CLEAR and sure(s[1], s[2])])
         # half the words, when they are many and nothing else comes near, on either side
-        take([(s, i, j) for s, i, j in free() if s >= 0.5 and shared[i, j][1] >= 4
+        take([(s, i, j) for s, i, j in free() if s >= 0.5 and shared[i, j][1] >= 4 and sure(i, j)
               and all(s - t >= 0.2 for t, x, y in free() if (x == i) != (y == j))])
         rest = [s for s in free() if s[0] >= 0.3]
         rest = [s for s in rest if sorted((t for t in rest if t[1] == s[1]), reverse=True).index(s) < 3]
@@ -281,7 +285,7 @@ def safe_name(s: str) -> str:  # as asr/service.py makes a file name of a title
     return re.sub(r"[/:\\\n\r\t]+", "-", s).strip()[:120]
 
 
-def carry(old: str, new: str, name: str, same: Same) -> dict:
+def carry(old: str, new: str, name: str, same: Same, first: str = "") -> dict:
     """The new note with what he did to the old one: {"text", "name": of its file, "pairs": to-dos that are the same}."""
     old = old.replace("\r\n", "\n")
     front, was, was_said = _split(old)
@@ -304,7 +308,7 @@ def carry(old: str, new: str, name: str, same: Same) -> dict:
     before, title = title_of(was), title_of(head)
     stem = unicodedata.normalize("NFC", re.sub(r"\.md$", "", name))
     start = stem[:stem.find(" - ") + 3] if " - " in stem else ""
-    his = bool(before) and unicodedata.normalize("NFC", safe_name(start + before)) != stem
+    his = bool(before) and (unicodedata.normalize("NFC", safe_name(start + before)) != stem or bool(first) and unicodedata.normalize("NFC", first) != unicodedata.normalize("NFC", name))
     if before and (his or title in ("", "Meeting")):
         head, title = re.sub(r"\A\s*(# .*)?", lambda _: f"# {before}", head, count=1), before
     if not his and title:
@@ -320,7 +324,19 @@ def carry(old: str, new: str, name: str, same: Same) -> dict:
     over = [a for a in mine if all(a is not p for p, _ in pairs)]
     twice = [(a, b) for a, b in ((a, same.covered(a, now_there)) for a in over) if b]
     over = [a for a in over if a["state"] != "-" and all(a is not t for t, _ in twice)]
-    left = [was_rows[a["line"]].strip() for a in over]
+    # lines there that are no boxes are his, as the notes are written with none: indented ones stay under their to-do
+    under, loose = {}, []
+    for h, a, b in _parts(was_rows):
+        last = None
+        for n in range(a + 1, b) if h.lower().startswith("action items") else ():
+            r = was_rows[n]
+            if ITEM.match(r):
+                last = n
+            elif r.strip(" -") and not re.fullmatch(r"none\b.{0,20}", r.strip(), re.I):
+                (under.setdefault(last, []) if last is not None and r[:1].isspace() else loose).append(r.rstrip())
+    for a, b in sorted(pairs + twice, key=lambda p: -p[1]["line"]):
+        rows[b["line"] + 1:b["line"] + 1] = under.get(a["line"], [])
+    left = [r for a in over for r in (was_rows[a["line"]].strip(), *under.get(a["line"], []))] + loose
     raw = {a["line"]: a["key"] for a in items(was)}  # as they are written in the old note
     kept = [[raw[a["line"]], b["key"]] for a, b in pairs + twice]
     if left:
@@ -499,28 +515,38 @@ def write(session: Path, folder: Path, service, say) -> dict:
         if hasattr(service, name):
             setattr(service, name, _told(getattr(service, name), lambda w=words: say({"step": w})))
     new = fresh(session, folder, service)
+    note = note_of(session)  # he may have given it another name meanwhile
+    if note is None:
+        raise Failed("Its note is no longer there.")
     old = _read(note)
     before, now = (sum(len(t["words"]) for t in turns(_split(x)[2])) for x in (old, new))
     if now < before / 2:
         raise Failed("Much less was understood than the first time.")
     ME.add(str(getattr(service, "OWNER", "me")).lower())
+    first = Path(str(_json(session / "done.json").get("note") or "")).name  # what Righthand called it
     same = Same(lambda rules, cases: service.llm([{"role": "system", "content": rules}, {"role": "user", "content": cases}],
                                                  max_tokens=200, timeout=180, temperature=0))
     try:
-        carry(old, new, note.name, same)  # the model is asked here, so that afterwards everything is there at once
+        carry(old, new, note.name, same, first)  # the model is asked here, so that afterwards everything is there at once
     except Exception as e:  # noqa: BLE001
         same.ask = None
         service.log(f"{session.name}: to-dos compared by their words only: {e}")
+    same.ask = None  # from here on it is not stopped for a call, so it waits for nothing
     say({"step": PLACING})
-    out = place(session, note, lambda now: carry(now, new, note.name, same))
-    for f in (folder / ".audio" / session.name).iterdir():
-        if f.is_file() and not f.is_symlink() and f.name not in ("meta.json", "done.json"):
-            shutil.copy2(f, session / f.name)
+    out = place(session, note, lambda now: carry(now, new, note.name, same, first))
     # "at" stays: it is when the meeting became known to others (GET /events) and from when its sound's days are counted
     done = {**_json(session / "done.json"), "note": str(out), "with": WITH, "again": time.time(), "back": False,
             "took": round(time.time() - t0, 1), "seconds": round(seconds(session))}
     done.setdefault("at", time.time())
-    _put_json(session / "done.json", done)
+    try:  # the new note is in its place: what fails from here on must not be called "the note is as it was"
+        _put_json(session / "done.json", done)
+        for f in (folder / ".audio" / session.name).iterdir():
+            to = session / f.name
+            if f.is_file() and not f.is_symlink() and f.name not in ("meta.json", "done.json") and not (to.exists() and filecmp.cmp(f, to, shallow=False)):
+                shutil.copy2(f, to.with_name(to.name + ".new"))
+                os.replace(to.with_name(to.name + ".new"), to)
+    except OSError as e:
+        service.log(f"{session.name}: written up again, but not all beside the note could be kept: {e}")
     return done
 
 
@@ -572,10 +598,16 @@ class Desk:
         self.why = ""
         self.done = self.of = 0
         self.calm = 0.0
-        self.lock, self.wake = threading.RLock(), threading.Event()
+        self.lock, self.wake, self.asking = threading.RLock(), threading.Event(), threading.Lock()
 
     def start(self) -> None:
-        marks = {d.parent.name: _json(d) for d in self.audio().glob("*/again.json")}
+        marks = {}
+        for d in self.audio().glob("*/again.json"):
+            mark = _json(d)
+            if (_json(d.with_name("done.json")).get("again") or 0) > (mark.get("asked") or 9e12):
+                d.unlink(missing_ok=True)  # it was done, and the service ended before it could say so
+            else:
+                marks[d.parent.name] = mark
         self.waiting = sorted((n for n, m in marks.items() if not m.get("failed")), key=lambda n: (marks[n].get("asked", 0), marks[n].get("place", 0)))
         self.of = len(self.waiting)
         threading.Thread(target=self._run, daemon=True).start()
@@ -741,6 +773,10 @@ class Desk:
 
     def post(self, body) -> tuple[int, dict]:
         """POST /again {"write": [sessions] or "older"}, {"stop": session or true}, {"back": session}, {"forget": session}"""
+        with self.asking:  # one after the other: pressed twice is not done twice at once
+            return self._post(body)
+
+    def _post(self, body) -> tuple[int, dict]:
         try:
             if not isinstance(body, dict):
                 raise Failed("That was not understood.")
