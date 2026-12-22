@@ -75,7 +75,7 @@ struct BarView: View {
                     .font(.system(size: 15)).foregroundStyle(.secondary)
             }
             if let c = lastHeard, answerText == nil {
-                (Text("They said  ").fontWeight(.semibold) + Text(c.text))
+                (Text(c.who == "Others" ? "They said  " : "\(c.who):  ").fontWeight(.semibold) + Text(c.text))
                     .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             }
         }

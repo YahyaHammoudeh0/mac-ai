@@ -15,7 +15,8 @@ GET /status
 
 Final notes go to MEETINGS_DIR as "<YYYY-MM-DD HHMM> <App> - <title>.md": summary, decisions and action items
 from the local LLM (127.0.0.1:8750), then the timestamped transcript (Me = your mic, Others = system audio, or
-Speaker 1, Speaker 2 ... where several people were heard there: speakers.py).
+their names where the call window showed who was talking: onscreen.py; or Speaker 1, Speaker 2 ... where several
+people were heard: speakers.py).
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+import onscreen  # noqa: E402
 import speakers  # noqa: E402
 
 PORT = int(os.environ.get("RIGHTHAND_ASR_PORT", "8752"))
@@ -369,6 +371,7 @@ class Seg:
     start: float
     end: float
     text: str = ""
+    name: str = ""  # in the live captions: whose voice it is, where the call window shows it (`who` stays "Others")
 
 
 def utterances(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -456,22 +459,24 @@ def build_transcript(
     for s in sorted(segs, key=lambda x: x.start):
         if (
             last
-            and s.who == last.who
+            and (s.who, s.name) == (last.who, last.name)
             and s.start - last.end < turn_gap_s
             and (not max_turn_chars or len(lines[-1]) + 1 + len(s.text) <= max_turn_chars)
         ):
             lines[-1] += " " + s.text
             last.end = max(last.end, s.end)
             continue
-        lines.append(f"**[{fmt_ts(s.start)}] {s.who}:** {s.text}" if markdown else f"[{fmt_ts(s.start)}] {s.who}: {s.text}")
-        last = Seg(s.who, s.start, s.end)
+        who = s.name or s.who
+        lines.append(f"**[{fmt_ts(s.start)}] {who}:** {s.text}" if markdown else f"[{fmt_ts(s.start)}] {who}: {s.text}")
+        last = Seg(s.who, s.start, s.end, name=s.name)
     return ("\n\n" if markdown else "\n").join(lines)
 
 
 # ---------------------------------------------------------------------------------------------- live copilot
 
 COPILOT_PROMPT = """You are __OWNER__'s private, real-time meeting copilot. Only he can see what you write; the other \
-people on the call cannot. "Me" in the transcript is __OWNER__; "Others" is everyone else on the call.
+people on the call cannot. "Me" in the transcript is __OWNER__; a name is the person the call window showed talking; \
+"Others" is anyone else on the call.
 
 About __OWNER__ and his work:
 {context}
@@ -506,7 +511,7 @@ talk, greetings, silence, technical hiccups. Reply with only a JSON array like \
 [{{"kind": "answer", "text": "..."}}]."""
 
 ASK_PROMPT = """You are __OWNER__'s private meeting copilot. Answer his question using the live transcript of the \
-meeting he is in right now ("Me" = __OWNER__, "Others" = everyone else) and what you know about him. This is an \
+meeting he is in right now ("Me" = __OWNER__, a name = that person, "Others" = anyone else) and what you know about him. This is an \
 ongoing conversation with him: earlier questions and your answers are above, so treat short follow-ups ("and \
 the tests?", "why?", "draft that") as continuing them. For implementation questions (how something was built, \
 what a pull request changes) read the pull request and its code changes with your tools before answering. When the \
@@ -575,6 +580,7 @@ class Live:
         self.app = self.meta.get("app") or "Meeting"
         self.started = self.meta.get("started", time.time())
         self.tracks = [Track(session / "mic.pcm", "Me"), Track(session / "system.pcm", "Others")]
+        self.window = onscreen.Now(session, OWNER)
         self.segs: list[Seg] = []
         self.suggestions: list[dict] = []
         self.suggested_at = 0.0
@@ -656,6 +662,9 @@ class Live:
         new: list[Seg] = []
         for tr in self.tracks:
             new += tr.poll()
+        for s in new:
+            if s.who == "Others":
+                s.name = self.window.who(s.start, s.end)
         if not new:
             self._maybe_suggest()
             return
@@ -777,7 +786,7 @@ class Live:
 
     def state(self) -> dict:
         with self.lock:
-            caps = [asdict(s) for s in self.segs[-14:]]
+            caps = [{**asdict(s), "who": s.name or s.who} for s in self.segs[-14:]]
         return {"active": not self.stop_evt.is_set(), "app": self.app, "session": self.session.name,
                 "elapsed": round(time.time() - self.started), "captions": caps,
                 "suggestions": self.suggestions, "thinking": self.suggest_lock.locked(), "answer": self.answer,
@@ -794,8 +803,8 @@ ONE_VOICE = """"Others" is \
 everyone else on the call (the transcript cannot tell remote speakers apart, so infer names from context when people \
 are addressed by name, otherwise say "they")."""
 SEVERAL_VOICES = """the \
-other people on the call were told apart by their voices: Speaker 1, Speaker 2 and so on, or a name where the \
-conversation showed whose voice it is ("Others" is a voice that could not be told). Refer to them as the transcript \
+other people on the call were told apart: by name where the call window or the conversation showed who was talking, \
+otherwise by their voices as Speaker 1, Speaker 2 and so on ("Others" is a voice that could not be told). Refer to them as the transcript \
 does, in the owner of an action item too. Someone who is only spoken of, or asked to do something, by name keeps that \
 name; never guess which name belongs to which Speaker."""
 SUMMARY_PROMPT = """You turn a meeting transcript into notes. "Me" is the owner of these notes (__OWNER__); """ + ONE_VOICE + """ \
@@ -887,10 +896,15 @@ def find_speakers(sys_path: Path | None) -> list[list]:
         return []
 
 
-def tell_apart(others: list[dict], spans: list[list]) -> list[Seg]:
-    """The others' part of the transcript, with who said it as far as the spans tell."""
+def tell_apart(others: list[dict], spans: list[list], seen: list[dict]) -> list[Seg]:
+    """The others' part of the transcript, with who said it: as the call window showed it, else as the voices tell."""
     try:
-        labelled = speakers.label(others, spans)
+        labelled = onscreen.label(others, seen, spans, OWNER) if seen else None
+    except Exception:  # noqa: BLE001
+        log(f"names from the call window not used:\n{traceback.format_exc()}")
+        labelled = None
+    try:
+        labelled = labelled or speakers.label(others, spans)
     except Exception as e:  # noqa: BLE001
         log(f"speakers not told apart: {e}")
         labelled = speakers.label(others, [])
@@ -905,12 +919,15 @@ def name_speakers(segs: list[Seg]) -> int:
     except Exception as e:  # noqa: BLE001
         log(f"speakers not named: {e}")
         return 0
+    taken = {w for s in segs if not s.who.startswith("Speaker ") for w in s.who.casefold().split()}  # already on screen
+    found = {who: name for who, name in found.items() if name.casefold() not in taken}
     for s in segs:
         s.who = found.get(s.who, s.who)
     return len(found)
 
 
-def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans: list[list]) -> tuple[list[Seg], list[Seg], dict]:
+def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans: list[list],
+                             seen: list[dict]) -> tuple[list[Seg], list[Seg], dict]:
     """Run local MLX Whisper large-v3-turbo in a dedicated subprocess so Metal state stays isolated
     from the live Qwen3-ASR worker and GPU/RAM memory is released immediately when transcription ends."""
     cmd = [
@@ -928,7 +945,7 @@ def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans
         cmd += ["--mic", str(mic_path)]
     if sys_path is not None:
         cmd += ["--system", str(sys_path)]
-    if spans:
+    if spans or seen:
         cmd += ["--system-word-times"]
     env = {**os.environ, "HF_HUB_OFFLINE": "1", "PYTHONUNBUFFERED": "1"}
     try:
@@ -937,12 +954,12 @@ def transcribe_meeting_batch(mic_path: Path | None, sys_path: Path | None, spans
             raise RuntimeError(f"batch_mlx exited {proc.returncode}: {(proc.stderr or proc.stdout or '').strip()[-800:]}")
         data = json.loads(proc.stdout)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
-        if not spans:
+        if not spans and not seen:
             raise
         log(f"speakers not told apart: failed while timing the words: {str(e)[-300:]}")
-        return transcribe_meeting_batch(mic_path, sys_path, [])  # the notes matter more than who said what
+        return transcribe_meeting_batch(mic_path, sys_path, [], [])  # the notes matter more than who said what
     me = [Seg("Me", float(s["start"]), float(s["end"]), str(s["text"])) for s in data.get("me", [])]
-    others = tell_apart(data.get("others", []), spans)
+    others = tell_apart(data.get("others", []), spans, seen)
     return me, others, data
 
 
@@ -968,10 +985,10 @@ def process_meeting(session: Path) -> Path | None:
         _write_skipped_done(session, "no_speech")
         return None
 
-    spans = find_speakers(sys_path)
+    spans, seen = find_speakers(sys_path), onscreen.read(session)
     use_mlx_batch = Path(BATCH_ASR_MODEL).is_dir() and BATCH_SCRIPT.is_file()
     if use_mlx_batch:
-        me, others, info = transcribe_meeting_batch(mic_path, sys_path, spans)
+        me, others, info = transcribe_meeting_batch(mic_path, sys_path, spans, seen)
         lang = info.get("language", "?")
         stats = info.get("stats", {})
         log(f"{session.name}: batch_mlx ({lang}) Me={len(me)} Others={len(others)} "
@@ -983,7 +1000,7 @@ def process_meeting(session: Path) -> Path | None:
         me = [s for s in (transcribe_track(tracks["Me"], "Me") if "Me" in tracks else []) if not is_echo(s, others)]
         if me or others:
             restore_english(me + others)
-        others = tell_apart([asdict(s) for s in others], spans)
+        others = tell_apart([asdict(s) for s in others], spans, seen)
         log(f"{session.name}: legacy transcribed {duration / 60:.1f} min in {time.time() - t0:.0f}s")
 
     all_segs = me + others
@@ -993,9 +1010,13 @@ def process_meeting(session: Path) -> Path | None:
         _write_skipped_done(session, "no_speech")
         return None
 
-    told_apart = len({s.who for s in others} - {"Others"})
+    apart = {s.who for s in others} - {"Others"}
+    told_apart = len(apart)
     if told_apart:
-        log(f"{session.name}: {told_apart} other speakers told apart, {name_speakers(all_segs)} of them named")
+        by_voice = sum(1 for who in apart if who.startswith("Speaker "))
+        named = name_speakers(all_segs) if by_voice else 0
+        log(f"{session.name}: {told_apart} other speakers told apart, {told_apart - by_voice} named by the call window, "
+            f"{named} by what was said")
     transcript = build_transcript(
         all_segs,
         markdown=True,
@@ -1278,6 +1299,18 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(body[: len(body) - len(body) % 2])
             remote_last[name] = time.time()
             return self._json(200, {"ok": True})
+
+        if url.path == "/remote/who":  # who the call window on that device shows talking
+            name = parse_qs(url.query).get("session", [""])[0]
+            d = audio_dir() / name
+            if not SESSION_RE.match(name) or not (d / "recording").exists():
+                return self._json(409, {"error": "no such meeting in progress"})
+            try:
+                lines = json.loads(body[:200_000] or b"[]")
+            except ValueError:
+                return self._json(400, {"error": "not JSON"})
+            taken = sum(onscreen.add(d, x) for x in (lines if isinstance(lines, list) else [lines])[:500])
+            return self._json(200, {"ok": True, "taken": taken})
 
         if url.path == "/dictate/stream":
             if not worker.ready:

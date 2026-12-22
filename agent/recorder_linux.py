@@ -146,11 +146,88 @@ class Hub:
         return self.request("POST", path, json.dumps(obj).encode())
 
 
+# ---------------------------------------------------------------------------------------------- who is talking
+
+TEAMS = "com.github.IsmaelMartinez.teams_for_linux"
+TEAMS_LATE_S = 0.25  # it looks at its own window twice a second, so what it says is this old on average
+TEAMS_HINT = ("Teams for Linux can tell who is speaking, which puts names into the notes. To allow it, set "
+              '"dbusControl": {"enabled": true, "callParticipants": true} in its config.json and restart it. '
+              "Every program of your login can then also read those names, mute you, and answer or leave calls.")
+
+
+class TeamsWindow:
+    """Who the window of Teams for Linux (2.33 or later) shows in the call and who of them is talking, as it says itself
+    on the session bus if its owner allowed that. This only listens. It never asks Teams to do anything."""
+
+    def __init__(self) -> None:
+        self.people: list[tuple[str, bool]] | None = None  # [(name, talks)]; None: no call, or not known
+        self.in_call = self.hinted = False
+        try:
+            from gi.repository import Gio, GLib  # part of every GNOME desktop; without it the notes say "Others"
+        except (ImportError, ValueError):
+            log("no names from the call window: python3-gobject is not installed")
+            return
+        self.gio, self.glib = Gio, GLib
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self) -> None:
+        Gio, GLib = self.gio, self.glib
+        try:
+            context = GLib.MainContext.new()
+            context.push_thread_default()
+            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            path, face = "/" + TEAMS.replace(".", "/"), TEAMS + ".Control"
+
+            def signal(_bus, _sender, _path, _face, name, args) -> None:  # from the owner of that name on the bus only
+                if name in ("CallParticipantsChanged", "InCallChanged") and args.n_children():
+                    self.told(name, args.unpack()[0])
+
+            def there(*_) -> None:  # Teams started, or this did: ask once for what was said before
+                def answer(_bus, result) -> None:
+                    try:
+                        self.told("GetState", bus.call_finish(result).unpack()[0])
+                    except GLib.Error as e:
+                        log(f"Teams did not say who is in the call: {e.message}")
+                bus.call(TEAMS, path, face, "GetState", None, GLib.VariantType("(s)"), Gio.DBusCallFlags.NO_AUTO_START, 3000, None, answer)
+
+            bus.signal_subscribe(TEAMS, face, None, path, None, Gio.DBusSignalFlags.NONE, signal)
+            Gio.bus_watch_name_on_connection(bus, TEAMS, Gio.BusNameWatcherFlags.NONE, there, lambda *_: self.told("InCallChanged", False))
+            GLib.MainLoop.new(context, False).run()
+        except Exception as e:  # noqa: BLE001
+            log(f"no names from the call window: {e}")
+            self.people = None
+
+    def told(self, what: str, value) -> None:
+        """Take in one message of Teams. Anything that is not as expected counts as not known."""
+        try:
+            if what == "GetState":
+                state = json.loads(value)
+                self.in_call, value = state.get("inCall") is True, state.get("callParticipants")
+            elif what == "InCallChanged":
+                self.in_call = value is True
+                if self.in_call:
+                    return  # the people follow in a message of their own
+                value = None
+            else:
+                value = json.loads(value)
+            people = [(str(p["name"])[:200], p.get("speaking") is True) for p in value[:60]] if isinstance(value, list) else None
+        except (ValueError, TypeError, KeyError, AttributeError):
+            people = None
+        self.people = people
+
+    def hint(self, app: str) -> None:
+        """Say once, in the log, how Teams could be allowed to tell."""
+        if app == "Teams" and self.people is None and not self.hinted:
+            self.hinted = True
+            log(TEAMS_HINT)
+
+
 # ---------------------------------------------------------------------------------------------- one meeting
 
 class Meeting:
-    def __init__(self, app: str, session: str) -> None:
+    def __init__(self, app: str, session: str, teams: TeamsWindow | None = None) -> None:
         self.app, self.session, self.started = app, session, time.time()
+        self.heard = 0  # bytes of the others' sound so far: the clock that the transcript goes by
         self.announced = False  # stays quiet until someone else on the call is heard
         self.stop_evt = threading.Event()
         self.procs = []
@@ -159,6 +236,30 @@ class Meeting:
                                   "--latency-msec=200", f"--device={device}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self.procs.append(p)
             threading.Thread(target=self._upload, args=(track, p), daemon=True).start()
+        if teams:
+            threading.Thread(target=self._names, args=(teams,), daemon=True).start()
+
+    def _names(self, teams: TeamsWindow) -> None:
+        """Send who the call window shows talking, whenever that changes, and every few seconds while it does not."""
+        hub, path, waiting = Hub(), f"/speech/remote/who?session={quote(self.session)}", []
+        last, said_at = None, 0.0
+        while not self.stop_evt.wait(0.1):
+            people, now = teams.people, time.time()
+            if people is None:  # not in a call in Teams, or Teams does not say
+                continue
+            if people != last or now - said_at >= 3:
+                last, said_at = people, now
+                at = max(0.0, self.heard / 32000 - TEAMS_LATE_S)
+                waiting.append({"at": round(at, 2), "here": [n for n, _ in people], "speaking": [n for n, talks in people if talks]})
+            if waiting:
+                try:
+                    status, _ = hub.request("POST", path, json.dumps(waiting[:200]).encode())
+                    if status in (404, 409):  # a hub that does not know of this yet, or the meeting is over
+                        return
+                    waiting = waiting[200:]
+                except OSError:
+                    waiting = waiting[-2000:]
+                    self.stop_evt.wait(5)
 
     def _upload(self, track: str, proc: subprocess.Popen) -> None:
         hub, path, pending = Hub(), f"/speech/remote/audio?session={quote(self.session)}&track={track}", b""
@@ -167,6 +268,8 @@ class Meeting:
             if not data:
                 break
             pending += data
+            if track == "system":
+                self.heard += len(data)
             try:
                 status, _ = hub.request("POST", path, pending, "application/octet-stream")
                 if status == 409:  # the hub ended this meeting
@@ -229,6 +332,7 @@ def save_notes(m: Meeting) -> None:
 
 def main() -> None:
     log(f"righthand recorder: watching the microphone, hub {HUB}")
+    teams = TeamsWindow()
     meeting: Meeting | None = None
     active_since: float | None = None
     last_active = 0.0
@@ -250,7 +354,7 @@ def main() -> None:
                 except OSError as e:
                     status, out = 0, {"error": str(e)}
                 if status == 200 and out.get("session"):
-                    meeting = Meeting(users[0], out["session"])
+                    meeting = Meeting(users[0], out["session"], teams if users[0] == "Teams" else None)
                     log(f"recording {users[0]} -> {out['session']}")
                     if users[0] in CALL_APPS:
                         meeting.announced = True
@@ -267,6 +371,8 @@ def main() -> None:
                     retry_at = now + 10
         else:
             active_since = None
+        if meeting and now - meeting.started > 60:
+            teams.hint(meeting.app)
         if meeting and not meeting.announced:
             # Dictation and voice notes also use the mic. Say nothing until another voice is heard on the call.
             try:

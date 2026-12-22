@@ -49,6 +49,8 @@ enum Pref {
     static let d = UserDefaults.standard
     static var autoRecord: Bool { get { d.object(forKey: "autoRecord") as? Bool ?? true } set { d.set(newValue, forKey: "autoRecord") } }
     static var showCopilot: Bool { get { d.object(forKey: "showCopilot") as? Bool ?? true } set { d.set(newValue, forKey: "showCopilot") } }
+    /// During a recorded call, look at the call's window for who is talking (CallWindow.swift).
+    static var callNames: Bool { get { d.object(forKey: "callNames") as? Bool ?? true } set { d.set(newValue, forKey: "callNames") } }
     static var cleanDictation: Bool { get { d.object(forKey: "cleanDictation") as? Bool ?? false } set { d.set(newValue, forKey: "cleanDictation") } }
     static var liveDictation: Bool { get { d.object(forKey: "liveDictation") as? Bool ?? true } set { d.set(newValue, forKey: "liveDictation") } }
     /// Where the meeting copilot shows: "bar" (under the camera, the original) or "notch" (Righthand's island).
@@ -346,6 +348,7 @@ final class Meeting {
     let started = Date()
     private let mic: Mic
     private let sys = SystemAudio()
+    private var window: CallWindow?
     private(set) var hasSystemAudio = false
 
     init?(app: String, bundle: String, auto: Bool, mic: Mic) {
@@ -367,11 +370,13 @@ final class Meeting {
             log("meeting start failed: \(error)"); return nil
         }
         postJSON("meeting/start", ["dir": dir.path])
-        log("meeting started: \(app) -> \(dir.path) (system audio: \(hasSystemAudio))")
+        if hasSystemAudio, Pref.callNames { window = CallWindow(bundle: bundle, folder: dir) }
+        log("meeting started: \(app) -> \(dir.path) (system audio: \(hasSystemAudio), names from its window: \(window != nil))")
     }
 
     /// discardIfSolo: let the speech service throw the recording away if nobody else was ever heard.
     func stop(discardIfSolo: Bool = false) {
+        window?.stop(); window = nil
         mic.stopMeeting()
         sys.stop()
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("recording"))

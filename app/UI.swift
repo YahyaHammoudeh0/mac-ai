@@ -245,9 +245,9 @@ struct CopilotView: View {
             Text("Live Transcript").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(captions) { c in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(c.who == "Me" ? "You" : "Them").font(.caption.weight(.semibold))
-                        .foregroundStyle(c.who == "Me" ? Color.accentColor : Color.secondary)
-                        .frame(width: 34, alignment: .leading)
+                    Text(c.who == "Me" ? "You" : c.who == "Others" ? "Them" : String(c.who.prefix { $0 != " " })).font(.caption.weight(.semibold))
+                        .foregroundStyle(c.who == "Me" ? Color.accentColor : Color.secondary).lineLimit(1)
+                        .frame(minWidth: 34, maxWidth: 80, alignment: .leading).fixedSize()
                     Text(c.text).font(.callout).lineLimit(2)
                 }
             }

@@ -60,7 +60,7 @@ def meetings_read(name: str) -> str:
 
 @tool(group="meetings", description=(
     "The meeting being recorded right now, if any: which app and device, how long it has run, the last things said "
-    "(\"Me\" is him) and the copilot's current suggestions. Use for 'what are they saying', 'what did I miss'."))
+    "(\"Me\" is him, \"Others\" is somebody whose name the call window did not show) and the copilot's current suggestions. Use for 'what are they saying', 'what did I miss'."))
 def meeting_live() -> str:
     import json
     import urllib.request
@@ -72,7 +72,7 @@ def meeting_live() -> str:
     if not d.get("active"):
         return "No meeting is being recorded right now."
     out = [f"Recording {d.get('app', 'a meeting')} on {d.get('device', 'mac')}, {round(d.get('elapsed', 0) / 60)} min so far."]
-    out += [f"{'Me' if c['who'] == 'Me' else 'Others'}: {c['text']}" for c in (d.get("captions") or [])[-12:]]
+    out += [f"{c['who']}: {c['text']}" for c in (d.get("captions") or [])[-12:]]
     if d.get("suggestions"):
         out.append("Copilot suggestions on screen: " + " | ".join(s["text"] for s in d["suggestions"][:3]))
     return "\n".join(out)

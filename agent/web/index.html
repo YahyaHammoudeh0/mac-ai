@@ -280,7 +280,7 @@ function renderMeeting() {
   for (const s of live.suggestions || []) h += "<div class='sug " + esc(s.kind) + "'><small>" + (LABELS[s.kind] || "Note") + "</small>" + esc(s.text) + "</div>";
   if (!(live.suggestions || []).length) h += "<div class='step'>Listening. Suggestions appear as the conversation develops.</div>";
   h += "<div class='caps'>" + (live.captions || []).slice(-6).map(c => "<div class='" + (c.who === "Me" ? "you" : "") + "'><b>" +
-       (c.who === "Me" ? "You" : "Them") + "</b>" + esc(c.text) + "</div>").join("") + "</div>";
+       (c.who === "Me" ? "You" : c.who === "Others" ? "Them" : esc(c.who)) + "</b>" + esc(c.text) + "</div>").join("") + "</div>";
   meet.innerHTML = h;
 }
 async function pollLive() {

@@ -279,6 +279,7 @@ struct SettingsView: View {
     var onSetup: () -> Void = {}
     @AppStorage("autoRecord") var autoRecord = true
     @AppStorage("showCopilot") var showCopilot = true
+    @AppStorage("callNames") var callNames = true
     @AppStorage("barTextSize") var barTextSize = 21.0
     @AppStorage("cleanDictation") var cleanDictation = false
     @AppStorage("liveDictation") var liveDictation = true
@@ -443,6 +444,10 @@ struct SettingsView: View {
             Toggle(isOn: $autoRecord) {
                 Text("Record calls automatically")
                 Text("Starts when any app uses the microphone for a few seconds. The people you talk to are not told.")
+            }
+            Toggle(isOn: $callNames) {
+                Text("Name the people who talk")
+                Text("Looks at the call's window while it is recorded: Teams, Meet and others draw a frame around whoever is speaking. Names and times are kept, never a picture.")
             }
             Picker(selection: Binding(get: { m.audioDays }, set: { m.setAudioDays($0) })) {
                 Text("For good").tag(0); Text("90 days").tag(90); Text("30 days").tag(30); Text("7 days").tag(7)

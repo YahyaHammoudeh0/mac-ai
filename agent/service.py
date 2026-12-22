@@ -58,7 +58,7 @@ TOKEN = os.environ.get("RIGHTHAND_AGENT_TOKEN", "")
 SPEECH_URL = os.environ.get("RIGHTHAND_SPEECH_URL", "http://127.0.0.1:8752")
 LLM_HOST, LLM_PORT = "127.0.0.1", int(os.environ.get("RIGHTHAND_LLM_PORT", "8750"))
 HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
-SPEECH_PATHS = {"live", "live/ask", "live/suggest", "remote/start", "remote/audio", "remote/stop", "remote/note", "dictate/stream"}
+SPEECH_PATHS = {"live", "live/ask", "live/suggest", "remote/start", "remote/audio", "remote/who", "remote/stop", "remote/note", "dictate/stream"}
 NODE_FILES = ["core.py", "service.py", "recorder_linux.py"] + sorted(f"tools/{f.name}" for f in (HERE / "tools").glob("*.py"))
 _tailnet_login: list[str] = []
 _tailnet_names: set[str] = set()
@@ -140,6 +140,10 @@ LABEL="${2:-$NAME}"
 PORT=8754
 DIR="$HOME/.local/share/righthand-node"
 mkdir -p "$DIR/tools"
+CONF="$HOME/.config/righthand"
+if [ ! -f "$CONF/recorder.json" ] && [ -f "$HOME/.config/macai/recorder.json" ]; then  # from before the project was renamed
+  mkdir -p "$CONF" && cp "$HOME/.config/macai/recorder.json" "$CONF/recorder.json"
+fi
 CURL="curl ${RIGHTHAND_CURL_OPTS:-}"  # e.g. RIGHTHAND_CURL_OPTS="--resolve host:80:ip" when the hub's name does not resolve
 for f in __FILES__; do $CURL -fsSL "$HUB/node/files/$f" -o "$DIR/$f"; done
 [ -f "$DIR/token" ] || { python3 -c "import secrets; print(secrets.token_urlsafe(32))" > "$DIR/token"; chmod 600 "$DIR/token"; }
@@ -191,6 +195,9 @@ WantedBy=default.target
 EOF
   fi
   systemctl --user daemon-reload
+  for old in macai-node macai-recorder; do  # the same two under the project's earlier name: both at once would record twice
+    if [ -f "$HOME/.config/systemd/user/$old.service" ]; then systemctl --user disable --now "$old.service" || true; fi
+  done
   systemctl --user enable --now righthand-node.service
   systemctl --user restart righthand-node.service
   if [ -f "$HOME/.config/systemd/user/righthand-recorder.service" ] && [ "${RIGHTHAND_RECORDER:-1}" = 1 ]; then
