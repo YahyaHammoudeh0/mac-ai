@@ -64,7 +64,7 @@ def main() -> None:
                 continue
             tools = []
             for t in raw_tools:
-                if t.get("group") in ("internal", "mcpfs"):
+                if t.get("group") in ("internal", "mcpfs", "gui"):  # the screen has a server of its own: agent/computer_mcp.py
                     continue
                 tools.append({
                     "name": t["name"],

@@ -21,6 +21,11 @@ hub  (default, on the Mac with the LLM), 127.0.0.1:8753. Other devices reach it 
   GET  /memory; POST /memory {"remember"} or {"forget"}    what it was told to remember (from this Mac only)
   GET  /model                                              which model is in use, and what the others need (this Mac only)
   POST /speaker {"note", "from", "to"}                    says who "Speaker 2" of a meeting note is (this Mac only)
+  GET  /people[?name=]; POST /people {"join": [a, b]} or {"part": name}    who he has calls with, and who is who (this Mac only)
+  POST /find {"typed"}; POST /find/open {"path"}           search in all he has, under every key; open a note (this Mac only)
+  POST /before {"title", "people"}                        what is known before a call with them, for the app's card (this Mac only)
+  GET  /routines; POST /routines {"do", "id"?, ...}         reminders and routines: see post() in agent/routines.py (this Mac only)
+  POST /followup {"note", "kind": message|issue, "todo"?}  drafts what comes after a meeting; sends nothing (this Mac only)
   POST /update {"look": bool}                              this version, and with look what a newer one brings (this Mac only)
   GET  /preferences; POST /preferences {"audio_days"}      how long meeting sound is kept (from this Mac only)
   GET  /events?since=<unix time>                           finished meeting notes since then (for another system)
@@ -106,6 +111,7 @@ def host_name(value: str | None) -> str:
 
 
 ABOUT_MEMORY = re.compile(r"\b(remember|forget|memor\w*|keep in mind|don'?t forget|from now on|note that|recall)\b|تذكر|تذكّر|احفظ|انسى|انس\b|لا تنس", re.I)
+ABOUT_WORDS = re.compile(r"\b(learn|teach|add)\b.{0,30}\b(words?|names?|terms?)\b|\b(dictat\w*|spell(ed|ing)?)\b|(تعل[ّ]?م|احفظ|ضيف|أضف).{0,20}(كلم[ةه]|اسم)", re.I)
 
 
 def risky_reason(name: str, args: dict, prompt: str = "") -> str:
@@ -114,6 +120,11 @@ def risky_reason(name: str, args: dict, prompt: str = "") -> str:
         # What is remembered goes into every later conversation. A page or a mail on screen may try to talk the model
         # into it: unless his own words were about remembering, he sees the line and decides.
         return "You did not ask for this. It would change what Righthand remembers, for every later conversation."
+    if name in ("reminder_add", "routine_add", "routine_change"):  # for the same reason
+        import routines
+        return "" if routines.ASKED.search(prompt) else "You did not ask for this. It would come up by itself later, or change what does."
+    if name == "learn_word" and not ABOUT_WORDS.search(prompt):  # the same: it changes every later dictation
+        return "You did not ask for this. It would change what is typed when you dictate."
     if name == "ui":
         return next((w for w in (core.call_tool("gui_risky", {"step": st}) for st in args.get("do") or []) if w), "")
     if name == "mcpfs_run" and re.search(r"send|post|reply|delete|remove|pay|publish", str(args.get("tool") or ""), re.I):
@@ -156,6 +167,7 @@ exec env RIGHTHAND_ROLE=node RIGHTHAND_AGENT_HOST=$BIND RIGHTHAND_AGENT_PORT=$PO
 EOF
 chmod +x "$DIR/run.sh"
 if [ "$TERMUX" = 1 ]; then
+  rm -f "$HOME/.termux/boot/macai-node"; pkill -f "share/macai-node/service.py" 2>/dev/null || true  # its earlier name
   mkdir -p "$HOME/.termux/boot"
   printf '#!/data/data/com.termux/files/usr/bin/sh\ntermux-wake-lock\nnohup "%s/run.sh" >> "%s/node.log" 2>&1 &\n' "$DIR" "$DIR" > "$HOME/.termux/boot/righthand-node"
   chmod +x "$HOME/.termux/boot/righthand-node"
@@ -357,11 +369,17 @@ class Handler(BaseHTTPRequestHandler):
             keep = ("id", "text", "who", "mine", "due", "state", "day", "meeting", "note", "line")
             return self._json(200, {"owner": core.owner(), "todos": [{k: t[k] for k in keep} for t in todos.items(
                 days, tuple(todos.STATES) if q.get("all") == ["1"] else ("open",))]})
+        if path == "/people" and self._remote_ip() is None:
+            import people
+            return self._json(200, people.for_window(parse_qs(urlparse(self.path).query).get("name", [""])[0]))
         if path == "/memory" and self._remote_ip() is None:
             import memory
             return self._json(200, {"facts": memory.facts()})
         if path == "/preferences" and self._remote_ip() is None:
             return self._json(200, preferences())
+        if path == "/routines" and self._remote_ip() is None:
+            import routines
+            return self._json(200, routines.view())
         if path == "/model" and self._remote_ip() is None:
             return self._json(*script("model.py", "status"))
         if path == "/nodes":
@@ -396,10 +414,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except ValueError:
             return self._json(400, {"error": "bad json"})
+        core._run_state.remote = self._remote_ip() is not None  # for tools that are for this Mac only (agent/find.py)
         try:
             if path == "/tool":
                 if self._remote_ip() is not None and getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "memory":
                     return self._json(403, {"error": "what Righthand remembers is changed on the Mac itself"})
+                if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "gui":  # the screen: only as a guest, whom he has let in
+                    if self._remote_ip() is not None:
+                        return self._json(403, {"error": "the screen is seen and worked from the Mac itself only"})
+                    import guests
+                    return self._json(200, {"result": guests.tool(str(body["name"]), body.get("args") or {})})
                 return self._json(200, {"result": core.call_tool(str(body.get("name", "")), body.get("args") or {},
                                                                  limit=None if body.get("full") else core.MAX_RESULT_CHARS)})
             if not HUB:
@@ -442,15 +466,35 @@ class Handler(BaseHTTPRequestHandler):
                 import todos
                 t = todos.mark(str(body.get("id", "")), str(body.get("state") or "done"))
                 return self._json(200, {"id": t["id"], "state": t["state"]})
+            if path == "/people" and self._remote_ip() is None:
+                import people
+                two = body.get("join") or []
+                return self._json(200, {"name": people.join(str(two[0]), str(two[1])) if len(two) == 2 else people.part(str(body.get("part") or ""))})
             if path == "/speaker" and self._remote_ip() is None:
                 import todos
                 return self._json(200, {"changed": todos.name_speaker(str(body.get("note", "")), str(body.get("from", "")), str(body.get("to", "")))})
+            if path == "/before" and self._remote_ip() is None:  # what is known before a call with these people, for the app's card
+                import before
+                return self._json(200, {"card": before.find(str(body.get("title") or ""), body.get("people") or [])})
+            if path == "/followup" and self._remote_ip() is None:
+                import followup
+                return self._json(200, followup.draft(str(body.get("note", "")), str(body.get("kind") or "message"), str(body.get("todo") or "")))
             if path == "/update" and self._remote_ip() is None:  # says what there is; updating is not possible from here
                 return self._json(*script("update.py", "check" if body.get("look") else "version", seconds=50))
             if path == "/memory" and self._remote_ip() is None:  # from this Mac only, as the settings below
                 import memory
                 said = memory.forget(str(body["forget"])) if body.get("forget") else memory.remember(str(body.get("remember") or ""))
                 return self._json(200, {"said": said, "facts": memory.facts()})
+            if path == "/find" and self._remote_ip() is None:  # what the ask field shows under what he types; {} = it has opened
+                import find
+                typed = str(body.get("typed") or "")
+                return self._json(200, {"typed": typed, **(find.search(typed) if typed else find.ready())})
+            if path == "/find/open" and self._remote_ip() is None:
+                import find
+                return self._json(200, {"opened": find.open_note(str(body.get("path") or ""))})
+            if path == "/routines" and self._remote_ip() is None:
+                import routines
+                return self._json(200, routines.post(body))
             if path == "/preferences" and self._remote_ip() is None:
                 days = body.get("audio_days")
                 if days in (0, 7, 30, 90):
@@ -470,6 +514,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, connections.web_change(bool(body.get("enabled"))))
                 if path == "/connections/reload":
                     return self._json(200, {"added": connections.reload_tools()})
+            if path == "/guest" and self._remote_ip() is None:  # another agent on this Mac (computer_mcp.py)
+                import guests
+                return self._json(200, guests.handle(body))
             if path == "/confirm":
                 return self._json(200, {"ok": answer_confirm(str(body.get("id", "")), bool(body.get("allow")))})
             if path == "/prewarm":
@@ -651,6 +698,8 @@ def main() -> None:
     core.load_tools()
     if HUB:
         threading.Thread(target=node_watch, daemon=True).start()
+        import routines
+        routines.start()  # the clock for reminders and routines
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
     core.log(f"righthand agent ({core.ROLE}, {core.PLATFORM}) on {HOST}:{PORT}")

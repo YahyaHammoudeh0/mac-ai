@@ -12,24 +12,34 @@ import Vision
 // MARK: - watching
 
 final class CallWindow {
-    /// Which windows may be looked at, by the app that uses the microphone. Of a browser only the ones that show a call:
-    /// its other windows are none of this program's business.
-    private static let callPages = ["Meet -", "Meet –", "Google Meet", "Microsoft Teams", "Zoom", "Whereby", "Jitsi", "Webex", "Huddle", "Discord"]
     static let everySeconds = 0.4, saidAgainAfter = 3.0
 
     private let bundle: String, browser: Bool
     private let file: FileHandle, sound: String
     private let q = DispatchQueue(label: "righthand.callwindow", qos: .utility)
-    private var going = true, turn = 0, answered = false, late = 0
-    private var window: SCWindow?, lookedForWindowAt = Date.distantPast
-    private var asked = 0, tells = false
-    private var asksFor: (pid: pid_t, before: Bool)?  // the app that was asked to describe its window, and how it was before
-    private var labels: [Labelled] = [], labelsAt = Date.distantPast, labelsFor: Set<String> = []
+    private var going = true, turn = 0, answered = false, late = 0   // these and all below: on `q` only
+    private var known = Known()
     private var lastSaid: Seen?, lastSaidAt = Date.distantPast
-    private var read: [String: (name: String, at: Date)] = [:]  // names that had to be read from the picture, by where the frame is
-    private enum Reading { case cold, loading, ready }
-    private var reading = Reading.cold
-    private(set) var framesSeen = 0, named = 0
+    private var framesSeen = 0, named = 0
+
+    /// What one look leaves for the next. Each look gets a copy and gives back its own; one that comes too late is
+    /// dropped with all it found, so that two looks never work on the same thing.
+    private struct Known {
+        var window: SCWindow?, lookedForWindowAt = Date.distantPast
+        var labels: [Labelled] = [], labelsAt = Date.distantPast, labelsTook = 0.0
+        var asked = 0, tells = false
+        var asksFor: (pid: pid_t, before: Bool)?       // the app that was asked to describe its window, and how it was before
+        var read: [String: (name: String, at: Date)] = [:]  // names that had to be read from the picture, by where the frame is
+        var picture = 0, pictureSince = Date()         // the last picture's checksum, and since when it is the same
+    }
+
+    /// Who is shown talking, "?" for somebody whose name could not be read. `guess`: a name was read from the picture
+    /// rather than told by the app, so it may be off by a letter. `blind`: the window cannot be seen now, so that nobody
+    /// is named; that is not the same as nobody talking.
+    private struct Seen: Equatable {
+        var names: [String] = [], guess = false, blind = false
+        static let nothing = Seen(blind: true)
+    }
 
     /// `bundle` is the program that holds the microphone (often a helper of the app that has the window).
     init?(bundle: String, folder: URL) {
@@ -40,7 +50,7 @@ final class CallWindow {
         FileManager.default.createFile(atPath: to.path, contents: nil)
         guard let f = try? FileHandle(forWritingTo: to) else { return nil }
         file = f
-        next()
+        q.async { self.next() }
     }
 
     static func owner(of bundle: String) -> (bundle: String, browser: Bool)? {
@@ -56,14 +66,14 @@ final class CallWindow {
             going = false
             say(Seen(), at: at)
             try? file.close()
+            if let a = known.asksFor {
+                let app = AXUIElementCreateApplication(a.pid)
+                AXUIElementSetMessagingTimeout(app, 0.3)
+                AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse)
+                if !a.before { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+            }
+            log("call window: \(framesSeen) times somebody was shown talking, \(named) with a name\(late > 0 ? "; \(late) looks took too long" : "")")  // counts, never who
         }
-        if let a = asksFor {
-            let app = AXUIElementCreateApplication(a.pid)
-            AXUIElementSetMessagingTimeout(app, 0.3)
-            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanFalse)
-            if !a.before { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
-        }
-        log("call window: \(framesSeen) times somebody was shown talking, \(named) with a name\(late > 0 ? "; \(late) looks took too long" : "")")  // counts, never who
     }
 
     /// One look after the other. An app that is busy may take its time to answer, or a picture may never come: after
@@ -72,13 +82,18 @@ final class CallWindow {
         q.asyncAfter(deadline: .now() + Self.everySeconds) { [weak self] in
             guard let self, self.going else { return }
             self.turn += 1; self.answered = false
-            let turn = self.turn, at = self.at
+            let turn = self.turn, at = self.at, known = self.known
             Task.detached(priority: .utility) {
-                let found = await self.look()
+                let (seen, after) = await self.look(known)
                 self.q.async {
-                    guard self.going, self.turn == turn, !self.answered else { return }
+                    guard self.going, self.turn == turn, !self.answered else {
+                        if let a = after.asksFor, self.known.asksFor == nil { self.known.asksFor = a }  // still to be put back
+                        return
+                    }
                     self.answered = true
-                    if let found { self.say(found, at: at) }
+                    self.known = after
+                    if !seen.names.isEmpty { self.framesSeen += 1; if seen.names.contains(where: { $0 != "?" }) { self.named += 1 } }
+                    self.say(seen, at: at)
                     self.next()
                 }
             }
@@ -86,6 +101,7 @@ final class CallWindow {
                 guard let self, self.going, self.turn == turn, !self.answered else { return }
                 self.answered = true
                 self.late += 1
+                self.say(.nothing, at: at)
                 self.next()
             }
         }
@@ -97,83 +113,121 @@ final class CallWindow {
         return size / 32000
     }
 
-    /// Who is shown talking, "?" for somebody whose name could not be read. `guess`: a name was read from the picture
-    /// rather than told by the app, so it may be off by a letter.
-    private struct Seen: Equatable { var names: [String] = []; var guess = false }
-
     private func say(_ seen: Seen, at: Double) {
+        if lastSaid == nil, seen.names.isEmpty { return }  // nothing to say yet
         guard seen != lastSaid || Date().timeIntervalSince(lastSaidAt) >= Self.saidAgainAfter else { return }
         lastSaid = seen; lastSaidAt = Date()
         var line: [String: Any] = ["at": (at * 100).rounded() / 100, "speaking": seen.names]
         if seen.guess { line["guess"] = true }
+        if seen.blind { line["blind"] = true }
         guard var d = try? JSONSerialization.data(withJSONObject: line) else { return }
         d.append(0x0A)
         try? file.write(contentsOf: d)
     }
 
-    /// Who is shown talking now; nil if the window cannot be seen.
-    private func look() async -> Seen? {
-        guard CGPreflightScreenCaptureAccess() else { return nil }  // never ask in the middle of a call
-        if window == nil || Date().timeIntervalSince(lookedForWindowAt) > 5 {
-            lookedForWindowAt = Date()
-            window = await findWindow()
+    // MARK: one look
+
+    private func look(_ before: Known) async -> (Seen, Known) {
+        var k = before
+        guard CGPreflightScreenCaptureAccess() else { return (.nothing, k) }  // never ask in the middle of a call
+        if k.window == nil || Date().timeIntervalSince(k.lookedForWindowAt) > 5 {
+            k.lookedForWindowAt = Date()
+            k.window = await findWindow()
         }
-        guard let window else { return nil }
+        // where it is now and what it shows now: he may have moved it, or gone to another tab
+        guard let window = k.window, let now = Self.facts(window.windowID), now.onScreen, !browser || Self.isCall(now.title) else {
+            k.window = nil
+            return (.nothing, k)
+        }
         // one pixel for each point of the window, or fewer for a very large one
-        let scale = min(1, 1700 / max(window.frame.width, 1))
-        let cfg = SCStreamConfiguration()
-        cfg.width = Int(window.frame.width * scale); cfg.height = Int(window.frame.height * scale)
-        cfg.showsCursor = false; cfg.ignoreShadowsSingleWindow = true
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: cfg),
-              let pixels = Pixels(image) else { self.window = nil; return nil }
+        let scale = min(1, 1700 / max(now.frame.width, 1))
+        guard let image = await Self.picture(of: window, now.frame.size, scale), let pixels = Pixels(image) else { k.window = nil; return (.nothing, k) }
+        if browser, !Self.isCall(Self.facts(window.windowID)?.title ?? "") { return (.nothing, k) }  // he went to another tab meanwhile
+        // Browsers stop drawing a window that is covered or put away, and whoever had the frame then would have it for the
+        // rest of the call. A picture that does not change at all for three seconds counts as not seen.
+        let sum = pixels.checksum
+        if sum != k.picture { k.picture = sum; k.pictureSince = Date() }
+        if Date().timeIntervalSince(k.pictureSince) > 3 { return (.nothing, k) }
+
+        if k.asked == 0 { relabel(&k, window, now.frame) }  // browsers begin to describe a page only when they are first asked
         let frames = SpeakerFrame.find(pixels).prefix(12)
-        if asked == 0 { relabel(window) }  // browsers begin to describe a page only when they are first asked
-        if frames.isEmpty { return Seen() }
-        framesSeen += 1
-        // Tiles change places, so a label read a while ago may be somebody else's by now: whenever another frame is lit,
-        // and every few seconds in any case, they are read again.
-        let places = Set(frames.map(Self.place))
-        let age = Date().timeIntervalSince(labelsAt)
-        if age > 3 || (age > 0.8 && places != labelsFor) {
-            labelsFor = places; relabel(window)
-        } else if places != labelsFor {
-            return nil  // too soon to ask again: say nothing rather than a name that may be wrong
+        if frames.isEmpty { return (Seen(), k) }
+        let places = frames.map { CGRect(x: $0.minX / scale + now.frame.minX, y: $0.minY / scale + now.frame.minY, width: $0.width / scale, height: $0.height / scale) }
+
+        // A name that was read a while ago may be somebody else's by now: people change places, or the frame stays where it
+        // is and another person is shown in it. So each name is checked where it stands, which costs a fraction of a
+        // millisecond, and all are read again when one has changed.
+        func names() -> [String?] { places.map { p in TileName.pick(k.labels, in: p).flatMap { $0.label.isStill(in: p) ? $0.name : nil } } }
+        var told = names()
+        let age = Date().timeIntervalSince(k.labelsAt)
+        if told.contains(where: { $0 == nil }) || age > 3 {
+            // not more than about a tenth of the time, whatever a large page takes
+            guard age > max(0.3, 8 * k.labelsTook) else { return told.contains { $0 == nil } ? (.nothing, k) : (Seen(names: Self.each(told)), k) }
+            relabel(&k, window, now.frame)
+            told = names()
+            if told.contains(where: { $0 == nil }), k.asksFor == nil { k.asksFor = Self.askToDescribe(window) }
         }
-        var seen = Seen()
-        for f in frames {
-            let onScreen = CGRect(x: f.minX / scale + window.frame.minX, y: f.minY / scale + window.frame.minY, width: f.width / scale, height: f.height / scale)
-            if let told = TileName.pick(labels, in: onScreen) { seen.names.append(told); tells = true }
-            // An app that never told a name, though it was asked a few times, does not describe its window: read the picture.
-            else if !tells, asked >= 3, let read = await inPicture(f, of: window, scale: scale) { seen.names.append(read); seen.guess = true }
-            else { seen.names.append("?") }
+        if told.contains(where: { $0 != nil }) { k.tells = true }
+        var seen = Seen(names: Self.each(told))
+        // An app that never told a name, though it was asked a few times, does not describe its window: read the picture.
+        // Many frames at once are not people talking but boxes on a slide.
+        if !k.tells, k.asked >= 3, frames.count <= 3 {
+            seen.names = []; seen.guess = true
+            for f in frames { seen.names.append(await inPicture(&k, f, of: window, now.frame.size, scale: scale) ?? "?") }
+            seen.names = Array(Set(seen.names)).sorted()
         }
-        if seen.names.contains(where: { $0 != "?" }) { named += 1 }
-        seen.names = Array(Set(seen.names)).sorted()
-        return seen
+        return (seen, k)
     }
 
-    private static func place(_ f: CGRect) -> String { "\(Int(f.midX / 12)),\(Int(f.midY / 12)),\(Int(f.width / 24))" }
+    private static func each(_ names: [String?]) -> [String] { Array(Set(names.map { $0 ?? "?" })).sorted() }
+
+    private static func picture(of window: SCWindow, _ size: CGSize, _ scale: Double) async -> CGImage? {
+        let cfg = SCStreamConfiguration()
+        cfg.width = Int(size.width * scale); cfg.height = Int(size.height * scale)
+        cfg.showsCursor = false; cfg.ignoreShadowsSingleWindow = true
+        return try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: cfg)
+    }
+
+    private static func facts(_ id: CGWindowID) -> (title: String, frame: CGRect, onScreen: Bool)? {
+        guard let w = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              let b = w[kCGWindowBounds as String] as? NSDictionary, let f = CGRect(dictionaryRepresentation: b as CFDictionary) else { return nil }
+        return (w[kCGWindowName as String] as? String ?? "", f, w[kCGWindowIsOnscreen as String] as? Bool == true)
+    }
+
+    // MARK: which window
+
+    /// Of a browser only the windows that show a call may be looked at: the others are none of this program's business.
+    /// It goes by how these pages name themselves; a mail about a "Zoom invoice" is not one.
+    static func isCall(_ title: String) -> Bool {
+        title.range(of: #"^(\(\d+\) )?(Meet( [-–—:]|$)|Google Meet|Zoom Meeting|Zoom Webinar|Whereby|Jitsi Meet|Webex)|\| Jitsi Meet|\| Microsoft Teams( [-–—] [^|]{0,40})?$"#, options: .regularExpression) != nil
+    }
 
     private func findWindow() async -> SCWindow? {
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return nil }
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
         let mine = content.windows.filter {
             $0.owningApplication?.bundleIdentifier == bundle && $0.windowLayer == 0 && $0.frame.width >= 280 && $0.frame.height >= 180
-                && ($0.isOnScreen || !($0.title ?? "").isEmpty)  // apps keep windows that nobody ever sees
-                && (!browser || Self.isCall($0.title ?? ""))
         }
-        // The one on screen and the largest; Teams keeps its main window ("Chat | ...", "Calendar | ...") beside the call's.
+        // Teams and Slack keep their main window beside the call's. It has no frames, but plenty that is private.
         func rank(_ w: SCWindow) -> Double {
-            let title = w.title ?? "", main = ["Chat", "Calendar", "Activity", "Teams", "Calls", "Files", "OneDrive"].contains { title.hasPrefix($0 + " |") }
-            return Double(w.frame.width * w.frame.height) * (w.isOnScreen ? 10 : 1) * (main ? 0.01 : 1)
+            let title = w.title ?? "", size = Double(w.frame.width * w.frame.height)
+            if browser { return Self.isCall(title) ? size : 0 }
+            if bundle.hasPrefix("com.tinyspeck") { return title.localizedCaseInsensitiveContains("huddle") ? size : 0 }
+            let main = ["Chat", "Calendar", "Activity", "Teams", "Calls", "Files", "OneDrive", "Copilot"].contains { title.hasPrefix($0 + " |") }
+            return title.isEmpty || main ? size / 1e6 : size
         }
-        return mine.max { rank($0) < rank($1) }
+        return mine.filter { rank($0) > 0 }.max { rank($0) < rank($1) }
     }
 
-    static func isCall(_ title: String) -> Bool { callPages.contains { title.contains($0) } || title.hasPrefix("Meet ") }
+    // MARK: the names in it
 
-    private func relabel(_ window: SCWindow) { asked += 1; labelsAt = Date(); labels = readLabels(window) }
+    private func relabel(_ k: inout Known, _ window: SCWindow, _ frame: CGRect) {
+        let began = Date()
+        k.asked += 1
+        k.labels = Self.labels(of: window, at: frame)
+        k.labelsAt = Date(); k.labelsTook = k.labelsAt.timeIntervalSince(began)
+    }
 
-    private func readLabels(_ window: SCWindow) -> [Labelled] {
+    private static func labels(of window: SCWindow, at frame: CGRect) -> [Labelled] {
         guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return [] }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.3)
@@ -181,50 +235,51 @@ final class CallWindow {
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v) == .success, let all = v as? [AXUIElement] else { return [] }
         for w in all {
             AXUIElementSetMessagingTimeout(w, 0.3)
-            var p: AnyObject?, s: AnyObject?
-            guard AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &p) == .success, AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &s) == .success,
-                  let p, let s else { continue }
-            var pos = CGPoint.zero, size = CGSize.zero
-            AXValueGetValue(p as! AXValue, .cgPoint, &pos); AXValueGetValue(s as! AXValue, .cgSize, &size)
-            if abs(pos.x - window.frame.minX) < 4, abs(pos.y - window.frame.minY) < 4, abs(size.width - window.frame.width) < 4 {
-                let told = TileName.read(w)
-                if told.count < 12, asksFor == nil {
-                    // Electron apps and Teams describe a page only for those who ask; Teams answers to the second name only
-                    // (2 labels without it, 473 with it). An app that had it on already keeps it on afterwards.
-                    var on: AnyObject?
-                    AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &on)
-                    asksFor = (pid, (on as? Bool) == true)
-                    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-                    AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-                }
-                return told
-            }
+            if let r = Labelled.place(of: w), abs(r.minX - frame.minX) < 4, abs(r.minY - frame.minY) < 4, abs(r.width - frame.width) < 4 { return TileName.read(w) }
         }
         return []
     }
 
-    /// For apps that do not describe themselves: the Mac reads the lower part of the tile, where the name is written.
-    private func inPicture(_ frame: CGRect, of window: SCWindow, scale: Double) async -> String? {
-        let key = Self.place(frame)
-        if let known = read[key], Date().timeIntervalSince(known.at) < 3 { return known.name.isEmpty ? nil : known.name }
+    /// Electron apps, browsers and Teams describe a page only for those who ask. Teams answers to the second name only: 2
+    /// labels without it, 473 with it. An app that had it on already keeps it on afterwards.
+    private static func askToDescribe(_ window: SCWindow) -> (pid: pid_t, before: Bool)? {
+        guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        var on: AnyObject?
+        AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &on)
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        return (pid, (on as? Bool) == true)
+    }
+
+    // MARK: apps that do not describe themselves
+
+    /// Text recognition: the first time, the Mac loads what it needs for this, for up to half a minute. Nothing waits
+    /// for that. One for the whole app.
+    private enum Reading { case cold, loading, ready }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var reading = Reading.cold
+
+    /// The Mac reads the lower part of the tile, where the name is written.
+    private func inPicture(_ k: inout Known, _ frame: CGRect, of window: SCWindow, _ size: CGSize, scale: Double) async -> String? {
+        let key = "\(Int(frame.midX / 12)),\(Int(frame.midY / 12)),\(Int(frame.width / 24))"
+        if let known = k.read[key], Date().timeIntervalSince(known.at) < 1.5 { return known.name.isEmpty ? nil : known.name }
         // taken again, twice as sharp: at one pixel a point "Priya" is easily read as "Priva"
-        let cfg = SCStreamConfiguration(), sharp = 2 / scale
-        cfg.width = Int(window.frame.width * 2); cfg.height = Int(window.frame.height * 2)
-        cfg.showsCursor = false; cfg.ignoreShadowsSingleWindow = true
+        let sharp = 2 / scale
         let strip = CGRect(x: (frame.minX + 4) * sharp, y: (frame.minY + frame.height * 0.6) * sharp, width: (frame.width - 8) * sharp, height: (frame.height * 0.4 - 4) * sharp)
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: cfg),
-              let part = image.cropping(to: strip) else { return nil }
-        // The first time, the Mac loads what it needs for this, for up to half a minute. Nothing waits for that.
-        guard reading == .ready else {
-            if reading == .cold {
-                reading = .loading
-                DispatchQueue.global(qos: .utility).async { [weak self] in _ = Self.words(part); self?.reading = .ready }
-            }
+        guard let image = await Self.picture(of: window, size, 2), let part = image.cropping(to: strip) else { return nil }
+        let state = Self.lock.withLock { () -> Reading in
+            defer { if Self.reading == .cold { Self.reading = .loading } }
+            return Self.reading
+        }
+        guard state == .ready else {
+            if state == .cold { DispatchQueue.global(qos: .utility).async { _ = Self.words(part); Self.lock.withLock { Self.reading = .ready } } }
             return nil
         }
-        let who = Self.words(part).lazy.compactMap(TileName.name).first
-        if read.count > 200 { read = [:] }  // tiles that move about for hours
-        read[key] = (who ?? "", Date())
+        let who = Self.words(part).lazy.compactMap { TileName.name($0) }.first
+        if k.read.count > 200 { k.read = [:] }  // tiles that move about for hours
+        k.read[key] = (who ?? "", Date())
         return who
     }
 

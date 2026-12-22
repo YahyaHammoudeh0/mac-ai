@@ -1,14 +1,16 @@
 #!/bin/zsh
-# righthand start|stop|panel|settings|todos|setup  - control the Righthand menu-bar app
+# righthand start|stop|panel|settings|todos|routines|setup  - control the Righthand menu-bar app
 # righthand meetings ["part of a note's name"]     - past meetings: read, search, listen
 # righthand ask "question"                         - ask the assistant (model + tools)
 # righthand restart speech|agent|llm|assistant     - start one of its services again
+# righthand mcp                                    - lets another agent use this Mac (an MCP server; see README)
 # righthand doctor                                 - is everything there and answering? says what to do if not
 case ${1:-} in
   ask) shift; exec /usr/bin/python3 "${0:A:h}/righthand-ask.py" "$@" ;;
+  mcp) exec /usr/bin/python3 -I "${0:A:h}/../agent/computer_mcp.py" ;;
   doctor) exec /usr/bin/python3 "${0:A:h}/../scripts/doctor.py" ;;
   start) n=app.righthand.startMeeting ;; stop) n=app.righthand.stopMeeting ;; panel) n=app.righthand.togglePanel ;;
-  settings) n=app.righthand.openSettings ;; todos) n=app.righthand.openTodos ;; meetings) n=app.righthand.openMeetings ;; restart) n=app.righthand.restart ;; setup) n=app.righthand.openSetup ;;
-  *) echo "usage: righthand start|stop|panel|settings|todos|setup|doctor | righthand meetings [\"part of a name\"] | righthand restart speech|agent|llm|assistant | righthand ask \"question\""; exit 1 ;;
+  settings) n=app.righthand.openSettings ;; todos) n=app.righthand.openTodos ;; routines) n=app.righthand.openRoutines ;; meetings) n=app.righthand.openMeetings ;; restart) n=app.righthand.restart ;; setup) n=app.righthand.openSetup ;;
+  *) echo "usage: righthand start|stop|panel|settings|todos|routines|setup|doctor | righthand meetings [\"part of a name\"] | righthand restart speech|agent|llm|assistant | righthand ask \"question\""; exit 1 ;;
 esac
 exec "${0:A:h}/righthand-post" $n ${2:-}

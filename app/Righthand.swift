@@ -455,6 +455,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let setup = SetupWindow()
     let todos = TodosWindow()
     let meetings = MeetingsWindow()
+    let subtitles = Subtitles()
+    let routines = Routines()
+    let before = BeforeCall()
     let health = Health.shared
     let ended = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     var dictated: [String] = []     // the last few dictations, in memory only: what was said is never lost to a wrong click
@@ -476,6 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var liveFinal: Data?           // set on release: the complete recording
     var liveApp: pid_t?
     let typist = DispatchQueue(label: "righthand.typist")
+    lazy var writer = DictationWriter(hud: hud, typist: typist)  // the app's style, and what is typed and taken back (Dictation.swift)
     var optionDown = false
     var comboUsed = false
     var pressAt = Date()
@@ -506,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setup.onTry = { [weak self] in self?.summon() }
         todos.onOpen = { [weak self] in self?.meetings.show(note: $0) }
         health.recording = { [weak self] in self?.meeting != nil }
+        subtitles.inCall = { [weak self] in self?.meeting != nil }
         // Stopped from outside (an update, a restart, logging out): a recording in progress is closed properly first,
         // so that its notes get written.
         signal(SIGTERM, SIG_IGN)
@@ -548,7 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // His own mouse and keyboard activity (never Righthand's): while it lasts, Righthand's hands wait.
         var lastMouse = NSEvent.mouseLocation
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel]) { [weak self] e in
-            guard let self, self.assistant.busy, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { return }
+            guard let self, self.assistant.busy || Guests.shared.active, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { return }
             if e.type == .mouseMoved {  // a hand resting on the trackpad is not taking over
                 let p = NSEvent.mouseLocation
                 defer { lastMouse = p }
@@ -557,7 +562,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if e.type == .keyDown, e.keyCode == 53 { return }  // Esc is the stop key, handled below
             self.hands.noteUser()
         }
+        Guests.shared.ownAssistantBusy = { [weak self] in self?.assistant.busy == true }
         hands.start()
+        routines.start(island: island)
+        before.start(self)
         // Esc, anywhere: once stops whatever the assistant is doing; when it is doing nothing, it closes the island.
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.keyCode == 53, self.island.assistantOpen,
@@ -580,6 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         dnc.addObserver(forName: .init("app.righthand.openTodos"), object: nil, queue: .main) { [weak self] _ in self?.openTodos() }
         dnc.addObserver(forName: .init("app.righthand.openMeetings"), object: nil, queue: .main) { [weak self] n in self?.meetings.show(note: n.object as? String) }
+        dnc.addObserver(forName: .init("app.righthand.subtitles"), object: nil, queue: .main) { [weak self] n in self?.subtitles.set(n.object as? String) }
         dnc.addObserver(forName: .init("app.righthand.restart"), object: nil, queue: .main) { [weak self] n in
             if let label = n.object as? String, ["speech", "agent", "llm", "assistant"].contains(label) { self?.health.restart("app.righthand.\(label)") }
         }
@@ -647,6 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item("Ask Righthand…  (double-tap Right Option)", #selector(summon), symbol: "sparkle")
         item(copilotVisible ? "Hide Copilot" : "Show Copilot", #selector(togglePanel), symbol: "rectangle.topthird.inset.filled")
         item(panel?.isVisible == true ? "Hide Copilot Details" : "Show Copilot Details", #selector(toggleDetails), symbol: "list.bullet.rectangle")
+        menu.addItem(subtitles.menuItem())
         menu.addItem(.separator())
         if !dictated.isEmpty {
             let recent = NSMenu()
@@ -662,7 +672,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let mine = todos.model.openMine
         item(mine > 0 ? "To-Dos from Meetings (\(mine))…" : "To-Dos from Meetings…", #selector(openTodos), symbol: "checklist")
         todos.model.load()  // so the number is right the next time the menu opens
+        item(routines.menuTitle, #selector(openRoutines), symbol: "bell")
         item("Meetings…", #selector(openMeetings), symbol: "person.2.wave.2")
+        if let t = before.menuTitle { item(t, #selector(showBefore), symbol: "person.wave.2") }
         item("Settings…", #selector(openSettings), symbol: "gearshape", key: ",")
         menu.addItem(.separator())
         item("Quit Righthand", #selector(quit), key: "q")
@@ -685,6 +697,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func summon() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.island.toggleAssistant() } }
     @objc func openMeetings() { meetings.show() }
+    @objc func openRoutines() { routines.show() }
+    @objc func showBefore() { before.again() }
     @objc func quit() { meeting?.stop(); NSApp.terminate(nil) }
     @objc func ignoreCurrent() {
         guard let m = meeting else { return }
@@ -730,6 +744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             liveID = Pref.liveDictation ? UUID().uuidString : nil
             liveSent = 0; liveTyped = ""; liveLast = []; liveBusy = false; liveFrozen = false; liveFinal = nil
             liveApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            writer.begin(NSWorkspace.shared.frontmostApplication)
             log("dictation started in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\(liveID == nil ? "" : " (live)")")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in  // skip the HUD for taps and shortcuts
                 guard let self, self.optionDown, !self.comboUsed, !self.assistantPress else { return }
@@ -773,18 +788,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let chunk = liveSent < all.count ? all.subdata(in: liveSent..<all.count) : Data()
         liveSent = all.count; liveBusy = true
         let final = finalPCM != nil
-        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate/stream?id=\(id)&final=\(final ? 1 : 0)&clean=\(Pref.cleanDictation ? 1 : 0)")!)
+        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate/stream?id=\(id)&final=\(final ? 1 : 0)&clean=\(Pref.cleanDictation ? 1 : 0)\(writer.query)")!)
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.httpBody = chunk
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            let text = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String
+            let answer = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
                 guard self.liveID == id else { return }  // a newer dictation has started
                 self.liveBusy = false
+                let text = self.writer.read(answer)
                 if final {
                     self.hud.hide(); self.liveID = nil; self.liveFinal = nil
-                    if let text { self.keep(text); self.applyLive(text, final: true) }
+                    if let text { self.keep(self.writer.everything ?? ""); self.keep(text); self.applyLive(text, final: true); self.writer.finished(text) }
                     else if self.liveTyped.isEmpty, let pcm = finalPCM { self.transcribeAndPaste(pcm) }  // streaming failed: old way
                     else { self.hud.show(.said("Dictation stopped before the end. Check the last words.")) }
                     return
@@ -801,7 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if liveFrozen {  // the rest was said all the same: offer it, and never type it into the wrong place
             if final {
                 log("dictation: left alone (you typed, clicked or switched apps)")
-                if text != liveTyped, !text.isEmpty { hud.show(.kept) { [weak self] in
+                if text != liveTyped, !text.isEmpty { hud.show(writer.refused ? .offer("The text here could not be corrected. Click to copy all of it.") : .kept) { [weak self] in
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
                     self?.hud.show(.said("Copied"))
                 } }
@@ -817,32 +833,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             liveLast = words
             target = words.prefix(n).joined(separator: " ")
         }
-        if final, liveTyped.isEmpty { if !target.isEmpty { paste(target) }; return }
+        if final, liveTyped.isEmpty, writer.idle { if !target.isEmpty { paste(target) }; return }
         let a = Array(liveTyped), b = Array(target)
         var same = 0
         while same < min(a.count, b.count), a[same] == b[same] { same += 1 }
         let delete = a.count - same
-        if !final, b.count <= same || delete > 40 { return }  // while speaking: only add, or fix a short tail
+        if !final, !writer.allows(delete: delete, adds: b.count > same, whole: target == text) { return }  // while speaking: only add, or fix a short tail
         if delete == 0, b.count == same { return }
         let add = String(b[same...])
         if final || delete > 0 { log("dictation\(final ? " final" : ""): -\(delete) +\(add.count) characters, \(target.count) in total") }
         liveTyped = target
-        typist.async { pressBackspace(delete); typeText(add) }
+        let here = liveApp
+        writer.change(into: target, in: here, last: final, still: { !self.liveFrozen && NSWorkspace.shared.frontmostApplication?.processIdentifier == here }) { typed in
+            self.liveTyped = typed  // the text there is not what was typed: it was left alone, and the rest is offered
+            if final || self.liveID == nil { self.writer.refused = !self.liveFrozen; self.liveFrozen = true; self.applyLive(text, final: true) }
+        }
     }
 
     func transcribeAndPaste(_ pcm: Data) {
-        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate?clean=\(Pref.cleanDictation ? 1 : 0)")!)
+        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate?clean=\(Pref.cleanDictation ? 1 : 0)\(writer.query)")!)
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         req.httpBody = wavData(pcm)
         URLSession.shared.dataTask(with: req) { data, _, err in
             guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let text = obj["text"] as? String, !text.isEmpty else {
+                  let text = obj["text"] as? String, !text.isEmpty || obj["taken"] != nil else {
                 log("dictation failed: \(err?.localizedDescription ?? "no text")")
                 DispatchQueue.main.async { self.hud.show(.said(err == nil ? "Didn't catch that" : "Dictation is not answering. See Righthand's menu.")) }
                 return
             }
-            DispatchQueue.main.async { self.hud.hide(); self.keep(text); self.paste(text) }
+            DispatchQueue.main.async {
+                self.hud.hide()
+                guard let text = self.writer.read(obj) else { return }
+                self.keep(self.writer.everything ?? ""); self.keep(text)
+                if !text.isEmpty { self.paste(text); self.writer.finished(text) }  // empty: he took all of it back
+            }
         }.resume()
     }
 
@@ -914,6 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notify("Recording \(m.app)", m.hasSystemAudio ? "Transcribing locally. Copilot is on." :
                "Mic only: allow Righthand under System Settings > Privacy > Screen & System Audio Recording.")
         if Pref.showCopilot { showPanel() }
+        before.callStarted(live, began: m.started)
     }
 
     @objc func startManual() {

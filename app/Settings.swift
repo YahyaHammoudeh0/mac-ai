@@ -425,7 +425,7 @@ struct SettingsView: View {
         .onAppear { cleared = Conversations.all.isEmpty }
     }
 
-    private var dictation: some View {
+    @ViewBuilder private var dictation: some View {
         Section {
                 LabeledContent("Shortcut") { Text("Hold Right Option").foregroundStyle(.secondary) }
                 Toggle(isOn: $liveDictation) {
@@ -437,6 +437,7 @@ struct SettingsView: View {
                     Text("Removes filler words and applies corrections like “no, I mean…”. A little slower.")
                 }
         } footer: { Text("Your last ten dictations are in the menu bar menu until Righthand quits, in case the words went to the wrong place.") }
+        DictationSections()
     }
 
     @ViewBuilder private var meetings: some View {
@@ -477,6 +478,7 @@ struct SettingsView: View {
                     }
                 } label: { Text("In meetings, read"); Text("What the copilot may look things up in during a call.") }
         }
+        BeforeCallSettings()
         if !m.ignored.isEmpty {
                 Section("Never Recorded") {
                     ForEach(m.ignored, id: \.self) { b in
@@ -521,6 +523,7 @@ struct SettingsView: View {
                     }
                 }
         }
+        GuestSettings()
         Section("Web") {
             Toggle(isOn: Binding(get: { m.webAvailable && m.webOn }, set: { m.setWeb($0) })) {
                 Text("Look things up on the web")
@@ -577,8 +580,8 @@ struct SettingsView: View {
                     .foregroundStyle(m.profileFilled ? Color.secondary : Color.orange)
             }
             LabeledContent {
-                Button("Edit…") { NSWorkspace.shared.open(CONFIG_DIR.appendingPathComponent("hotwords.txt")) }
-            } label: { Text("Names and terms"); Text("Words the recognizer should always get right.") }
+                Button("Show") { m.pane = .dictation }
+            } label: { Text("Names and terms"); Text("Words the recognizer should always get right. They are under Dictation.") }
         }
         Section {
             ForEach(m.facts, id: \.self) { f in

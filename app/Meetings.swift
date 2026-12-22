@@ -271,6 +271,7 @@ final class MeetingsModel: ObservableObject {
     @Published private(set) var hit = 0          // which of the open note's hits is shown
     @Published private(set) var jump: Jump?      // where the open note should be scrolled to
     @Published private(set) var speaking: Int?   // the line being heard
+    @Published private(set) var spot: Spot?      // the line he was brought to from the ask field (Find.swift)
     @Published private(set) var sound: Bool?     // whether the open note has any; nil until that is known
     @Published var following = true              // keeps the line being heard in view, until he scrolls away
     @Published var trash: Trash?                 // asks first
@@ -279,6 +280,8 @@ final class MeetingsModel: ObservableObject {
     let folder: URL
     let player = MeetingPlayer()
     let todos = TodosModel()
+    let people = PeopleModel()                   // the sidebar's other half: People.swift
+    let after = AfterModel()                     // writing up again, and follow-ups: After.swift
     var throwAway: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
 
     private let work = DispatchQueue(label: "righthand.meetings", qos: .userInitiated)
@@ -286,11 +289,13 @@ final class MeetingsModel: ObservableObject {
     private var looking: DispatchWorkItem?
     private var timer: Timer?
     private var wanted: String?                      // the note to open once the folder has been read
+    private var wantedSpot: Spot?                    // and the line in it
 
     init(folder: URL = MEETINGS_DIR) {
         self.folder = folder
         todos.all = true
         player.onMove = { [weak self] s in self?.moved(to: s) }
+        after.changed = { [weak self] in self?.load() }
     }
 
     var note: MeetingNote? { notes.first { $0.id == picked } }
@@ -307,9 +312,11 @@ final class MeetingsModel: ObservableObject {
 
     /// The window is open: a note that is written or changed meanwhile shows up by itself.
     /// name: the note to open, by its name, its path or part of its name; without one, the last one looked at.
-    func watch(_ name: String? = nil) {
+    func watch(_ name: String? = nil, at spot: Spot? = nil) {
+        wantedSpot = spot
         wanted = name.map { ($0 as NSString).lastPathComponent }.flatMap { $0.isEmpty ? nil : $0 }
         error = ""
+        people.opened(for: wanted)
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.load() }
         load()
@@ -317,6 +324,7 @@ final class MeetingsModel: ObservableObject {
     func rest() { timer?.invalidate(); timer = nil; player.pause() }
 
     func load() {
+        after.load()
         work.async {
             let now = MeetingNote.all(in: self.folder, known: self.known)
             self.known = Dictionary(uniqueKeysWithValues: now.map { ($0.id, $0) })
@@ -330,19 +338,22 @@ final class MeetingsModel: ObservableObject {
             notes = now; loaded = true
             if found != nil { look() }
         }
+        if people.on, people.away { people.load() }
         if let w = wanted {
             wanted = nil
             let bare = w.lowercased().hasSuffix(".md") ? String(w.dropLast(3)) : w
             let hit = notes.first { $0.id == bare + ".md" } ?? notes.first { $0.id.localizedCaseInsensitiveContains(bare) }
             query = hit == nil ? bare : ""   // no such note: the words are looked for instead
             if let hit { picked = hit.id }
+            if hit != nil, let s = wantedSpot { spot = s; go(to: s.line) }
+            wantedSpot = nil
         }
         if note == nil { picked = listed.indices.contains(place) ? listed[place].id : listed.last?.id }  // gone: the one that took its place
         else if let before, before.id == picked, before != note || !todos.error.isEmpty { todos.load() }  // changed, or the service was away
     }
 
     private func opened() {
-        speaking = nil; following = true; hit = 0; jump = nil; sound = nil
+        speaking = nil; following = true; hit = 0; jump = nil; sound = nil; spot = nil
         guard let note else { player.open(nil); return }
         player.open(soundFolder(note)) { [weak self] ok in if self?.picked == note.id { self?.sound = ok } }
         todos.load()
@@ -391,6 +402,9 @@ final class MeetingsModel: ObservableObject {
     }
 
     private func go(to line: Int, spoken: Bool = false) { jump = Jump(line: line, n: (jump?.n ?? 0) + 1, spoken: spoken) }
+
+    /// A meeting, and the line of it that is meant: from the page of a person.
+    func show(_ name: String, line: Int?) { query = ""; picked = name; if let line { go(to: line) } }
 
     // MARK: listening
 
@@ -484,24 +498,28 @@ extension MeetingsModel.Trash {
 
 struct MeetingsView: View {
     @ObservedObject var m: MeetingsModel
+    @ObservedObject var people: PeopleModel
     @State private var searching = false
     @State private var name = ""
 
+    init(m: MeetingsModel) { self.m = m; people = m.people }
+
     var body: some View {
         NavigationSplitView {
-            list.navigationSplitViewColumnWidth(min: 210, ideal: 270, max: 380)
+            PeopleSidebar(p: people, m: m) { list }.navigationSplitViewColumnWidth(min: 210, ideal: 270, max: 380)
         } detail: {
             Group {
-                if let n = m.note { MeetingDetail(m: m, todos: m.todos, note: n) }
+                if people.on { PersonDetail(p: people, m: m, todos: m.todos) }
+                else if let n = m.note { MeetingDetail(m: m, todos: m.todos, note: n) }
                 else if m.loaded, m.notes.isEmpty { empty }
                 else { Color.clear }
             }
             .navigationSplitViewColumnWidth(min: 380, ideal: 640)
         }
-        .searchable(text: $m.query, isPresented: $searching, placement: .sidebar, prompt: "Search")
+        .searchable(text: people.on ? $people.query : $m.query, isPresented: $searching, placement: .sidebar, prompt: "Search")
         .background { Button("Search") { searching = true }.keyboardShortcut("f").hidden() }
         .navigationTitle("Meetings")
-        .toolbar { actions }
+        .toolbar { if people.on { WhoIsWho(p: people) } else { actions } }
         .frame(minWidth: 600, minHeight: 380)
         .alert("Move “\(m.trash?.note.title ?? "")” to the Trash?", isPresented: Binding(get: { m.trash != nil }, set: { if !$0 { m.trash = nil } }), presenting: m.trash) { t in
             Button("Move to Trash", role: .destructive) { m.moveToTrash(t) }
@@ -512,6 +530,7 @@ struct MeetingsView: View {
             Button("Save") { m.name(who, name) }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("The name goes into this note: its transcript, its summary and its action items.") }
+        .modifier(AfterSheets(m: m, a: m.after))
         .onChange(of: m.naming) { _, now in name = (now?.who).map { $0.hasPrefix("Speaker ") || $0 == "Others" ? "" : $0 } ?? "" }
     }
 
@@ -529,6 +548,7 @@ struct MeetingsView: View {
                 if m.loaded, m.found != nil, m.listed.isEmpty { ContentUnavailableView.search(text: m.query) }
                 else if !m.loaded { ProgressView().controlSize(.small) }
             }
+            AfterBar(m: m, a: m.after)
             Divider()
             Button { NSWorkspace.shared.open(m.folder) } label: { Label("Open Meetings Folder", systemImage: "folder") }
                 .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
@@ -547,6 +567,7 @@ struct MeetingsView: View {
             Group {
                 Button { m.note.map(m.copySummary) } label: { Label("Copy Summary", systemImage: "doc.on.doc") }
                     .help("Copy the summary, decisions, action items and open questions")
+                AfterButtons(m: m, a: m.after)
                 Button { m.note.map(m.openFile) } label: { Label("Open in Default App", systemImage: "arrow.up.forward.app") }
                     .help("Open the note in your app for Markdown files")
                 Button { m.note.map(m.showInFinder) } label: { Label("Show in Finder", systemImage: "folder") }.help("Show the note in Finder")
@@ -558,6 +579,7 @@ struct MeetingsView: View {
 
     @ViewBuilder private func menu(_ n: MeetingNote) -> some View {
         Button("Copy Summary") { m.copySummary(n) }
+        AfterMenu(a: m.after, note: n)
         Button("Open in Default App") { m.openFile(n) }
         Button("Show in Finder") { m.showInFinder(n) }
         Divider()
@@ -630,6 +652,7 @@ private struct MeetingDetail: View {
             Text(marked(AttributedString(note.title))).font(.title2.weight(.semibold)).textSelection(.enabled).reads(rightToLeft: readsRightToLeft(note.title))
             Text([note.date, note.time, note.app, note.length].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary).textSelection(.enabled)
             if !m.error.isEmpty { Label(m.error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange).padding(.top, 4) }
+            AfterLine(a: m.after, note: note)
         }
         .padding(.bottom, 6)
     }
@@ -659,6 +682,7 @@ private struct MeetingDetail: View {
     /// The searched words to mark in a line: none where they do not count as found, and brighter in the place shown now.
     private func marks(_ line: Int) -> (words: [String], how: Mark) {
         let h = m.hits
+        if m.found == nil, let s = m.spot { return s.line == line ? (s.words, .bright) : ([], .yellow) }
         return h.contains(line) ? (m.words, h[min(m.hit, h.count - 1)] == line ? .bright : .yellow) : ([], .yellow)
     }
 
@@ -814,9 +838,9 @@ final class MeetingsWindow: NSObject, NSWindowDelegate {
 
     private var opened = false
 
-    func show(note: String? = nil) {
+    func show(note: String? = nil, at spot: Spot? = nil) {
         opened = true
-        model.watch(note)
+        model.watch(note, at: spot)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }

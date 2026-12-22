@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -423,12 +424,25 @@ About {owner}:
 IMAGE_MARK = re.compile(r"\n?\[\[image:(.+?)\]\]")
 
 
+def own_picture(path: str) -> bytes | None:
+    """A screenshot that Righthand took itself (tools/gui.py), or None. The mark that names it travels in the text of an
+    answer, and that text may come from a page, a mail or a note: written there, it must not get any other file read."""
+    p = Path(path)
+    try:
+        if p.resolve().parent != (Path(tempfile.gettempdir()) / "righthand-screen").resolve():
+            return None
+        data = p.read_bytes()
+    except (OSError, ValueError):
+        return None
+    return data if data.startswith((b"\xff\xd8", b"\x89PNG")) else None
+
+
 def image_message(path: str) -> dict | None:
     """A user message carrying a screenshot a tool took (the model reads images)."""
-    try:
-        data = base64.b64encode(Path(path).read_bytes()).decode()
-    except OSError:
+    picture = own_picture(path)
+    if picture is None:
         return None
+    data = base64.b64encode(picture).decode()
     return {"role": "user", "content": [{"type": "text", "text": "The screenshot:"},
                                         {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}]}
 
@@ -519,7 +533,8 @@ def offered(groups: list[str] | None, actions: bool, only: list[str] | None = No
     """Tools a run may use: by group, or an explicit list of names (`only`). The "internal" group is for
     services, never for the model."""
     ok = [t for t in TOOLS.values() if t.group != "internal" and (groups is None or t.group in groups)
-          and (only is None or t.name in only) and (actions or not t.action)]
+          and (only is None or t.name in only) and (actions or not t.action)
+          and not (t.group == "find" and getattr(_run_state, "remote", False))]  # his texts are searched from this Mac only
     # Other devices' tools come and go with those devices. Listed last, their coming and going leaves the model
     # server's reading of everything before them (instructions, this Mac's tools) reusable.
     remote = {name for d in NODES.values() for name in d["tools"]}
@@ -579,7 +594,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
         on_event: Callable[[dict], None] | None = None, only: list[str] | None = None,
         history: list[dict] | None = None, device: str | None = None,
         confirm: Callable[[str, dict], bool] | None = None, screen: bool = False,
-        observation: str | None = None) -> dict:
+        observation: str | None = None, url: str = "") -> dict:
     """Run the tool loop. Returns {"answer", "steps": [{"tool","args","result"}], "ms"}.
 
     With on_event the run is streamed: {"delta": text} as the answer is written, {"tool": name, "args": {...}}
@@ -588,8 +603,9 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
     is reported to the model as the tool's result.
     """
     t0 = time.time()
-    # the island's own requests go to the assistant's model when one is set; every other caller gets the local one
-    _run_state.url = ASSISTANT_LLM_URL if (screen and not system and ASSISTANT_LLM_URL) else ""
+    # the island's own requests go to the assistant's model when one is set; every other caller gets the local one, or the
+    # one it names (url: a routine for which the paid model was chosen, agent/routines.py)
+    _run_state.url = url or (ASSISTANT_LLM_URL if (screen and not system and ASSISTANT_LLM_URL) else "")
     NOTICE["emit"] = on_event
     log(f"ask: {prompt[:300]!r}" + (" (with the screen)" if observation else ""))
     avail = offered(groups, actions, only)

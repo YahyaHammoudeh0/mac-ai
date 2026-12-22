@@ -109,7 +109,7 @@ def meetings_open(name: str, file: str = "") -> str:
 
 @tool(group="meetings", description=(
     "Open to-dos from meetings: the action items in his meeting notes that are not ticked off, newest meeting first, "
-    "with who they are for. Use for 'what did I promise', 'what do I have to do', 'what am I waiting for from Ingrid'."),
+    "with who they are for. Use for 'what did I promise', 'what do I have to do'. What is between him and one person: people_about."),
       params={"whose": {"type": "string", "enum": ["me", "others", "all"], "description": "me (default): his own; others: what other people owe"},
               "about": {"type": "string", "description": "Only those naming this person or thing"},
               "days": {"type": "integer", "description": "Only meetings of the last so many days (default 30; 0 for all)"}})

@@ -291,6 +291,7 @@ final class HUDModel: ObservableObject {
         case listening, transcribing
         case blocked        // it heard you but macOS will not let it type
         case kept           // you went elsewhere while speaking: the words are kept, one click copies them
+        case offer(String)  // the same for something else: a click does what it says
         case said(String)   // a few words that go by themselves
     }
     @Published var phase = Phase.listening
@@ -314,6 +315,14 @@ struct HUDView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "text.quote").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.accentColor)
                     Text("You moved on, so the rest was not typed. Click to copy all of it.").font(.system(size: 12.5, weight: .medium))
+                }
+                .padding(.horizontal, 16).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        } else if case .offer(let words) = m.phase {
+            Button { m.onClick() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "character.cursor.ibeam").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.accentColor)
+                    Text(words).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 }
                 .padding(.horizontal, 16).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -366,6 +375,7 @@ final class DictationHUD {
         switch phase {
         case .blocked: (size, seconds, clickable) = (NSSize(width: 400, height: 52), 10, true)
         case .kept: (size, seconds, clickable) = (NSSize(width: 470, height: 38), 10, true)
+        case .offer(let words): (size, seconds, clickable) = (NSSize(width: min(620, 64 + 7.0 * Double(words.count)), height: 38), 10, true)
         case .said(let words): (size, seconds, clickable) = (NSSize(width: max(150, 40 + 7.4 * Double(words.count)), height: 38), 2.5, false)
         default: (size, seconds, clickable) = (NSSize(width: 150, height: 38), nil, false)
         }

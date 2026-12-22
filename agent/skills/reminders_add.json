@@ -1,6 +1,6 @@
 {
   "name": "reminders_add",
-  "description": "Add a reminder, optionally with a due date/time and a list.",
+  "description": "Add a reminder to Apple's Reminders app, optionally with a due date/time and a list. Only when he names that app or one of its lists; for 'remind me ...' use reminder_add.",
   "params": {
     "title": {
       "type": "string",

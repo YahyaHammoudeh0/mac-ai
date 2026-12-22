@@ -27,6 +27,15 @@ struct Pixels {
         }
         if !drawn { return nil }
     }
+
+    /// The same number for the same picture, and hardly ever for another.
+    var checksum: Int {
+        px.withUnsafeBytes { raw in
+            var h: UInt64 = 0xcbf2_9ce4_8422_2325
+            for word in raw.bindMemory(to: UInt64.self) { h = (h ^ word) &* 0x100_0000_01b3 }
+            return Int(truncatingIfNeeded: h ^ (h >> 32))
+        }
+    }
 }
 
 enum SpeakerFrame {
@@ -42,13 +51,23 @@ enum SpeakerFrame {
 
     private static func alike(_ a: Line, _ b: Line, _ by: Int = 45) -> Bool { abs(a.r - b.r) <= by && abs(a.g - b.g) <= by && abs(a.b - b.b) <= by }
 
+    /// The same colour, however bright: the edge of a line is blended with what is beside it.
+    private static func sameHue(_ a: Line, _ b: Line) -> Bool {
+        func hue(_ l: Line) -> Int {
+            let hi = max(l.r, l.g, l.b), d = max(1, l.strength)
+            return hi == l.r ? (60 * (l.g - l.b) / d + 360) % 360 : hi == l.g ? 60 * (l.b - l.r) / d + 120 : 60 * (l.r - l.g) / d + 240
+        }
+        let d = abs(hue(a) - hue(b))
+        return min(d, 360 - d) <= 20
+    }
+
     /// The rectangles in a picture that are drawn as a thin outline in one strong colour: tiles of people who talk.
     /// What is behind or beside the line does not matter: video hardly ever keeps one colour along a straight line, and
     /// never along four that meet.
     static func find(_ p: Pixels) -> [CGRect] {
         guard p.w >= minWidth, p.h >= minHeight, p.px.count >= p.w * p.h * 4 else { return [] }
         let across = lines(p, horizontal: true).filter { $0.to - $0.from >= minWidth / 2 }, down = lines(p, horizontal: false)
-        var out: [CGRect] = []
+        var out: [(rect: CGRect, line: Line)] = []
         for (i, top) in across.enumerated() {
             for bottom in across[(i + 1)...] where bottom.first - top.last >= minHeight && alike(top, bottom) {
                 let slack = 24, left = min(top.from, bottom.from), right = max(top.to, bottom.to), height = bottom.last - top.first + 1
@@ -65,18 +84,18 @@ enum SpeakerFrame {
                 }
                 guard let l = side(left, -1), let r = side(right, 1), r.first - l.last >= minWidth - 10 else { continue }
                 let f = CGRect(x: l.first, y: top.first, width: r.last - l.first + 1, height: height)
-                if f.width / f.height < 6, f.height / f.width < 3 { out.append(f) }
+                if f.width / f.height < 6, f.height / f.width < 3 { out.append((f, top)) }
             }
         }
-        // a double border is one frame, and so are two tiles with one around both: the smaller ones say who it is
-        var kept: [CGRect] = []
-        for f in out.sorted(by: { $0.width * $0.height > $1.width * $1.height }) {
-            if let i = kept.firstIndex(where: { $0.insetBy(dx: -2, dy: -2).contains(f) }) {
-                if f.width * f.height > 0.8 * kept[i].width * kept[i].height { continue }
-            }
+        // A double border is one frame. Of two tiles with one frame around both, the smaller ones say who it is; but only if
+        // they are drawn in the same colour: something square in the picture of a camera does not count.
+        func area(_ r: CGRect) -> CGFloat { r.width * r.height }
+        var kept: [(rect: CGRect, line: Line)] = []
+        for f in out.sorted(by: { area($0.rect) > area($1.rect) }) {
+            if let big = kept.first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(f.rect) }), area(f.rect) > 0.8 * area(big.rect) || !sameHue(big.line, f.line) { continue }
             kept.append(f)
         }
-        return kept.filter { big in !kept.contains { $0 != big && big.contains($0) } }
+        return kept.filter { big in !kept.contains { $0.rect != big.rect && big.rect.contains($0.rect) } }.map(\.rect)
     }
 
     private static func lines(_ p: Pixels, horizontal: Bool) -> [Line] {
@@ -128,32 +147,72 @@ enum SpeakerFrame {
 // MARK: - the names in the window
 
 /// Something the call's window says about itself to a screen reader: a text or a label, and where it is.
-struct Labelled { let text: String, rect: CGRect, isText: Bool }
+struct Labelled {
+    let text: String, rect: CGRect, isText: Bool
+    var element: AXUIElement? = nil
+
+    /// Whether it is still there, in this place, and still says the same.
+    func isStill(in frame: CGRect) -> Bool {
+        guard let element else { return true }
+        guard let now = Self.place(of: element), frame.insetBy(dx: -12, dy: -12).contains(now) else { return false }
+        return Self.text(of: element) == text
+    }
+
+    static func place(of el: AXUIElement) -> CGRect? {
+        var p: AnyObject?, s: AnyObject?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &p) == .success, AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s) == .success,
+              let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var pos = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &pos); AXValueGetValue(s as! AXValue, .cgSize, &size)
+        return CGRect(origin: pos, size: size)
+    }
+
+    private static func text(of el: AXUIElement) -> String? {
+        for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] {
+            var v: AnyObject?
+            if AXUIElementCopyAttributeValue(el, a as CFString, &v) == .success, let t = (v as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        }
+        return nil
+    }
+}
 
 enum TileName {
     /// The name that belongs to a lit frame: the label of the tile itself, or else the lowest short text inside it.
-    static func pick(_ all: [Labelled], in frame: CGRect) -> String? {
+    static func pick(_ all: [Labelled], in frame: CGRect) -> (name: String, label: Labelled)? {
         let room = frame.insetBy(dx: -12, dy: -12)
         let inside = all.filter { room.contains($0.rect) && $0.rect.width > 2 && $0.rect.height > 2 }
         let tile = inside.filter { !$0.isText && $0.rect.width * $0.rect.height > 0.6 * frame.width * frame.height }
         for t in tile.sorted(by: { $0.rect.width * $0.rect.height > $1.rect.width * $1.rect.height }) {
-            if let n = name(t.text) { return n }
+            if let n = name(t.text) { return (n, t) }
         }
         let texts = inside.filter { $0.isText && $0.rect.height < 48 && $0.rect.midY > frame.minY + 0.35 * frame.height }
-        return texts.sorted { $0.rect.midY > $1.rect.midY }.lazy.compactMap { name($0.text) }.first
+        return texts.sorted { $0.rect.midY > $1.rect.midY }.lazy.compactMap { t in name(t.text).map { ($0, t) } }.first
     }
 
-    /// "Priya Nair, muted, Context menu is available" -> "Priya Nair". nil if it does not look like a name at all.
+    private static let small: Set<String> = ["de", "da", "do", "dos", "del", "di", "du", "van", "von", "der", "den", "ter", "la", "le", "el", "al", "bin", "bint", "ibn", "abu", "ben", "y", "e", "af", "zu"]
+    private static let states: Set<String> = ["muted", "unmuted", "speaking", "presenting", "pinned", "spotlighted", "guest", "external", "unverified", "organizer", "organiser", "host", "co-host"]
+    private static let controls: Set<String> = ["mute", "unmute", "more", "pin", "unpin", "leave", "share", "mic", "camera", "you", "microphone", "chat", "people", "reactions", "recording", "live", "captions"]
+
+    /// Written as names are: every word with a capital, or in a script without capitals. "yes let us ship it", a caption
+    /// or a message that lies over the tile, is not.
+    private static func capital(_ words: [Substring]) -> Bool {
+        words.allSatisfy { w in small.contains(w.lowercased()) || w.first(where: \.isLetter).map { !$0.isLowercase } ?? true } && words.contains { !small.contains($0.lowercased()) }
+    }
+
+    /// "Priya Nair, muted, Context menu is available" -> "Priya Nair", "Nair, Priya, muted" -> "Nair, Priya". nil if it does
+    /// not look like a name at all.
     static func name(_ s: String) -> String? {
-        var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        let states = #",\s*(?=(un)?muted|video|camera|(not )?speaking|active|context menu|has context|computer audio|microphone|mic |raised|hand |is |pinned|spotlight|presenting|sharing|organi[sz]er|guest|external|unverified)"#
-        if let r = t.range(of: states, options: [.regularExpression, .caseInsensitive]) { t = String(t[..<r.lowerBound]) }
-        guard t.count >= 2, t.count <= 60, !t.contains("\n"), t.split(separator: " ").count <= 6,
-              t.rangeOfCharacter(from: .letters) != nil, t.rangeOfCharacter(from: CharacterSet(charactersIn: "?!:;=/\\<>{}#@")) == nil else { return nil }
+        let parts = s.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var t = parts[0]
+        if parts.count > 1, !t.contains(" ") {  // family name first, perhaps
+            let second = parts[1].split(separator: " ")
+            if (1...3).contains(second.count), capital(second), !states.contains(parts[1].lowercased()) { t += ", " + parts[1] }
+        }
+        let words = t.split(separator: " ")
+        guard t.count >= 2, t.count <= 60, (1...6).contains(words.count), t.rangeOfCharacter(from: .letters) != nil,
+              t.rangeOfCharacter(from: CharacterSet(charactersIn: "?!:;=/\\<>{}#@\n…")) == nil, capital(words) else { return nil }
         let lower = t.lowercased()
-        let controls = ["mute", "unmute", "more options", "more", "pin", "unpin", "leave", "share", "present now", "mic", "camera", "you", "turn on", "turn off",
-                        "microphone", "chat", "people", "reactions", "raise hand", "recording", "live", "reconnecting…", "connecting…", "on hold", "ringing…"]
-        if controls.contains(lower) || lower.hasPrefix("more options") || lower.hasPrefix("pin ") || lower.hasPrefix("mute ") { return nil }
+        if controls.contains(lower) || states.contains(lower) || ["more options", "pin ", "mute ", "turn o", "raise hand", "present now", "on hold"].contains(where: lower.hasPrefix) { return nil }
         return t
     }
 
@@ -177,7 +236,7 @@ enum TileName {
             guard let label, label.count <= 200, CFGetTypeID(got[4]) == AXValueGetTypeID(), CFGetTypeID(got[5]) == AXValueGetTypeID() else { continue }
             var pos = CGPoint.zero, size = CGSize.zero
             AXValueGetValue(got[4] as! AXValue, .cgPoint, &pos); AXValueGetValue(got[5] as! AXValue, .cgSize, &size)
-            out.append(Labelled(text: label, rect: CGRect(origin: pos, size: size), isText: isText))
+            out.append(Labelled(text: label, rect: CGRect(origin: pos, size: size), isText: isText, element: el))
         }
         return out
     }

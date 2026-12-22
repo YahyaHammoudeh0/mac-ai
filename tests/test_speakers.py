@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tests of telling the other people on a call apart (asr/speakers.py) and of how the notes use it. The models are
-stood in for: no download, no GPU, nothing outside a temporary folder.
+"""Tests of telling the other people on a call apart (asr/voices.py, asr/speakers.py) and of how the notes use it. The
+models are stood in for: no download, no GPU, nothing outside a temporary folder. Those of voices.py need numpy and
+scipy, and are skipped where a Python has neither.
 
-    python3 tests/test_speakers.py
+    .venv/bin/python tests/test_speakers.py
 """
 import importlib.util
 import json
@@ -27,6 +28,13 @@ os.environ.update(HOME=str(HOME), RIGHTHAND_MEETINGS_DIR=str(HOME / "Meetings"),
 (HOME / ".config" / "righthand" / "config.json").write_text(json.dumps({"owner": "Ingrid"}))
 sys.path.insert(0, str(REPO / "asr"))
 import speakers  # noqa: E402
+
+try:
+    import numpy as np
+    import scipy  # noqa: F401
+    import voices
+except ImportError:
+    np = None
 
 
 def talk(*turns, pause=0.5):
@@ -62,15 +70,107 @@ class People(unittest.TestCase):
         self.assertEqual(speakers.people(talk((0, 300))), [])
         self.assertEqual(speakers.people(talk((0, 60), (1, 1), (0, 60), (1, 2.5), (0, 60), (1, 1))), [])  # a cough, a ring
 
-    def test_another_microphone_is_not_another_person(self):
-        self.assertEqual(speakers.people(talk((0, 200), (1, 150))), [])
-        self.assertEqual(speakers.people(talk((0, 200), (1, 20), (0, 0.5), (1, 60), (0, 0.4), (1, 90))), [])
-        self.assertEqual(speakers.people(talk((0, 200), (1, 20), (0, 200))), [])  # and back again
-
     def test_a_third(self):
         two = [(0, 9), (1, 9)] * 4
-        self.assertEqual(speakers.people(talk(*two, (2, 40))), [0, 1, 2])  # came late, spoke long
-        self.assertEqual(speakers.people(talk(*two, (2, 9))), [0, 1])      # hardly spoke: stays "Others"
+        self.assertEqual(speakers.people(talk(*two, (2, 40))), [0, 1, 2])
+        self.assertEqual(speakers.people(talk(*two, (2, 4))), [0, 1])  # hardly spoke: stays "Others"
+
+
+@unittest.skipIf(np is None, "needs numpy and scipy")
+class Voices(unittest.TestCase):
+    """voices.tell, given what the model would say of made-up speech: for every window a direction near its voice's."""
+
+    def hear(self, turns, likeness=(), pause=0.4, seed=3):
+        """(voice, seconds) one after the other. likeness: {(1, 0): 0.7}, how alike voice 1 is to voice 0."""
+        rnd = np.random.default_rng(seed)
+        middles = np.eye(192)[:8].copy()
+        for (v, w), r in dict(likeness).items():
+            middles[v] = r * middles[w] + (1 - r * r) ** 0.5 * middles[v]
+        stretches, at = [], 0
+        for _, seconds in turns:
+            stretches.append((at, at + int(seconds * 100)))
+            at += int((seconds + pause) * 100)
+        _, windows = voices.windows(stretches)
+        noise = rnd.normal(size=(len(windows), 192))
+        noise /= np.linalg.norm(noise, axis=1, keepdims=True)
+        # two windows of one voice are then alike by about 0.5, as real speech is
+        found = 0.7 * middles[[turns[i][0] for i in windows[:, 0]]] + 0.7 * noise
+        spans = voices.tell(stretches, windows, found / np.linalg.norm(found, axis=1, keepdims=True))
+        right = {}  # voice said -> voices heard for it
+        for a, b, v in spans:
+            who = next(turns[i][0] for i, (s, e) in enumerate(stretches) if s / 100 <= (a + b) / 2 <= e / 100)
+            right.setdefault(who, set()).add(v)
+        return spans, right
+
+    def test_two_people_in_strict_turns(self):
+        for seconds in (3, 8):  # each turn one piece of speech: every other piece is the same person's
+            _, right = self.hear([(0, seconds), (1, seconds)] * 8)
+            self.assertEqual(sorted(map(len, right.values())), [1, 1])
+            self.assertNotEqual(right[0], right[1])
+
+    def test_four_people(self):
+        rnd = random.Random(5)
+        _, right = self.hear([(rnd.randrange(4), rnd.uniform(2, 9)) for _ in range(60)])
+        self.assertEqual(len(set().union(*right.values())), 4)
+        self.assertTrue(all(len(v) == 1 for v in right.values()))
+
+    def test_one_voice_is_not_split(self):
+        for seed in range(12):
+            rnd = random.Random(seed)
+            spans, _ = self.hear([(0, rnd.uniform(0.5, 12)) for _ in range(rnd.randint(4, 60))], seed=seed)
+            self.assertLessEqual(len({v for _, _, v in spans}), 1, seed)
+
+    def test_another_microphone_is_not_another_person(self):
+        other = {(1, 0): 0.7}
+        spans, _ = self.hear([(0, 6)] * 15 + [(1, 6)] * 15, other)
+        self.assertEqual(speakers.people(spans), [])
+        spans, _ = self.hear([(0, 6)] * 8 + [(1, 6)] * 8 + [(0, 6)] * 8, other)  # and back again
+        self.assertEqual(speakers.people(spans), [])
+        spans, right = self.hear([(2, 6), (0, 6)] * 9 + [(2, 6), (1, 6)] * 9, other)  # while talking to someone
+        self.assertEqual(len(speakers.people(spans)), 2)
+        self.assertEqual(right[0], right[1])
+
+    def test_two_who_sound_alike_and_answer_each_other(self):
+        spans, right = self.hear([(0, 6), (1, 5)] * 12, {(1, 0): 0.7})
+        self.assertEqual(len(speakers.people(spans)), 2)
+        self.assertNotEqual(right[0], right[1])
+
+    def test_short_answers_go_to_the_nearest_voice(self):
+        _, right = self.hear([(0, 6), (1, 0.6), (0, 5), (1, 7)] * 6)
+        self.assertEqual((len(right[0]), len(right[1])), (1, 1))
+
+    def test_who_never_speaks_long_enough_is_nobody(self):
+        """Somebody whose every word comes in pieces shorter than a window has no group. It must not go to another voice."""
+        spans, right = self.hear([(0, 6), (2, 1.0), (1, 6), (2, 1.2)] * 10)
+        self.assertEqual(len(speakers.people(spans)), 2)
+        self.assertNotIn(2, right)
+
+    def test_the_same_recording_again_and_again(self):
+        """A jingle: exactly the same sound is as alike as nothing said twice, and makes no person of its own."""
+        rnd = np.random.default_rng(4)
+        once = rnd.normal(size=(6, 192)) * 0.05 + np.eye(192)[0]
+        stretches = [(i * 300, i * 300 + 200) for i in range(48)]
+        _, at = voices.windows(stretches)
+        found = np.concatenate([once[[i % 6] * int((at[:, 0] == i).sum())] for i in range(48)])
+        self.assertEqual(speakers.people(voices.tell(stretches, at, found / np.linalg.norm(found, axis=1, keepdims=True))), [])
+
+    def test_hardly_any_speech(self):
+        for turns in ([], [(0, 0.5)], [(0, 1), (1, 1)] * 3, [(0, 3)]):
+            self.assertEqual(self.hear(turns)[0], [], turns)
+
+    def test_where_there_is_speech(self):
+        """Tenths of a second of silence do not end it, longer ones do; a click is none; the last word is not lost."""
+        loud = np.zeros(16000 * 70, dtype="<i2")
+        for a, b in ((1.0, 3.0), (3.05, 5.0), (30.0, 30.1), (58.0, 63.0), (68.0, 70.0)):  # the third a click, the fourth over a minute's edge
+            loud[int(a * 16000):int(b * 16000)] = 8000
+        vad = mock.Mock(_predict_proba_array=lambda parts, rate: (parts.reshape(len(parts), -1, 512) != 0).mean(2))
+        mx = mock.Mock(array=lambda x: x)
+        with mock.patch.dict(sys.modules, {"mlx": mock.Mock(core=mx), "mlx.core": mx}):
+            got = [(round(a / 100, 1), round(b / 100, 1)) for a, b in voices.speech(loud, vad)]
+        self.assertEqual(len(got), 3, got)
+        for (a, b), (c, d) in zip(got, ((1.0, 5.0), (58.0, 63.0), (68.0, 70.0))):
+            self.assertAlmostEqual(a, c, delta=0.15)
+            self.assertAlmostEqual(b, d, delta=0.15)
 
 
 class Label(unittest.TestCase):

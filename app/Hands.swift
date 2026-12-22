@@ -14,7 +14,9 @@
 //                   {"kind":"arrow","x1","y1","x2","y2","text"?}], "seconds"?: 8, "clear"?: true}   drawn over the
 //                   screen for him; w, h and r are in points, positions 0-1000
 //   POST /elements {"app"?: name}     -> {"app", "window", "elements": [{"role","label","value","x","y"}]}  (x,y 0-1000)
+//   POST /guest {"do": "begin"|"check"|"review"|"end", ...} -> {"ok": bool, "why"?}   other agents (Guests.swift)
 //   POST /menu {"app", "path": "File > New Note"} -> {"ok": true}
+//   POST /calendar {"ask": bool}      -> {"events": [...]} of today and tomorrow (Before.swift)
 //
 // Every request needs "Authorization: Bearer <~/.config/righthand/hands-token>" (a random secret only this user can
 // read), so neither a web page nor another user's process can drive the Mac through it.
@@ -169,6 +171,8 @@ final class Hands {
             json(c, 200, ["app": app?.localizedName ?? "", "text": captureContext(of: app).visible])
         case ("GET", "/status"):
             json(c, 200, ["accessibility": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess()])
+        case ("POST", "/calendar"):  // today and tomorrow; with "ask" macOS may ask him whether that is allowed (Before.swift)
+            DispatchQueue.main.async { Diary.shared.answer(ask: args["ask"] as? Bool == true) { self.json(c, $0, $1) } }
         case ("POST", "/screenshot"):
             Task {
                 do {
@@ -255,6 +259,8 @@ final class Hands {
             if items.isEmpty, args["clear"] as? Bool == true { overlay.clear() }
             else { overlay.show(items, seconds: (args["seconds"] as? NSNumber)?.doubleValue ?? 8, clearFirst: args["clear"] as? Bool == true) }
             json(c, 200, ["ok": true, "shown": items.count])
+        case ("POST", "/guest"):  // another agent asks to see or work this Mac: he decides (Guests.swift)
+            Guests.shared.handle(args) { self.json(c, 200, $0) }
         case ("POST", "/input"):
             do {
                 let n = try input(args["actions"] as? [[String: Any]] ?? [])

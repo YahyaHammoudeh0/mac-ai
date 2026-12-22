@@ -227,7 +227,7 @@ class TeamsWindow:
 class Meeting:
     def __init__(self, app: str, session: str, teams: TeamsWindow | None = None) -> None:
         self.app, self.session, self.started = app, session, time.time()
-        self.heard = 0  # bytes of the others' sound so far: the clock that the transcript goes by
+        self.heard = 0  # bytes of the others' sound that are on the Mac or on their way: the transcript's clock
         self.announced = False  # stays quiet until someone else on the call is heard
         self.stop_evt = threading.Event()
         self.procs = []
@@ -250,16 +250,20 @@ class Meeting:
             if people != last or now - said_at >= 3:
                 last, said_at = people, now
                 at = max(0.0, self.heard / 32000 - TEAMS_LATE_S)
-                waiting.append({"at": round(at, 2), "here": [n for n, _ in people], "speaking": [n for n, talks in people if talks]})
+                waiting.append({"at": round(at, 2), "here": [n for n, _ in people], "speaking": [n for n, talks in people if talks],
+                                "others": True})
             if waiting:
                 try:
-                    status, _ = hub.request("POST", path, json.dumps(waiting[:200]).encode())
+                    status, _ = hub.request("POST", path, json.dumps(waiting[:20]).encode())
                     if status in (404, 409):  # a hub that does not know of this yet, or the meeting is over
                         return
-                    waiting = waiting[200:]
-                except OSError:
-                    waiting = waiting[-2000:]
-                    self.stop_evt.wait(5)
+                    if status in (200, 400):  # 400: what it cannot read now it will not read later
+                        waiting = waiting[20:]
+                        continue
+                except (OSError, ValueError, http.client.HTTPException):
+                    pass
+                waiting = waiting[-2000:]
+                self.stop_evt.wait(5)
 
     def _upload(self, track: str, proc: subprocess.Popen) -> None:
         hub, path, pending = Hub(), f"/speech/remote/audio?session={quote(self.session)}&track={track}", b""
@@ -274,9 +278,14 @@ class Meeting:
                 status, _ = hub.request("POST", path, pending, "application/octet-stream")
                 if status == 409:  # the hub ended this meeting
                     self.stop_evt.set()
-                pending = b""
-            except OSError:
-                pending = pending[-CHUNK * 120:]  # hub unreachable: keep the last minute and try again
+                if status in (200, 409):
+                    pending = b""
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            if len(pending) > CHUNK * 120:  # hub unreachable or not well: keep the last minute and try again
+                if track == "system":
+                    self.heard -= len(pending) - CHUNK * 120
+                pending = pending[-CHUNK * 120:]
 
     def stop(self) -> None:
         self.stop_evt.set()

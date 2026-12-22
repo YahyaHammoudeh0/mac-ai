@@ -49,7 +49,7 @@ func toolSymbol(_ name: String) -> String {
 final class AssistantModel: ObservableObject {
     enum Phase: Equatable { case idle, listening, transcribing, working, done, failed(String) }
 
-    @Published var question = ""
+    @Published var question = "" { didSet { if question != oldValue { find.typed(question, most: asked.isEmpty ? 6 : 3, current: conversation.id) } } }
     @Published var asked = ""              // the question being answered
     @Published var answer = ""
     @Published var phase = Phase.idle
@@ -66,7 +66,8 @@ final class AssistantModel: ObservableObject {
     var onAct: (() -> Void)?               // give the keyboard back to his apps before an action runs
     var onReview: (() -> Void)?            // a step waits for his yes: the island takes the keyboard for the card
     @Published var recent: [Conversation] = []  // what the empty island offers to go on with
-    private var conversation = Conversation()
+    private(set) var conversation = Conversation()
+    let find = FindModel()                 // what he has that fits the words in the field (Find.swift)
     private var kept = ""                  // the question as the conversation keeps it
     private var history: [[String: String]] = []
     private var task: Task<Void, Never>?
@@ -85,7 +86,7 @@ final class AssistantModel: ObservableObject {
         target = NSWorkspace.shared.frontmostApplication
         if target?.processIdentifier == getpid() { target = nil }
         context = ScreenContext(app: target?.localizedName ?? "")
-        prewarm()
+        prewarm(); find.begin()
         let app = target
         DispatchQueue.global(qos: .userInitiated).async {
             let c = captureContext(of: app)
@@ -301,6 +302,7 @@ struct AssistantView: View {
             if m.notice != nil || !m.failures.isEmpty { problems }
             answerArea
             inputRow
+            if m.findable { FindList(f: m.find) { m.open($0) } }
         }
         .padding(.horizontal, 18).padding(.top, 6).padding(.bottom, 14)
         .frame(width: width, alignment: .leading)
@@ -481,8 +483,10 @@ struct AssistantView: View {
             TextField(m.turns > 0 ? "Follow up…" : "Ask Righthand…", text: $m.question, axis: .vertical)
                 .textFieldStyle(.plain).font(.system(size: 17)).lineLimit(1...4)
                 .focused($focused)
-                .onSubmit { m.ask() }
-                .onKeyPress(.upArrow) {  // as in a terminal: the last question again
+                .onSubmit { m.enter() }
+                .onKeyPress(.downArrow) { m.findable && m.find.move(1) ? .handled : .ignored }
+                .onKeyPress(.upArrow) {  // in the list; else as in a terminal: the last question again
+                    if m.findable, m.find.move(-1) { return .handled }
                     guard m.question.isEmpty, let last = m.asked.isEmpty ? m.recent.first?.question : m.asked else { return .ignored }
                     m.question = last; return .handled
                 }

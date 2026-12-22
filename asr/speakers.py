@@ -5,9 +5,9 @@ transcript would say "Others", and a name where the conversation itself shows wh
 Two halves:
 
 - Run as a program by asr/service.py, as batch_mlx.py is, so that its memory is given back and its Metal state stays
-  apart from the live speech models. It listens to the system track and prints who spoke when:
+  apart from the live speech models. It listens to the system track (voices.py) and prints who spoke when:
 
-      python speakers.py system.pcm --model mlx-community/Nemotron-3-Diarization   ->  {"spans": [[start, end, voice], ...]}
+      python speakers.py system.pcm --model aufklarer/SpeechBrain-ECAPA-VoxCeleb-20M-MLX   ->  {"spans": [[start, end, voice], ...]}
 
 - Imported by asr/service.py: `label` matches those spans to the transcript, `names` looks for names. They need no
   model and no packages.
@@ -25,49 +25,10 @@ import re
 import sys
 from pathlib import Path
 
-RATE = 16000
-FRAME = 160              # samples per 10 ms, the step in which the model answers
 OTHERS = "Others"
-
-# When a voice counts as a person.
 MIN_VOICE_S = 8.0        # less speech than this in the whole call stays "Others"
-MIN_TURNS = 3            # at least two voices must each take this many turns of this length. One person who changes from
-MIN_TURN_S = 2.0         # a headset to the loudspeaker can sound like two, but then one voice stops where the other begins.
-LONG_VOICE_S = 30.0      # once there are two, a third who took fewer turns counts if it spoke this long
 MIN_WORDS = 12           # and this many words of the transcript must be theirs
 MAX_UNSURE = 0.3         # more of the words than this without a voice: do not try
-
-
-# ------------------------------------------------------------------------------------------ who spoke when (the model)
-
-def listen(path: str, model_name: str) -> list[list]:
-    """[start, end, voice] for every stretch of speech. The recording is played to the model twice in a row, and only
-    what it says both times counts. By the second time it has met everybody, so voices it took for one another early on
-    come out differently, and where it changes its mind it was guessing: better no voice there than a wrong one."""
-    import mlx.core as mx
-    import numpy as np
-    from mlx_audio.vad import load
-
-    if path.endswith(".pcm"):
-        sound = np.memmap(path, dtype="<i2", mode="r", shape=(os.path.getsize(path) // 2,))  # may end in half a sample
-    else:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
-        from batch_mlx import load_audio_mono16k
-        sound = (load_audio_mono16k(path) * 32767).astype("<i2")
-    n = len(sound) // FRAME
-    if not n:
-        return []
-    mx.set_cache_limit(2**28)  # or it holds on to 700 MB more than it needs
-    model = load(model_name, strict=True)
-    step = RATE * 30
-    twice = (sound[i:min(i + step, n * FRAME)].astype(np.float32) / 32768 for _ in range(2) for i in range(0, n * FRAME, step))
-    heard = np.concatenate([np.array(r.speaker_probs) for r in model.generate_stream(twice)]) > 0.5
-    heard = heard[:n] & heard[-n:]
-    spans = []
-    for voice in range(heard.shape[1]):
-        edges = np.flatnonzero(np.diff(np.concatenate([[False], heard[:, voice], [False]]).astype(np.int8)))
-        spans += [[int(a) / 100, int(b) / 100, voice] for a, b in zip(edges[::2], edges[1::2]) if b - a >= 10]
-    return sorted(spans)
 
 
 # ------------------------------------------------------------------------------------------ matching to the transcript
@@ -75,22 +36,10 @@ def listen(path: str, model_name: str) -> list[list]:
 def people(spans: list[list]) -> list[int]:
     """The voices that are people who took part, first heard first; [] unless there are at least two."""
     total: dict[int, float] = {}
-    for a, b, v in spans:
+    for a, b, v in sorted(spans):
         total[v] = total.get(v, 0) + b - a
-    real = {v for v, s in total.items() if s >= MIN_VOICE_S}
-    turns = [(v, b - a) for a, b, v in sorted(spans) if v in real]
-    for shortest in (0, MIN_TURN_S):  # a turn that is broken only by a sound or two of another voice is still one
-        joined: list[tuple] = []
-        for v, s in turns:
-            if joined and joined[-1][0] == v:
-                joined[-1] = (v, joined[-1][1] + s)
-            elif s >= shortest:
-                joined.append((v, s))
-        turns = joined
-    often = {v for v in real if sum(1 for w, _ in turns if w == v) >= MIN_TURNS}
-    if len(often) < 2:
-        return []
-    return [v for v in dict.fromkeys(v for _, _, v in sorted(spans)) if v in often or total[v] >= LONG_VOICE_S]
+    real = [v for v, s in total.items() if s >= MIN_VOICE_S]
+    return real if len(real) >= 2 else []
 
 
 def _voice(start: float, end: float, spans: list[list], before: int | None) -> int | None:
@@ -274,10 +223,17 @@ def _around(text: str, m: re.Match) -> str:
 
 # ------------------------------------------------------------------------------------------ run as a program
 
+def listen(path: str, model_name: str) -> list[list]:
+    """[start, end, voice] for every stretch of speech that is clearly somebody's."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+    import voices  # needs numpy, scipy and mlx, which the rest of this file does without
+    return voices.listen(path, model_name)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Who spoke when in one track of a meeting, as JSON")
     ap.add_argument("audio", help="16 kHz mono s16le .pcm, or a WAV file")
-    ap.add_argument("--model", required=True, help="a diarization model for mlx-audio that is already downloaded")
+    ap.add_argument("--model", required=True, help="the voice model, already downloaded")
     args = ap.parse_args()
     os.environ.setdefault("HF_HUB_OFFLINE", "1")  # never fetched behind your back: install.sh does that
     print(json.dumps({"spans": listen(args.audio, args.model)}))

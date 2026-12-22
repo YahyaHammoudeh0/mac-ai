@@ -59,6 +59,14 @@ func window(_ n: Int, lit: Set<Int>, ring: Int, width: CGFloat, alpha: CGFloat =
     static func check(_ ok: Bool, _ what: String) { if !ok { failed += 1; print("FAILED: \(what)") } }
 
     static func main() {
+        // something square in the camera's picture, in another colour than the frame around the tile
+        var wall = Rng(s: 5)
+        let (plain, _) = window(1, lit: [0], ring: 0x7f85f5, width: 3, rng: &wall)
+        let c = CGContext(data: nil, width: plain.width, height: plain.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        c.draw(plain, in: CGRect(x: 0, y: 0, width: plain.width, height: plain.height))
+        c.setStrokeColor(rgb(0xd02020)); c.setLineWidth(4); c.stroke(CGRect(x: 300, y: 250, width: 400, height: 260))
+        check(SpeakerFrame.find(Pixels(c.makeImage()!)!).first.map { $0.width > 1200 } == true, "a red box on the wall does not hide the speaker's frame")
+        check(Pixels(plain)!.checksum == Pixels(plain)!.checksum && Pixels(plain)!.checksum != Pixels(c.makeImage()!)!.checksum, "the checksum tells pictures apart")
         var rng = Rng(s: 42)
         var right = 0, missed = 0, wrong = 0, ms = 0.0, tried = 0
         let apps: [(String, Int, CGFloat)] = [("Teams", 0x7f85f5, 2), ("Teams light", 0x5b5fc7, 2), ("Teams thick", 0x7f85f5, 4), ("Meet", 0x669df6, 4), ("Meet dark blue", 0x1a73e8, 3),
@@ -85,16 +93,17 @@ func window(_ n: Int, lit: Set<Int>, ring: Int, width: CGFloat, alpha: CGFloat =
         check(wrong == 0, "no frame may be seen where there is none"); check(missed <= (right + missed) / 50, "at most one in fifty missed")
 
         // names
-        for (label, name) in ["Priya Nair, muted, Context menu is available": "Priya Nair", "Nair, Priya": "Nair, Priya", "Tom Berg": "Tom Berg", "Tom Berg, video is on": "Tom Berg", "ليلى حداد": "ليلى حداد"] {
+        for (label, name) in ["Priya Nair, muted, Context menu is available": "Priya Nair", "Nair, Priya": "Nair, Priya", "Tom Berg": "Tom Berg", "Tom Berg, video is on": "Tom Berg", "Priya Nair, On hold": "Priya Nair", "Nair, Priya, muted": "Nair, Priya", "Tom, On hold": "Tom", "Tom, Muted": "Tom",
+                              "Priya Nair, Stummgeschaltet": "Priya Nair", "Ludwig van Beek": "Ludwig van Beek", "ليلى حداد": "ليلى حداد"] {
             check(TileName.name(label) == name, "\(label) is \(name), not \(TileName.name(label) ?? "nothing")")
         }
-        for label in ["Mute", "More options for Tom Berg", "10:42", "Can you hear me?", "https://a.b", "", "x", "You", "Leave", "This is a long sentence that nobody is called by"] {
+        for label in ["Mute", "More options for Tom Berg", "10:42", "Can you hear me?", "https://a.b", "", "x", "You", "Leave", "yes let us ship it", "On hold", "Muted", "This is a long sentence that nobody is called by", "the export is done"] {
             check(TileName.name(label) == nil, "\(label) is not a name")
         }
         let tile = CGRect(x: 100, y: 100, width: 320, height: 180)
         func text(_ s: String, _ x: CGFloat, _ y: CGFloat) -> Labelled { Labelled(text: s, rect: CGRect(x: x, y: y, width: 80, height: 16), isText: true) }
-        check(TileName.pick([text("PN", 240, 180), text("Priya Nair", 110, 256), text("Tom Berg", 450, 256)], in: tile) == "Priya Nair", "the text at the bottom of the tile")
-        check(TileName.pick([Labelled(text: "Tom Berg, unmuted, Context menu is available", rect: tile, isText: false), text("Slide 4", 110, 256)], in: tile) == "Tom Berg", "the tile's own label first")
+        check(TileName.pick([text("PN", 240, 180), text("Priya Nair", 110, 256), text("Tom Berg", 450, 256)], in: tile)?.name == "Priya Nair", "the text at the bottom of the tile")
+        check(TileName.pick([Labelled(text: "Tom Berg, unmuted, Context menu is available", rect: tile, isText: false), text("Slide 4", 110, 256)], in: tile)?.name == "Tom Berg", "the tile's own label first")
         check(TileName.pick([text("Tom Berg", 450, 256)], in: tile) == nil, "nobody else's name")
         print(failed == 0 ? "OK" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)

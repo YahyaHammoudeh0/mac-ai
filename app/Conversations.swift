@@ -33,7 +33,7 @@ enum Conversations {
         write(Array(([c] + all.filter { $0.id != c.id }).prefix(keep)))
     }
 
-    static func clear() { read = []; try? FileManager.default.removeItem(at: file) }
+    static func clear() { read = []; try? FileManager.default.removeItem(at: file); FindModel.changed() }
 
     private static func write(_ list: [Conversation]) {
         read = list

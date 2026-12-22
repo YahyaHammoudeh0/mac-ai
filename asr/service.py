@@ -3,14 +3,19 @@
 127.0.0.1:8752, stdlib HTTP. All MLX work runs on one worker thread (MLX is not thread-safe).
 
 Dictation
-  POST /dictate?clean=0|1      body: WAV bytes -> {"text", "ms"}
+  POST /dictate?clean=0|1      body: WAV bytes -> {"text", "ms"}; &style=tidy|plain&edits=1: see dictation.py
+  GET  /words; POST /words {"learn", "heard"?} or {"forget"}    his names and terms, for the recogniser
 Meetings (the Righthand app records <session>/mic.pcm and system.pcm: raw int16 LE mono 16 kHz, plus meta.json)
   POST /meeting/start {"dir"}  start live captions + suggestions for that session
   POST /meeting/stop  {"dir"}  stop live work, queue the final transcript + notes
   POST /meeting       {"dir"}  (re)process a finished session
+  GET  /again; POST /again {"write": [sessions] or "older"} ...   finished meetings written up again: again.py
   GET  /live                   captions, suggestions, last answer for the active session
   POST /live/ask      {"q"}    answer a question from the transcript so far -> {"answer"}
   POST /live/suggest           refresh suggestions now
+Subtitles for whatever the Mac plays (subtitles.py)
+  POST /subtitles/sound?to=en|ar|&after=n   body: raw int16 LE mono 16 kHz -> the lines after n; POST /subtitles/stop
+  GET  /subtitles              whether they are on, and why they are not translated: never what they say
 GET /status
 
 Final notes go to MEETINGS_DIR as "<YYYY-MM-DD HHMM> <App> - <title>.md": summary, decisions and action items
@@ -45,8 +50,11 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+import again  # noqa: E402
+import dictation  # noqa: E402
 import onscreen  # noqa: E402
 import speakers  # noqa: E402
+import subtitles  # noqa: E402
 
 PORT = int(os.environ.get("RIGHTHAND_ASR_PORT", "8752"))
 LLM_URL = os.environ.get("RIGHTHAND_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
@@ -55,7 +63,7 @@ ASR_MODEL = os.environ.get("RIGHTHAND_ASR_MODEL", "mlx-community/Qwen3-ASR-1.7B-
 BATCH_ASR_MODEL = os.environ.get("RIGHTHAND_BATCH_ASR_MODEL", "")  # a folder holding whisper-large-v3-turbo for MLX; the installer sets it
 BATCH_SCRIPT = Path(__file__).resolve().with_name("batch_mlx.py")
 BATCH_TIMEOUT_S = int(os.environ.get("RIGHTHAND_BATCH_TIMEOUT_S", "3600"))
-SPEAKER_MODEL = os.environ.get("RIGHTHAND_SPEAKER_MODEL", "mlx-community/Nemotron-3-Diarization")  # "" turns telling speakers apart off
+SPEAKER_MODEL = os.environ.get("RIGHTHAND_SPEAKER_MODEL", "aufklarer/SpeechBrain-ECAPA-VoxCeleb-20M-MLX")  # "" turns telling speakers apart off
 SPEAKER_TIMEOUT_S = 600
 VAD_MODEL = "mlx-community/silero-vad"
 MEETINGS_DIR = Path(os.environ.get("RIGHTHAND_MEETINGS_DIR", str(Path.home() / "Documents" / "Meetings")))
@@ -125,10 +133,7 @@ def log(msg: str) -> None:
 
 
 def hotwords() -> list[str]:
-    try:
-        return [w.strip() for w in HOTWORDS_FILE.read_text().splitlines() if w.strip() and not w.startswith("#")]
-    except OSError:
-        return []
+    return dictation.terms()  # his words, without what each is often heard as
 
 
 # The owner and the people he talks to mix Arabic and English inside one sentence. Left alone, the recognizer picks
@@ -197,7 +202,8 @@ class Worker:
         self.asr = None
         self.vad = None
         self.ready = False
-        threading.Thread(target=self._run, daemon=True).start()
+        if os.environ.get("RIGHTHAND_SPEECH_WORKER") != "off":  # again.py needs none
+            threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
         from mlx_audio.stt.utils import load_model as load_stt
@@ -374,10 +380,10 @@ class Seg:
     name: str = ""  # in the live captions: whose voice it is, where the call window shows it (`who` stays "Others")
 
 
-def utterances(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+def utterances(spans: list[tuple[float, float]], most: float = MAX_SEG_S) -> list[tuple[float, float]]:
     out: list[list[float]] = []
     for s, e in spans:
-        if out and s - out[-1][1] < JOIN_GAP_S and e - out[-1][0] <= MAX_SEG_S:
+        if out and s - out[-1][1] < JOIN_GAP_S and e - out[-1][0] <= most:
             out[-1][1] = e
         else:
             out.append([s, e])
@@ -552,10 +558,12 @@ class Track:
         dur = len(self.buf) / RATE
         if dur < 1.0 and not final:
             return []
-        spans = utterances(worker.speech(self.buf, LIVE))
+        # with subtitles on, he reads these lines as they come: in a brisk talk they would otherwise take up to 25 s
+        most, tail = (6.0, 0.4) if subs.get()["on"] else (MAX_SEG_S, LIVE_TAIL_S)
+        spans = utterances(worker.speech(self.buf, LIVE), most)
         out, cut = [], 0.0
         for s, e in spans:
-            if not final and dur - e < LIVE_TAIL_S and dur < MAX_SEG_S:
+            if not final and dur - e < tail and dur < MAX_SEG_S:
                 break  # still talking; wait for silence (unless the buffer is getting long)
             text = worker.transcribe(self.buf[int(s * RATE):int(e * RATE)], LIVE)
             if is_speech_text(text):
@@ -1028,7 +1036,7 @@ def process_meeting(session: Path) -> Path | None:
     try:
         title, notes = summarize(transcript, app, told_apart=bool(told_apart))
     except Exception as e:  # noqa: BLE001
-        notes = f"_Summary unavailable (local LLM error: {e}). Re-run later: `bin/righthand-reprocess '{session}'`._"
+        notes = f"_Summary unavailable (local LLM error: {e}). Write it up again later: in the Meetings window, or with `bin/righthand-reprocess '{session}'`._"
         log(f"{session.name}: summary failed: {e}")
 
     MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1036,7 +1044,7 @@ def process_meeting(session: Path) -> Path | None:
     header = (f"# {title}\n\n"
               f"{started:%A %d %B %Y, %H:%M} · {app} · {duration / 60:.0f} min · audio: `{session}`\n\n")
     out.write_text(header + notes + "\n\n---\n\n## Transcript\n\n" + transcript + "\n")
-    (session / "done.json").write_text(json.dumps({"note": str(out), "at": time.time()}))
+    (session / "done.json").write_text(json.dumps({"note": str(out), "at": time.time(), "with": again.WITH}))
     log(f"{session.name}: wrote {out}")
     return out
 
@@ -1054,6 +1062,16 @@ def job_loop() -> None:
         except Exception:  # noqa: BLE001
             log(f"meeting {session} failed:\n{traceback.format_exc()}")
         current_job["name"] = ""
+
+
+def busy() -> str:
+    """What comes before writing an old meeting up again: a call that is being recorded, and the notes of one that has ended."""
+    if live and live.state()["active"] or again.being_recorded(audio_dir()):
+        return "call"
+    return "notes" if jobs.qsize() or current_job["name"] else ""
+
+
+desk = again.Desk(lambda: audio_dir(), busy, jobs.put, log)
 
 
 def drop_old_audio() -> None:
@@ -1135,6 +1153,24 @@ class Dictation:
 
 
 dictations: dict[str, Dictation] = {}
+
+
+# ---------------------------------------------------------------------------------------------- subtitles
+
+def call_on_this_mac() -> tuple[str, list] | None:
+    """The call being recorded on this Mac and what the others have said in it, for subtitles.py."""
+    c = live
+    if not c or c.stop_evt.is_set() or c.meta.get("device"):
+        return None
+    with c.lock:
+        return c.session.name, [(s.start, s.name, s.text) for s in c.segs if s.who == "Others"]
+
+
+subs = subtitles.Subtitles(  # behind dictation and calls in the worker's queue
+    subtitles.Ears(worker, 5, hotwords, FOREIGN_RE), subtitles.Translator(int(os.environ.get("RIGHTHAND_LLM_PORT", "8750"))),
+    busy=lambda: any(time.time() - d.touched < 1.5 for d in list(dictations.values())),
+    thinking=lambda: bool(live) and not live.stop_evt.is_set() and (live.suggest_lock.locked() or bool(live.answer.get("partial"))),
+    call=call_on_this_mac, log=log)
 
 
 # ---------------------------------------------------------------------------------------------- remote capture
@@ -1236,8 +1272,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/status":
             return self._json(200, {"ready": worker.ready, "queue": jobs.qsize(), "current": current_job["name"],
                                     "live": live.session.name if live and live.state()["active"] else None})
+        if self.path == "/again":
+            return self._json(200, desk.state())
+        if self.path == "/words":  # his names and terms, and what each is often heard as (Settings > Dictation)
+            return self._json(200, {"words": dictation.words()})
         if self.path == "/live":
             return self._json(200, live.state() if live else {"active": False})
+        if self.path == "/subtitles":
+            return self._json(200, subs.get())
         url = urlparse(self.path)
         if url.path == "/remote/note":
             name = parse_qs(url.query).get("session", [""])[0]
@@ -1263,9 +1305,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(503, {"error": "models loading"})
             t0 = time.time()
             text = worker.transcribe(load_audio(io.BytesIO(body)), DICTATE)
-            if parse_qs(url.query).get("clean", ["0"])[0] == "1":
-                text = clean_dictation(text)
-            return self._json(200, {"text": text, "ms": round((time.time() - t0) * 1000)})
+            out = dictation.answer(text, parse_qs(url.query), clean=clean_dictation, names=ASR_TERMS)
+            return self._json(200, {**out, "ms": round((time.time() - t0) * 1000)})
 
         if url.path == "/transcribe":
             if not worker.ready:
@@ -1289,6 +1330,9 @@ class Handler(BaseHTTPRequestHandler):
             text = worker.transcribe_raw(audio, context=ctx, max_tokens=max_tokens, priority=DICTATE)
             return self._json(200, {"text": text, "ms": round((time.time() - t0) * 1000)})
 
+        if url.path.startswith("/subtitles/"):
+            return self._json(*subs.post(url.path, parse_qs(url.query), body))
+
         if url.path == "/remote/audio":
             q = parse_qs(url.query)
             name, track = q.get("session", [""])[0], q.get("track", [""])[0]
@@ -1306,7 +1350,7 @@ class Handler(BaseHTTPRequestHandler):
             if not SESSION_RE.match(name) or not (d / "recording").exists():
                 return self._json(409, {"error": "no such meeting in progress"})
             try:
-                lines = json.loads(body[:200_000] or b"[]")
+                lines = json.loads(body[:2_000_000] or b"[]")
             except ValueError:
                 return self._json(400, {"error": "not JSON"})
             taken = sum(onscreen.add(d, x) for x in (lines if isinstance(lines, list) else [lines])[:500])
@@ -1320,14 +1364,20 @@ class Handler(BaseHTTPRequestHandler):
             for old in [k for k, d in dictations.items() if time.time() - d.touched > 120]:
                 dictations.pop(old, None)
             t0 = time.time()
-            text = dictations.setdefault(sid, Dictation()).feed(body, final)
+            d = dictations.setdefault(sid, Dictation())
+            text = d.feed(body, final)
             if final:
                 dictations.pop(sid, None)
-                if q.get("clean", ["0"])[0] == "1":
-                    text = Dictation.tidy(clean_dictation(text))
-            return self._json(200, {"text": text, "ms": round((time.time() - t0) * 1000)})
+            out = dictation.answer(text, q, final, d, clean_dictation, ASR_TERMS)
+            return self._json(200, {**out, "ms": round((time.time() - t0) * 1000)})
 
         data = json.loads(body or b"{}") if body else {}
+        if url.path == "/again":
+            return self._json(*desk.post(data))
+        if url.path == "/words":
+            return self._json(*dictation.change(data))
+        if url.path == "/words/correction":  # what he changed by hand in what was just dictated: is it worth learning?
+            return self._json(200, dictation.correction(str(data.get("said") or ""), str(data.get("now") or "")))
         if url.path == "/remote/start":
             out = remote_start(str(data.get("app", "")), str(data.get("device", "")))
             return self._json(409 if "error" in out else 200, out)
@@ -1376,6 +1426,7 @@ def main() -> None:
     threading.Thread(target=remote_watchdog, daemon=True).start()
     threading.Thread(target=drop_old_audio, daemon=True).start()
     requeue_pending()
+    desk.start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"righthand speech service on 127.0.0.1:{PORT}")

@@ -103,8 +103,8 @@ class Sending(unittest.TestCase):
         t.people, m.heard = [("Priya Nair", False), ("Tom Berg", True)], 32000 * 12
         self.until(lambda: len(sent) > 1)
         self.assertEqual([x for _, body, _ in sent for x in body],
-                         [{"at": 9.75, "here": ["Priya Nair", "Tom Berg"], "speaking": ["Priya Nair"]},
-                          {"at": 11.75, "here": ["Priya Nair", "Tom Berg"], "speaking": ["Tom Berg"]}])
+                         [{"at": 9.75, "here": ["Priya Nair", "Tom Berg"], "speaking": ["Priya Nair"], "others": True},
+                          {"at": 11.75, "here": ["Priya Nair", "Tom Berg"], "speaking": ["Tom Berg"], "others": True}])
         self.assertEqual(sent[0][0], "/speech/remote/who?session=20261222-101500-laptop")
 
     def test_an_older_hub_is_left_alone(self):
@@ -126,6 +126,40 @@ class Sending(unittest.TestCase):
         threading.Thread(target=m._names, args=(t,), daemon=True).start()
         self.until(lambda: sent)
         self.assertEqual(sent[0][1][0]["speaking"], ["Tom Berg"])
+
+
+class Clock(unittest.TestCase):
+    """The names carry the time of the sound on the Mac. After an outage in which sound was lost, that is not the time of
+    the sound that was recorded here."""
+
+    def run_with(self, answers, chunks):
+        got = {"bytes": 0}
+        answers = list(answers)
+
+        class Hub:
+            def request(self, method, path, body=None, ctype="", timeout=0):
+                a = answers.pop(0) if answers else 200
+                if a is None:
+                    raise OSError("unreachable")
+                if a == "words":
+                    raise ValueError("not JSON")
+                if a == 200:
+                    got["bytes"] += len(body)
+                return a, {}
+        m = R.Meeting.__new__(R.Meeting)
+        m.session, m.heard, m.stop_evt = "20261222-101500-laptop", 0, threading.Event()
+        left = [b"\0" * R.CHUNK] * chunks
+        proc = mock.Mock()
+        proc.stdout.read = lambda n: left.pop() if left else b""
+        with mock.patch.object(R, "Hub", Hub):
+            m._upload("system", proc)
+        return m.heard, got["bytes"]
+
+    def test_the_two_clocks_agree(self):
+        for answers in ([], [None] * 30, [502] * 30, ["words"] * 5, [None] * 180, [502] * 400):
+            heard, there = self.run_with(answers, 500)
+            self.assertEqual(heard, there, f"after {len(answers)} x {answers[:1]}")
+        self.assertEqual(self.run_with([502] * 30, 500)[1], 500 * R.CHUNK, "a short outage loses nothing")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,16 @@ def _todos() -> str:
     return "\n".join(out)
 
 
+def _calendar() -> str:
+    import before
+    return before.calendar_text()
+
+
+def _own_reminders() -> str:
+    import routines
+    return routines.today() or "None."
+
+
 def _github_kept() -> str:
     """What was last read from GitHub, for when it cannot be asked in time (the first brief after a night's sleep)."""
     gh = sys.modules.get("righthand_tools_github")
@@ -40,8 +50,9 @@ def _github_kept() -> str:
 # title, the tool that knows (or a function), seconds it gets, characters it gets (together under core.MAX_RESULT_CHARS).
 # A script gives up by itself after 10 s and says why; a little longer here lets that reason through.
 PARTS: list[tuple[str, str | Callable[[], str], float, int]] = [
-    ("Calendar, today and tomorrow", "skill_calendar_today", 11, 1400),
+    ("Calendar, today and tomorrow", _calendar, 11, 1400),
     ("Reminders due today or overdue", "skill_reminders_today", 11, 1000),
+    ("Reminders set with Righthand, today", _own_reminders, 2, 300),
     ("Open to-dos from meetings of the last two weeks", _todos, 4, 1500),
     ("GitHub", "github_my_work", 8, 1500)]
 

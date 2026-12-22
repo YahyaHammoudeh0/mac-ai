@@ -36,7 +36,7 @@ def call(*turns, late=0.0, pause=0.4, words_a_second=2.5):
     """(name, seconds) one after the other -> what the window showed (`late` seconds after it was heard), the transcript
     with the time of every word, and who really said each word."""
     def line(t, *names):
-        lines.append(onscreen.line({"at": round(max(0, t + late), 2), "speaking": list(names), "here": EVERYBODY, "all": True}))
+        lines.append(onscreen.line({"at": round(max(0, t + late), 2), "speaking": list(names), "here": EVERYBODY}))
     lines, segs, truth, at = [], [], [], 0.0
     line(-late)
     for name, seconds in turns:
@@ -64,12 +64,12 @@ class Names(unittest.TestCase):
     def test_people(self):
         for shown, name in {"Priya Nair": "Priya Nair", "Nair, Priya": "Priya Nair", "Tom Berg (Guest)": "Tom Berg",
                             "Tom Berg | Example Ltd": "Tom Berg", "  Priya  Nair\n": "Priya Nair", "Sean O’Hara": "Sean O'Hara",
-                            "‏ليلى حداد": "ليلى حداد", "Anne-Marie": "Anne-Marie", "Tom 🎧 Berg": "Tom Berg"}.items():
+                            "‏ليلى حداد": "ليلى حداد", "Anne-Marie": "Anne-Marie", "Tom 🎧 Berg": "Tom Berg", "Priya ❤\ufe0f": "Priya"}.items():
             self.assertEqual(onscreen.clean(shown), name, shown)
 
     def test_what_is_not_a_person(self):
         for shown in ("", "Unknown user", "unknown", "Guest", "Guest 2", "Me", "Others", "Speaker 1", "You", "Participant 3", "Unmute",
-                      "More options", "+5", "12:04", "🎧", "P", None, 7, ["Tom"], "x" * 300, "Conference room", "a" * 60):
+                      "More options", "+5", "12:04", "🎧", "P", "Me\ufe0f", "M\u200be", "\u3164\u3164", "Ｍｅ", None, 7, ["Tom"], "x" * 300, "Conference room", "a" * 60):
             self.assertEqual(onscreen.clean(shown), "", shown)
 
     def test_a_name_cannot_write_into_the_note(self):
@@ -88,11 +88,13 @@ class Lines(unittest.TestCase):
     def test_only_usable_lines_are_kept(self):
         for bad in (None, 3, [], {}, {"at": "1"}, {"at": True}, {"at": -1}, {"at": float("nan")}, {"at": float("inf")}, {"at": 1e9}):
             self.assertIsNone(onscreen.line(bad), bad)
-        self.assertEqual(onscreen.line({"at": 1, "speaking": "Tom", "here": None}), {"at": 1.0, "speaking": [], "here": [], "all": False, "guess": False, "nameless": False})
+        self.assertEqual(onscreen.line({"at": 1, "speaking": "Tom", "here": None}), {"at": 1.0, "speaking": [], "here": [], "blind": False, "guess": False, "others": False, "nameless": False})
 
-    def test_an_unreadable_name_means_not_everybody_is_known(self):
-        self.assertFalse(onscreen.line({"at": 1, "here": ["Tom Berg", "Unknown user"], "all": True})["all"])
-        self.assertTrue(onscreen.line({"at": 1, "here": ["Tom Berg"], "all": True})["all"])
+    def test_a_window_in_which_nobody_was_named_counts_as_none(self):
+        d = Path(tempfile.mkdtemp())
+        for e in ({"at": 0, "speaking": []}, {"at": 3, "speaking": ["?"]}, {"at": 9, "blind": True}):
+            self.assertTrue(onscreen.add(d, e))
+        self.assertEqual(onscreen.read(d), [])
 
     def test_a_broken_file(self):
         d = Path(tempfile.mkdtemp())
@@ -103,9 +105,9 @@ class Lines(unittest.TestCase):
     def test_a_name_misread_off_the_picture(self):
         def lines(guess, *names):
             return [onscreen.line({"at": i, "speaking": [n], "guess": guess}) for i, n in enumerate(names)]
-        few = ["Priya Nair"] * 7 + ["Priva Nair", "Tom Berg", "Tom Berg"]
-        self.assertEqual({n for e in onscreen.same_spelling(lines(True, *few)) for n in e["speaking"]}, {"Priya Nair", "Tom Berg"})
-        self.assertEqual({n for e in onscreen.same_spelling(lines(False, *few)) for n in e["speaking"]}, {"Priya Nair", "Priva Nair", "Tom Berg"},
+        few = ["Priya Nair"] * 12 + ["Priva Nair", "Tom Berg", "Tom Berg", "Tim Berg", "Tim Berg"]  # Tom and Tim are two people
+        self.assertEqual({n for e in onscreen.same_spelling(lines(True, *few)) for n in e["speaking"]}, {"Priya Nair", "Tom Berg", "Tim Berg"})
+        self.assertEqual({n for e in onscreen.same_spelling(lines(False, *few)) for n in e["speaking"]}, {"Priya Nair", "Priva Nair", "Tom Berg", "Tim Berg"},
                          "the app told these: two people")
 
     def test_a_window_that_went_away_names_nobody(self):
@@ -130,26 +132,51 @@ class Labels(unittest.TestCase):
         one = [{"start": 0, "end": 11, "text": " ".join(s["text"] for s in segs), "words": segs[0]["words"] + segs[1]["words"]}]
         self.assertGreater(right(onscreen.label(one, lines, [], "Ingrid"), truth), 0.9)
 
-    def test_a_call_of_two_needs_no_ring(self):
-        lines = [{"at": float(t), "speaking": [], "here": ["Priya Nair", "Ingrid Moe"], "all": True} for t in range(0, 60, 5)]
-        segs = [{"start": 3, "end": 5, "text": "hello there"}, {"start": 40, "end": 44, "text": "bye"}]
-        self.assertEqual({s["who"] for s in onscreen.label(segs, lines, [], "Ingrid")}, {"Priya Nair"})
-        more = lines + [{"at": 61.0, "speaking": [], "here": ["Priya Nair", "Tom Berg"], "all": True}]
-        self.assertIsNone(onscreen.label(segs, more, [], "Ingrid"), "a third person came: nobody may be named by default")
-        unsure = [{**e, "all": False} for e in lines]
-        self.assertIsNone(onscreen.label(segs, unsure, [], "Ingrid"), "somebody may have been out of sight")
-
     def test_the_only_name_ever_shown(self):
         """A laptop cannot tell whether it sees everybody. One name that is lit for most of what is said is enough."""
         lines, segs, truth = call(*[("Tom Berg", 5)] * 8)
         for e in lines:
-            e.update(here=["Tom Berg"], all=False, guess=False, nameless=False)
+            e.update(here=["Tom Berg"])
         missed = [e for e in lines if not 10 < e["at"] < 20]
         self.assertEqual(right(onscreen.label(segs, missed, [], "Ingrid"), truth), 1.0)
         self.assertIn("Others", {s["who"] for s in onscreen.label(segs, lines[:len(lines) // 3], [], "Ingrid")}, "lit for too little of it")
         self.assertIn("Others", {s["who"] for s in onscreen.label(segs, missed + [{**lines[0], "nameless": True}], [], "Ingrid")}, "somebody else talked")
         two = [[s["start"], s["end"], n % 2] for n, s in enumerate(segs)]
-        self.assertFalse(onscreen.alone(missed, onscreen.spans(missed, "Ingrid"), [(0, 40)], two, "Ingrid"), "two voices were heard")
+        self.assertFalse(onscreen.alone(missed, onscreen.spans(missed, "Ingrid"), [(0, 40)], two, 0), "two voices were heard")
+
+    def test_somebody_out_of_sight_is_not_the_one_in_sight(self):
+        """Leo is on the second page of the gallery: the window shows only Tom, and nobody lit while Leo talks."""
+        lines, segs, truth = call(*[("Tom Berg", 8), ("Leo Costa", 4)] * 6)
+        for e in lines:
+            e.update(here=["Tom Berg"], speaking=[n for n in e["speaking"] if n == "Tom Berg"])
+        got = onscreen.label(segs, lines, [], "Ingrid")
+        self.assertEqual({s["who"] for s, (_, w) in zip(got, [(0, t) for t in ["Tom Berg", "Leo Costa"] * 6]) if w == "Leo Costa"}, {"Others"})
+        for e in lines:  # the same while the window cannot be seen says nothing against him
+            if not e["speaking"]:
+                e["blind"] = True
+        self.assertEqual({s["who"] for s in onscreen.label(segs, lines, [], "Ingrid")}, {"Tom Berg"})
+
+    def test_a_guest_with_the_owners_name(self):
+        lines, segs, truth = call(*[("Tom Berg", 8), ("Ingrid Olsen", 4)] * 6)
+        for e in lines:
+            e.update(here=["Tom Berg", "Ingrid Olsen"])
+        self.assertEqual({s["who"] for s in onscreen.label(segs, lines, [], "Ingrid")}, {"Tom Berg", "Others"}, "it may be his own tile")
+        for e in lines:
+            e["others"] = True  # Teams for Linux lists the other people only
+        self.assertGreater(right(onscreen.label(segs, lines, [], "Ingrid"), truth), 0.97)
+
+    def test_two_people_whose_voices_sound_the_same(self):
+        shown = [[0, 6, "Priya Nair"]]
+        self.assertEqual(onscreen.voices_to_names([[0, 6, 0], [10, 170, 0]], shown), {}, "six seconds do not name three minutes")
+        self.assertEqual(onscreen.voices_to_names([[0, 6, 0], [10, 25, 0]], shown), {0: "Priya Nair"})
+
+    def test_boxes_on_a_slide_that_were_read_off_the_picture(self):
+        many = onscreen.line({"at": 1, "speaking": ["Backend Team", "Web Team", "Data Team", "Tom Berg"], "guess": True})
+        self.assertEqual((many["speaking"], many["nameless"]), ([], True))
+        lines, segs, _ = call(*[("Priya Nair", 7), ("Tom Berg", 6)] * 8)
+        for e in lines:
+            e.update(speaking=["Backend Team"], guess=True)
+        self.assertNotIn("Backend Team", {s["who"] for s in onscreen.label(segs, lines, [], "Ingrid") or []})
 
     def test_nothing_shown(self):
         self.assertIsNone(onscreen.label([{"start": 0, "end": 1, "text": "x"}], [], [], "Ingrid"))

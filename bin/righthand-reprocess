@@ -1,15 +1,20 @@
 #!/bin/zsh
-# Re-transcribe and re-summarize a recorded meeting: righthand-reprocess <session dir under ~/Documents/Meetings/.audio>
+# Transcribe and summarise a recorded meeting again: righthand-reprocess <session dir under ~/Documents/Meetings/.audio>
+# The same as Write Up Again in the Meetings window (asr/again.py): the note stays as it is until the new one is whole,
+# ticks and names are carried over, and the earlier version is kept.
 set -e
 d=${1:?usage: righthand-reprocess <session dir>}
 d=${d:A}
 # without its sound (Settings > Meetings can delete it after a while) there is nothing to write a new note from
 if ! find "$d" -maxdepth 1 \( -name 'mic.*' -o -name 'system.*' \) -size +4k 2>/dev/null | grep -q .; then
-  print -u2 "The sound of this meeting is gone, so it cannot be written up again. Its note was left as it is."
+  print -u2 "The sound of this meeting is gone, so it cannot be written up again. Its note was left as it was."
   exit 1
 fi
-# the previous note is replaced (its title, and so its file name, may change)
-old=$(/usr/bin/python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('note') or '')" "$d/done.json" 2>/dev/null || true)
-[[ -n "$old" && -f "$old" ]] && rm -f "$old"
-rm -f "$d/done.json"
-curl -sf http://127.0.0.1:8752/meeting -H 'Content-Type: application/json' -d "{\"dir\": \"$d\"}" && echo
+said=$(curl -s http://127.0.0.1:${RIGHTHAND_ASR_PORT:-8752}/again -H 'Content-Type: application/json' -d "{\"write\": [\"${d:t}\"]}") || {
+  print -u2 "The speech service is not answering, so nothing was done. (righthand restart speech)"; exit 1; }
+print -r -- "$said" | /usr/bin/python3 -c '
+import json, sys
+said = json.load(sys.stdin)
+if "error" in said:
+    sys.exit("The speech service is an older one, so nothing was done: righthand restart speech" if said["error"] == "not found" else said["error"])
+print("It is being written up again." if not said["why"] else "It will be written up again after the call that is being recorded.")'
