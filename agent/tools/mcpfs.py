@@ -90,7 +90,7 @@ def mcpfs_help(tool: str) -> str:
     required=["tool"],
 )
 def mcpfs_run(tool: str, arguments: dict | None = None) -> str:
-    own = tool.strip().lstrip("/").removeprefix("tools/")
+    own = tool.strip().rstrip("/").rsplit("/", 1)[-1]  # however the path to it is written
     if any(e.get("server") == "righthand" and e.get("name") == own for e in (_catalog() or {}).get("entries") or []):
         return (f"error: {own} is one of your own tools, not another service's: call it directly, and to open an app "
                 "write an action line ('> open Notes')")

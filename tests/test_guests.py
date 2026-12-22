@@ -4,6 +4,7 @@ app, the screen and the person are stood in for.
 
     python3 tests/test_guests.py
 """
+import importlib.util
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -45,10 +47,12 @@ class Person:
 
     def tool(self, name, args, limit=None):
         if name == "gui_risky":
+            assert args["strict"] is True
             return "This sends the message." if args["step"] in self.risky else ""
         if name == "ui_step":
             if args["step"] in self.broken:
                 return "error: nothing on screen is called that"
+            assert self.gui.GUEST["id"], "the app must know whose step it is"
             self.did.append(args["step"])
             return f"Did {args['step']}."
         return {"ui_after": "In front: Notes.", "gui_observe": "In front: Notes. Controls: Save", "gui_read": "All the text",
@@ -57,7 +61,7 @@ class Person:
     def __enter__(self):
         class HandsDown(Exception):
             pass
-        gui = types.SimpleNamespace(_hands=self.hands, HandsDown=HandsDown)
+        gui = self.gui = types.SimpleNamespace(_hands=self.hands, HandsDown=HandsDown, GUEST={"id": ""}, RECT={"shown": (0, 0, 1, 1)})
         self.down = HandsDown
         self.patches = [mock.patch.dict(sys.modules, {"righthand_tools_gui": gui}), mock.patch.object(guests.core, "call_tool", self.tool)]
         for p in self.patches:
@@ -108,6 +112,61 @@ class Rules(unittest.TestCase):
         with Person(risky=["click Send"]) as p:
             guests.handle({**WHO, "do": "act", "steps": ["click Send"]})
             self.assertEqual(p.did, ["click Send"])
+
+    def test_called_off_by_the_agents_own_side(self):
+        """Its client gave up waiting, or was closed: the steps after that are not done, also not one that he allows later."""
+        def says(a):
+            if a["do"] == "check" and len(p.did) == 1:
+                guests.handle({**WHO, "do": "done"})
+            return True
+        with Person(says) as p:
+            out = guests.handle({**WHO, "do": "act", "steps": ["click A", "click B", "click C"]})
+            self.assertEqual(p.did, ["click A", "click B"], "one check was under way")
+            self.assertIn("called this off", out["text"])
+
+        def slow(a):
+            if a["do"] == "review":
+                guests.handle({**WHO, "do": "done"})
+            return True
+        with Person(slow, risky=["click Send"]) as p:
+            guests.handle({**WHO, "do": "act", "steps": ["click Send"]})
+            self.assertEqual(p.did, [])
+            guests.handle({**WHO, "do": "act", "steps": ["click A"]})  # and later it may work again
+            self.assertEqual(p.did, ["click A"])
+
+    def test_esc_while_it_looked_or_did_the_last_step(self):
+        with Person(says=lambda a: "stopped" if a["do"] == "check" else True):
+            out = guests.handle({**WHO, "do": "look"})
+            self.assertEqual((out["error"], out["text"]), (True, "stopped"))
+        n = []
+        with Person(says=lambda a: "stopped" if a["do"] == "check" and n.append(1) is None and len(n) == 2 else True) as p:
+            out = guests.handle({**WHO, "do": "act", "steps": ["click A"]})
+        self.assertEqual(p.did, ["click A"])
+        self.assertTrue(out["error"])
+        self.assertNotIn("In front", out["text"])
+
+    def test_a_position_belongs_to_a_picture_of_its_own(self):
+        shot = Path(tempfile.gettempdir()) / "righthand-screen" / f"mine-{os.getpid()}.jpg"
+        shot.parent.mkdir(exist_ok=True)
+        shot.write_bytes(b"\xff\xd8x")
+        self.addCleanup(shot.unlink)
+        guests._picture.update(of="", rect=None)
+        with Person(pictures=[shot]) as p:
+            at = {**WHO, "do": "act", "steps": ["click @500,500"]}
+            self.assertIn("Look with how=picture first", guests.handle(at)["text"])
+            guests.handle({**WHO, "do": "look", "how": "picture"})
+            self.assertFalse(guests.handle(at)["error"])
+            guests.handle({**WHO, "id": "b", "do": "look", "how": "picture"})
+            self.assertTrue(guests.handle(at)["error"], "another agent has looked since")
+            guests.handle({**WHO, "do": "look", "how": "picture"})
+            p.gui.RECT["shown"] = (5, 5, 9, 9)
+            self.assertTrue(guests.handle(at)["error"], "Righthand itself has looked since")
+            self.assertEqual(p.did, ["click @500,500"])
+
+    def test_a_return_that_is_typed_is_not_lost(self):
+        with Person() as p:
+            guests.handle({**WHO, "do": "act", "steps": ["type Hello\n", "type a\r\nb", "click Save\n"]})
+        self.assertEqual(p.did, ["type Hello\\n", "type a\\nb", "click Save"])
 
     def test_a_step_that_fails_ends_it(self):
         with Person(broken=["click Nope"]) as p:
@@ -169,10 +228,98 @@ class Rules(unittest.TestCase):
             self.assertEqual(guests.tool("ui", {"do": "click A"}), "Did click A. In front: Notes.")
             self.assertEqual(guests.tool("gui_see", {}), "button Save")
 
+    def test_the_parts_of_the_tools_have_no_door_at_all(self):
+        """POST /tool with a part of another tool, which would run without its checks."""
+        src = (REPO / "agent" / "service.py").read_text()
+        route = src[src.index('if path == "/tool":'):]
+        self.assertLess(route.index('== "internal"'), route.index("core.call_tool("))
+
+
+class Risk(unittest.TestCase):
+    """What brings up his card, with the real rules (tools/gui.py)."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("righthand_tools_gui_test", REPO / "agent" / "tools" / "gui.py")
+        cls.g = importlib.util.module_from_spec(spec)
+        with mock.patch.object(guests.core, "log", lambda m: None):
+            spec.loader.exec_module(cls.g)
+
+    def asks(self, step, front="com.brave.Browser", field=False, strict=True):
+        with mock.patch.object(self.g, "_front", lambda: {"bundle": front}), mock.patch.object(self.g, "_in_a_field", lambda: field):
+            return bool(self.g.risky(step, strict))
+
+    def test_an_agent_is_asked_about(self):
+        for step in ("click Send", "click Place your order", "click Place order and pay", "click Order now", "click Book now", "click Confirm", "click إرسال", "click حذف", "click الحذف",
+                     "click ادفع الآن", "click اشترِ".replace("\u0650", ""), "click Senden", "click Löschen", "click Envoyer", "click Supprimer", "click Enviar", "click Don't Save", "click Don’t Save", "click Replace",
+                     "menu File > Move to Bin", "menu File > Move to Trash", "click @812,640", "key return", "key tab return", "key cmd+a return", "key enter", "type hi\\n", "type hi\n",
+                     "key delete", "key tab space", "key cmd+delete", "key cmd+shift+d", "drag Report.pdf to Trash", "doubleclick Pay now"):
+            self.assertTrue(self.asks(step), step)
+        for front in ("com.apple.Terminal", "us.zoom.xos", "com.tinyspeck.slackmacgap", ""):
+            self.assertTrue(self.asks("type rm -rf old\\n", front), front)
+
+    def test_an_agent_is_not_asked_about(self):
+        for step in ("click Documents", "click the search field", "type hello there", "key cmd+n", "key escape", "key tab", "scroll down", "open Notes", "go example.com", "hover Share", "wait 1",
+                     "menu File > New", "click Sender", "click Paypal help", "click Posture", "click مرسلات"):
+            self.assertFalse(self.asks(step), step)
+        self.assertFalse(self.asks("key return", "com.apple.Notes"))
+        self.assertFalse(self.asks("type a\\nb", "com.apple.TextEdit"))
+        self.assertFalse(self.asks("key delete", field=True))
+
+    def test_righthands_own_assistant_is_asked_about_less(self):
+        for step in ("key return", "key delete", "click @812,640", "click Confirm", "type hi\\n", "click Share"):
+            self.assertFalse(self.asks(step, strict=False), step)
+        for step in ("click Send", "click إرسال", "click Löschen", "menu File > Move to Bin"):
+            self.assertTrue(self.asks(step, strict=False), step)
+        self.assertTrue(self.asks("key cmd+a return", "com.tinyspeck.slackmacgap", strict=False))
+
+    def test_what_is_pressed_is_what_was_said(self):
+        with self.assertRaises(self.g.NotNamed) as e:
+            self.g._called("Place order and pay", "order")
+        self.assertIn("click Place order and pay", str(e.exception))
+        self.assertIsNone(self.g._called("Place order and pay", "Place order and pay"))
+        self.assertIsNone(self.g._called("Documents", "documents"))
+        self.assertIsNone(self.g._called("", "@5,5"))
+
+    @unittest.skipUnless(Path("/usr/bin/osascript").exists(), "needs macOS")
+    def test_in_a_page(self):
+        """The script that presses things in a web page, run on a made-up page."""
+        page = """
+        var pressed = [];
+        const el = (tag, text, more) => Object.assign({tagName: tag, innerText: text, value: '', type: '', name: '', id: '', placeholder: '', title: '', autocomplete: '',
+          isContentEditable: false, getAttribute: () => null, querySelector: () => null, scrollIntoView: () => {}, focus: () => {}, select: () => {},
+          getBoundingClientRect: () => ({width: 90, height: 30, left: 10, top: 10, right: 100, bottom: 40}), click() { pressed.push(text); }}, more || {});
+        const els = [el('BUTTON', 'Place order and pay'), el('BUTTON', 'Continue'), el('BUTTON', 'إرسال الآن'), el('BUTTON', 'Senders'),
+          el('INPUT', '', {type: 'password', name: 'Password', value: 'hunter2'}), el('INPUT', '', {name: 'Card number', value: '4111111111111111'}),
+          el('INPUT', '', {name: 'City', value: 'Oslo'}), el('INPUT', '', {name: 'code', autocomplete: 'one-time-code', value: '123456'})];
+        var document = {querySelectorAll: s => s === 'canvas' ? [] : els, querySelector: () => null, title: 'Shop', readyState: 'complete', body: {querySelectorAll: () => [], innerText: ''}};
+        var innerWidth = 1000, innerHeight = 800, screenX = 0, screenY = 0, outerWidth = 1000, outerHeight = 800, screen = {width: 1000, height: 800}, location = {href: 'x'};
+        var getComputedStyle = () => ({visibility: 'visible', display: 'block', opacity: '1'});
+        """
+        def run(js):
+            p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", page + "JSON.stringify([" + js + ", pressed])"], capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr[:400])
+            return json.loads(p.stdout)
+        click = lambda words, named: run(self.g._click_js(words, named=named))  # noqa: E731
+        self.assertEqual(click(["order"], False), ["risky:Place order and pay", []], "nothing is pressed")
+        self.assertEqual(click(["place", "order", "and", "pay"], True), ["clicked:Place order and pay", ["Place order and pay"]])
+        self.assertEqual(click(["continue"], False), ["clicked:Continue", ["Continue"]])
+        self.assertEqual(click(["الآن"], False)[1], [])
+        self.assertEqual(click(["senders"], False)[1], ["Senders"])
+        items = {i[1]: i[2] for i in json.loads(run(self.g.JS_OBSERVE)[0])["items"] if i[0] == "field"}
+        self.assertEqual(items, {"Password": "(hidden)", "Card number": "(hidden)", "City": "Oslo", "code": "(hidden)"})
+
 
 class Protocol(unittest.TestCase):
-    def talk(self, *messages, ask=None, wait=0.0):
+    def talk(self, *messages, ask=None):
+        """What a client says, and what comes back. A real one keeps the line open until it has its answers."""
         out, asked = io.StringIO(), []
+
+        def answered():
+            want = {m["id"] for m in messages if isinstance(m, dict) and "id" in m} - {m["params"].get("requestId") for m in messages if isinstance(m, dict) and "cancelled" in m.get("method", "")}
+            end = time.time() + 5
+            while time.time() < end and want - {json.loads(x).get("id") for x in out.getvalue().splitlines()}:
+                time.sleep(0.01)
 
         def answer(body):
             asked.append(body)
@@ -184,6 +331,7 @@ class Protocol(unittest.TestCase):
                     m()
                 else:
                     yield m if isinstance(m, str) else json.dumps(m)
+            answered()
         s = M.Server(out, answer)
         s.serve(lines())
         return [json.loads(x) for x in out.getvalue().splitlines()], asked
@@ -234,6 +382,31 @@ class Protocol(unittest.TestCase):
                                lambda: busy.wait(5), {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}, ask=ask)
         self.assertEqual([a["do"] for a in asked][:2], ["act", "done"])
         self.assertEqual([m["id"] for m in got], [0], "a cancelled call gets no answer")
+
+    def test_the_client_goes_away_in_the_middle(self):
+        busy, asked, out = threading.Event(), [], io.StringIO()
+
+        def ask(b):
+            asked.append(b["do"])
+            if b["do"] == "act":
+                busy.set()
+                time.sleep(0.2)
+            return {"text": "x"}
+
+        def lines():
+            for n in (1, 2, 3):
+                yield json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "act", "arguments": {"steps": ["click A"]}}})
+            busy.wait(5)
+        M.Server(out, ask).serve(lines())
+        self.assertEqual(asked.count("act"), 1, "what was still waiting is not begun")
+        self.assertIn("done", asked[1:])
+
+    def test_several_in_one(self):
+        got, _ = self.talk('[{"jsonrpc": "2.0", "id": 5, "method": "ping"}, {"jsonrpc": "2.0", "id": 6, "method": "ping"}]')
+        self.assertEqual([m["id"] for m in got], [5, 6])
+
+    def test_no_proxy(self):
+        self.assertEqual([h.proxies for h in M.DIRECT.handlers if isinstance(h, urllib.request.ProxyHandler)], [])
 
     def test_names(self):
         self.assertEqual([M.nice(n) for n in ("claude-code", "cursor", "Claude Desktop", "my_agent", "")], ["Claude Code", "Cursor", "Claude Desktop", "My Agent", ""])

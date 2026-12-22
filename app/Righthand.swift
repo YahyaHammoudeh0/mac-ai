@@ -562,7 +562,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if e.type == .keyDown, e.keyCode == 53 { return }  // Esc is the stop key, handled below
             self.hands.noteUser()
         }
-        Guests.shared.ownAssistantBusy = { [weak self] in self?.assistant.busy == true }
+        // Another agent waits while Righthand itself is at work or being asked something, and leaves apps as it found them.
+        Guests.shared.ownAssistantBusy = { [weak self] in self?.assistant.busy == true || self?.island.assistantOpen == true }
+        Guests.shared.onRest = { [weak self] in self?.hands.release() }
+        // What he does in Righthand's own windows counts too; the monitors above do not see that.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel]) { [weak self] e in
+            if Guests.shared.active, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG { self?.hands.noteUser() }
+            return e
+        }
         hands.start()
         routines.start(island: island)
         before.start(self)

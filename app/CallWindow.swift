@@ -26,6 +26,7 @@ final class CallWindow {
     /// dropped with all it found, so that two looks never work on the same thing.
     private struct Known {
         var window: SCWindow?, lookedForWindowAt = Date.distantPast
+        var good: CGWindowID?, tried = Set<CGWindowID>(), since = Date()  // the window that has shown a speaker; those that have not; since when this one has not
         var labels: [Labelled] = [], labelsAt = Date.distantPast, labelsTook = 0.0
         var asked = 0, tells = false
         var asksFor: (pid: pid_t, before: Bool)?       // the app that was asked to describe its window, and how it was before
@@ -132,7 +133,10 @@ final class CallWindow {
         guard CGPreflightScreenCaptureAccess() else { return (.nothing, k) }  // never ask in the middle of a call
         if k.window == nil || Date().timeIntervalSince(k.lookedForWindowAt) > 5 {
             k.lookedForWindowAt = Date()
-            k.window = await findWindow()
+            if k.good == nil, let w = k.window, Date().timeIntervalSince(k.since) > 20 { k.tried.insert(w.windowID); if k.tried.count > 6 { k.tried = [] } }
+            let before = k.window?.windowID
+            k.window = await findWindow(good: k.good, not: k.tried)
+            if k.window?.windowID != before { k.since = Date() }
         }
         // where it is now and what it shows now: he may have moved it, or gone to another tab
         guard let window = k.window, let now = Self.facts(window.windowID), now.onScreen, !browser || Self.isCall(now.title) else {
@@ -149,9 +153,11 @@ final class CallWindow {
         if sum != k.picture { k.picture = sum; k.pictureSince = Date() }
         if Date().timeIntervalSince(k.pictureSince) > 3 { return (.nothing, k) }
 
-        if k.asked == 0 { relabel(&k, window, now.frame) }  // browsers begin to describe a page only when they are first asked
         let frames = SpeakerFrame.find(pixels).prefix(12)
-        if frames.isEmpty { return (Seen(), k) }
+        // browsers begin to describe a page only when they are first asked; the text of any other window is not read before
+        // somebody is shown talking in it
+        if k.asked == 0, browser || !frames.isEmpty { relabel(&k, window, now.frame) }
+        if frames.isEmpty { return (k.good == nil ? .nothing : Seen(), k) }
         let places = frames.map { CGRect(x: $0.minX / scale + now.frame.minX, y: $0.minY / scale + now.frame.minY, width: $0.width / scale, height: $0.height / scale) }
 
         // A name that was read a while ago may be somebody else's by now: people change places, or the frame stays where it
@@ -167,7 +173,7 @@ final class CallWindow {
             told = names()
             if told.contains(where: { $0 == nil }), k.asksFor == nil { k.asksFor = Self.askToDescribe(window) }
         }
-        if told.contains(where: { $0 != nil }) { k.tells = true }
+        if told.contains(where: { $0 != nil }) { k.tells = true; k.good = window.windowID }
         var seen = Seen(names: Self.each(told))
         // An app that never told a name, though it was asked a few times, does not describe its window: read the picture.
         // Many frames at once are not people talking but boxes on a slide.
@@ -202,7 +208,7 @@ final class CallWindow {
         title.range(of: #"^(\(\d+\) )?(Meet( [-–—:]|$)|Google Meet|Zoom Meeting|Zoom Webinar|Whereby|Jitsi Meet|Webex)|\| Jitsi Meet|\| Microsoft Teams( [-–—] [^|]{0,40})?$"#, options: .regularExpression) != nil
     }
 
-    private func findWindow() async -> SCWindow? {
+    private func findWindow(good: CGWindowID?, not tried: Set<CGWindowID>) async -> SCWindow? {
         guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
         let mine = content.windows.filter {
             $0.owningApplication?.bundleIdentifier == bundle && $0.windowLayer == 0 && $0.frame.width >= 280 && $0.frame.height >= 180
@@ -212,10 +218,16 @@ final class CallWindow {
             let title = w.title ?? "", size = Double(w.frame.width * w.frame.height)
             if browser { return Self.isCall(title) ? size : 0 }
             if bundle.hasPrefix("com.tinyspeck") { return title.localizedCaseInsensitiveContains("huddle") ? size : 0 }
+            // "Zoom Meeting" before "Zoom Workplace", however large that is
+            if bundle.hasPrefix("us.zoom") { return Self.isCall(title) ? size : 0 }
             let main = ["Chat", "Calendar", "Activity", "Teams", "Calls", "Files", "OneDrive", "Copilot"].contains { title.hasPrefix($0 + " |") }
             return title.isEmpty || main ? size / 1e6 : size
         }
-        return mine.filter { rank($0) > 0 }.max { rank($0) < rank($1) }
+        // In another language the main window cannot be told by its title. So one that has shown nobody talking for a while
+        // makes room for the next, and one that has shown somebody is kept.
+        let all = mine.filter { rank($0) > 0 }.sorted { rank($0) > rank($1) }
+        if let good, let w = all.first(where: { $0.windowID == good }) { return w }
+        return all.first { !tried.contains($0.windowID) } ?? all.first
     }
 
     // MARK: the names in it

@@ -112,6 +112,17 @@ class Case(unittest.TestCase):
 
 
 class Found(Case):
+    def test_a_line_that_would_take_minutes_and_half_an_emoji(self):
+        note(1, "Odd", "[" * 300_000 + "\n\nharbour\n")
+        with mock.patch.object(find, "_read", wraps=find._read) as read:
+            real = read._mock_wraps
+            read.side_effect = lambda src, source: [d._replace(text=d.text + "\ud83d lantern") for d in real(src, source) or []]
+            began = time.time()
+            find.refresh()
+        self.assertLess(time.time() - began, 5)
+        self.assertEqual([h["kind"] for h in hits("harbour")], ["note"])
+        self.assertTrue(hits("lantern"), "what is broken in it does not keep the rest out")
+
     def test_everything_he_has_is_there_with_its_place(self):
         name = meeting(2, "Planning", PLANNING)
         path = note(3, "Work/Server", "# Server\n\n## Moving it\n\nThe **backup** runs on [[Old machine|the old one]].\n")

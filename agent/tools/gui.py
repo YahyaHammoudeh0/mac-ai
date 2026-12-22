@@ -66,14 +66,32 @@ def _hands(path: str, body: dict | None = None, timeout: int = 30):
         except ValueError:
             msg = f"HTTP {e.code}"
         raise RuntimeError(msg) from e
+    except TimeoutError as e:  # it is there, and may still do it: nobody else must do it a second time, or while he uses the mouse
+        raise RuntimeError("Righthand did not say in time whether this was done, perhaps because the person at the Mac is using it. Look before you go on") from e
     except (urllib.error.URLError, OSError) as e:
         raise HandsDown(str(e)) from e
+
+
+GUEST = {"id": ""}  # another agent whose step this is (guests.py): the app stops its input in the middle when he presses Esc
+
+
+def _guest() -> dict:
+    return {"guest": GUEST["id"]} if GUEST["id"] else {}
+
+
+def _yield() -> None:
+    """Wait while he uses the mouse or keyboard, before a step that does not go through /input (which waits itself),
+    and give up if he does not pause, or has stopped the agent whose step this is."""
+    try:
+        _hands("/yield", _guest(), timeout=45)
+    except HandsDown:
+        pass
 
 
 def _act(actions: list[dict]) -> bool:
     """Send input through Righthand.app. False if the app is not running (the caller then uses Peekaboo)."""
     try:
-        NOW["text"] = str(json.loads(_hands("/input", {"actions": actions})[0]).get("now") or "")
+        NOW["text"] = str(json.loads(_hands("/input", {"actions": actions, **_guest()}, timeout=60)[0]).get("now") or "")
         return True
     except HandsDown:
         NOW["text"] = ""
@@ -500,6 +518,9 @@ const label = e => ((isField(e) ? (e.getAttribute('aria-label') || e.placeholder
   .replace(/\s+/g, ' ').trim().slice(0, 70);
 const SEL = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=textbox],[role=searchbox],[role=combobox],[role=checkbox],[contenteditable=true]';
 const items = () => [...document.querySelectorAll(SEL)].filter(vis);
+// the screen shows dots there, or he would not read it out: passwords, one-time codes, cards
+const secret = e => e.type === 'password' || /password|one-time-code|cc-/i.test(e.autocomplete || '')
+  || /passw|passcode|\bpin\b|\botp\b|cvv|cvc|card.?n(o|um)|iban|\bssn\b|كلمة (ال)?(سر|مرور)/i.test([e.name, e.id, e.placeholder, e.getAttribute('aria-label')].join(' '));
 // what the page says: its real paragraphs first (menus and link lists are not what he means by "the page")
 const pageText = (main, n) => { if (!main) return '';
   const ps = [...main.querySelectorAll('p, h1, h2, li')].map(p => p.innerText.replace(/\s+/g, ' ').trim())
@@ -511,7 +532,7 @@ JS_OBSERVE = "(() => {" + JS_LIB + r"""
   const out = [], seen = new Set();
   for (const e of items()) { const n = label(e), f = isField(e); if (!n && !f) continue;
     const k = (f ? 'f:' : 'c:') + n.toLowerCase(); if (seen.has(k)) continue; seen.add(k);
-    out.push(f ? ['field', n, String(e.value || e.innerText || '').slice(0, 40)] : ['c', n]); if (out.length >= 110) break; }
+    out.push(f ? ['field', n, secret(e) ? ((e.value || '') && '(hidden)') : String(e.value || e.innerText || '').slice(0, 40)] : ['c', n]); if (out.length >= 110) break; }
   const main = document.querySelector('main, article, [role=main]') || document.body;
   let cv = null, big = 0;   // a drawing area: the largest canvas, if it takes up a good part of the page
   for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect();
@@ -538,6 +559,7 @@ JS_CLICK = "(() => {" + JS_LIB + r"""
     if (!bs || gt(s, bs)) { best = e; bs = s; } }
   if (!best) return '';
   const name = label(best);
+  if (!isField(best) && !__LOCATE__ && new RegExp(__RISKY__, 'iu').test(name) && !__NAMED__) return 'risky:' + name;
   if (__LOCATE__) { best.scrollIntoView({block: 'nearest'}); const r = best.getBoundingClientRect();
     return JSON.stringify({name, rect: [r.left, r.top, r.right, r.bottom], view: [innerWidth, innerHeight],
       win: [screenX, screenY, outerWidth, outerHeight], screen: [screen.width, screen.height]}); }
@@ -688,16 +710,34 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
     return text
 
 
+class NotNamed(RuntimeError):
+    """What would be pressed is called something else than the step says, and it sends, pays or deletes. Written with
+    its own name, the step comes before his eyes first; as it is, he would not know."""
+
+    def __init__(self, label: str) -> None:
+        super().__init__(f'nothing was pressed: that is "{_short(label, 80)}". If this is what is wanted, name it: click {_short(label, 80)}')
+
+
+def _click_js(words: list[str], locate: bool = False, named: bool = False) -> str:
+    out = JS_CLICK
+    for mark, value in (("__WORDS__", words), ("__FILLER__", sorted(FILLER)), ("__LOCATE__", locate), ("__NAMED__", named), ("__RISKY__", RISKY_JS)):
+        out = out.replace(mark, json.dumps(value))
+    return out
+
+
 def _web_click(bundle: str, target: str) -> str | None:
     """Click (or focus, for a field) the page element a description names. None if the page has no such element."""
     words = _words(target)
     if not words:
         return None
-    js = JS_CLICK.replace("__WORDS__", json.dumps(words)).replace("__FILLER__", json.dumps(sorted(FILLER))).replace("__LOCATE__", "false")
+    js = _click_js(words, named=bool(RISKY_WORDS.search(target)))
+    _yield()
     out = _web_js(bundle, js)
     if not out:
         return None
     kind, _, name = out.partition(":")
+    if kind == "risky":
+        raise NotNamed(name)
     return f'Clicked "{_short(name, 50)}".' if kind == "clicked" else f'Put the cursor in the "{_short(name, 40)}" field.'
 
 
@@ -707,7 +747,7 @@ def _web_locate(bundle: str, target: str) -> tuple[float, float] | None:
     words = _words(target)
     if not words:
         return None
-    js = JS_CLICK.replace("__WORDS__", json.dumps(words)).replace("__FILLER__", json.dumps(sorted(FILLER))).replace("__LOCATE__", "true")
+    js = _click_js(words, locate=True)
     out = _web_js(bundle, js)
     if not out:
         return None
@@ -752,32 +792,80 @@ def _not_mine_to_answer() -> None:
                            "done. Say what it asks; the answer is theirs to click")
 
 
+# Apps in which Return makes a new line or moves to the next cell, and nothing else.
+WRITERS = {"com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages", "com.apple.iWork.Numbers", "com.microsoft.Word",
+           "com.microsoft.Excel", "md.obsidian"}
 MESSENGERS = {"com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "com.tinyspeck.slackmacgap",
               "com.hnc.Discord", "com.microsoft.teams2", "com.facebook.archon", "org.whispersystems.signal-desktop"}
-RISKY_WORDS = re.compile(r"\b(send|delete|erase|remove|trash|empty|buy|pay|purchase|checkout|check out|place order|"
-                         r"subscribe|submit|post|publish|tweet|uninstall|discard|transfer|donate)\b", re.I)
+_LATIN_RISK = (r"send|delete|erase|remove|trash|move to bin|empty|buy|pay|purchase|checkout|check out|place (?:your |the |my )?order|order now|book now|subscribe|submit|post|publish|"
+               r"tweet|uninstall|discard|don['’]t save|replace|overwrite|transfer|donate|"
+               r"senden|absenden|l(ö|oe)schen|entfernen|kaufen|bezahlen|bestellen|ver(ö|oe)ffentlichen|papierkorb|(ü|ue)berweisen|"
+               r"envoyer|supprimer|effacer|acheter|payer|commander|publier|corbeille|enviar|eliminar|borrar|comprar|pagar|publicar|papelera|"
+               r"invia|elimina|cancella|acquista|paga|pubblica|apagar|excluir|g(ö|o)nder|sil|sat(ı|i)n al|verzenden|verwijderen|kopen|betalen|bestel")
+_ARABIC_RISK = ("(?:و|ال|لل)?(?:[إا]رسال|[أا]رسل|حذف|[إا]حذف|[إا]زالة|مسح|[إا]مسح|دفع|[إا]دفع|شراء|[إا]شتر|طلب|[إا]طلب|نشر|[أا]نشر|تحويل|حو[ّ]?ل|"
+                "[إا]لغاء الاشتراك|سلة المهملات)")
+RISKY_WORDS = re.compile(rf"\b({_LATIN_RISK})\b|(?<!\w)({_ARABIC_RISK})(?!\w)", re.I)
+RISKY_JS = rf"(^|[^\p{{L}}\p{{N}}])({_LATIN_RISK}|{_ARABIC_RISK})($|[^\p{{L}}\p{{N}}])"  # the same for a page: \b knows only a-z there
+# Words that mostly lead somewhere harmless. Righthand's own assistant may press them; another agent asks.
+STRICT_WORDS = re.compile(r"\b(confirm|approve|authori[sz]e|accept|agree|sign|call|share|invite|merge|deploy|reset|clear|revoke|leave|withdraw|"
+                          r"best(ä|ae)tigen|confirmer|confirmar|conferma)\b|(?<!\w)(?:ال)?(?:ت[أا]كيد|[أا]ك[ّ]?د|موافق|موافقة|قبول|مشاركة)(?!\w)", re.I)
 RISKY_KEYS = re.compile(r"\b(cmd\+(shift\+)?(delete|backspace|return|enter)|cmd\+shift\+d|cmd\+option\+(shift\+)?(delete|backspace))\b")
 
 
-def risky(step: str) -> str:
-    """Why this step deserves his eyes first (it sends, posts, pays for or deletes something), or ""."""
-    verb, _, rest = step.strip().partition(" ")
-    verb, rest = verb.lower().rstrip(":"), rest.strip()
-    if verb in ("type", "write", "scroll", "wait", "open", "launch", "switch", "go", "hover", "drag", "draw") or verb in OVERLAY_VERBS:
-        if verb == "drag" and re.search(r"\b(trash|bin)\b", rest, re.I):
-            return "This moves something to the Trash."
-        if verb in ("type", "write") and ("\\n" in rest or "\n" in rest) and _front().get("bundle") in MESSENGERS:
+def _in_a_field() -> bool:
+    """Whether the keyboard is in a field, where Delete takes back a letter and Space is a space."""
+    try:
+        return "The focused" in str(json.loads(_hands("/state", timeout=5)[0]).get("now") or "")
+    except (HandsDown, RuntimeError, ValueError):
+        return False
+
+
+def risky(step: str, strict: bool = False) -> str:
+    """Why this step deserves his eyes first (it sends, posts, pays for or deletes something), or "". It goes by the
+    words of the step; that they are those of the thing that will be pressed is made sure when it is pressed
+    (NotNamed). strict: the step of another agent, whom he has let in without knowing it. It is asked about whatever
+    is not clearly harmless."""
+    verb, _, rest = step.lstrip().partition(" ")
+    verb, typed, rest = verb.lower().rstrip(":").strip(), rest, rest.strip()
+    if verb in ("drag", "draw"):
+        return "This moves something to the Trash." if re.search(r"\b(trash|bin)\b", rest, re.I) or RISKY_WORDS.search(rest) else ""
+    if verb in ("type", "write"):
+        if "\\n" not in typed and "\n" not in typed and "\r" not in typed:
+            return ""
+        front = _front().get("bundle")
+        if front in MESSENGERS:
             return "This sends the message."  # typing that ends in Return, in a messaging app
+        return "It types Return, which sends or runs what is written in many places." if strict and front not in WRITERS else ""
+    if verb in ("scroll", "wait", "open", "launch", "switch", "go", "goto", "visit", "browse", "hover") or verb in OVERLAY_VERBS:
         return ""
     if verb in ("key", "press", "hotkey"):
         keys = rest.lower().replace("command", "cmd").replace("alt", "option").replace("opt+", "option+")
         if RISKY_KEYS.search(keys):
             return "This key deletes or sends."
-        if re.fullmatch(r"(return|enter)", keys) and _front().get("bundle") in MESSENGERS:
+        pressed = {chord.rsplit("+", 1)[-1] for chord in keys.split()}
+        if not pressed & {"return", "enter", "delete", "backspace", "forwarddelete", "space"}:
+            return ""
+        front = _front().get("bundle")
+        if pressed & {"return", "enter"} and front in MESSENGERS:
             return "This sends the message."
+        if strict and pressed & {"return", "enter"} and front not in WRITERS:
+            return "Return sends, runs or confirms something in many places."
+        if strict and pressed & {"delete", "backspace", "forwarddelete", "space"} and not _in_a_field():
+            return "Outside a text field this key deletes or presses something."
         return ""
     m = RISKY_WORDS.search(rest)  # a click or a menu item
-    return f'This will "{m.group(1).lower()}".' if m else ""
+    if m:
+        return f'This will "{m.group(0).strip().lower()}".'
+    if strict and re.match(r"@?\s*\d+(\.\d+)?\s*,", rest) and not RECT.get("canvas"):
+        return "It clicks at a place it saw in a picture, on something it does not name."
+    m = STRICT_WORDS.search(rest) if strict else None
+    return f'This will "{m.group(0).strip().lower()}".' if m else ""
+
+
+def _called(label: str, step_words: str) -> None:
+    """Before something found by its name is pressed: is it what the step said?"""
+    if label and RISKY_WORDS.search(label) and not RISKY_WORDS.search(step_words):
+        raise NotNamed(label)
 
 
 # -------------------------------------------------------------------------------------------------- the tools
@@ -966,10 +1054,14 @@ PICTURED = re.compile(r"\b(icon|logo|arrow|image|picture|photo|thumbnail|avatar|
                       r"black|white|first|second|third|last|top|bottom|left|right|middle|centre|center|corner)\b", re.I)
 
 
+FOUND = {"label": ""}  # what the thing that _target found is called on screen
+
+
 def _target(target: str, page: bool = True) -> tuple[float, float, str]:
     """Where to click for a description like 'Applications' or 'the Send button'. `page`: look for it in the web
     page in front first (False when the page has already been asked)."""
     target = target.strip().strip("\"'")
+    FOUND["label"] = ""
     m = re.fullmatch(r"@?\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", target)
     if m:
         _must_have_seen()
@@ -1005,6 +1097,7 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
         hits = [e for e in named if re.sub(r"\s+", " ", e["label"]).strip().lower().startswith(start)]
         if hits:
             e = max(hits, key=lambda e: (e["role"] in FIELDS, e["role"] in CLICKABLE))
+            FOUND["label"] = "" if e["role"] in FIELDS else e["label"]
             return float(e["x"]), float(e["y"]), ""
     for attempt in range(3):  # in a list of steps the window a step needs may still be opening: two short retries
         try:
@@ -1021,6 +1114,7 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
                 if best is None or s > best[0]:
                     best = (s, e)
         if best:
+            FOUND["label"] = "" if best[1]["role"] in FIELDS else best[1]["label"]
             return float(best[1]["x"]), float(best[1]["y"]), ""
         if attempt < 2 and LAST.get("key"):  # only where windows describe themselves; elsewhere words are read off the screen
             time.sleep(0.15)
@@ -1030,6 +1124,7 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
     try:  # not in the window: it may be somewhere else on the screen (the menu bar clock, another window)
         hit = _ocr_find(target, screen=True)
         if hit:
+            FOUND["label"] = hit[2]
             return hit[0], hit[1], ""
     except (HandsDown, RuntimeError) as e:
         core.log(f"gui: could not read the screen's text ({e})")
@@ -1040,6 +1135,7 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
     try:  # its words, read off the screen (0.17 s); the model's eyes (0.6 s) only for things without words
         hit = _ocr_find(target)
         if hit:
+            FOUND["label"] = hit[2]
             return hit[0], hit[1], ""
     except (HandsDown, RuntimeError) as e:
         core.log(f"gui: could not read the screen's text ({e})")
@@ -1049,6 +1145,8 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
         raise RuntimeError(f"nothing on screen says '{target}'. Look at what is in front and name something that is there")
     g = _ground(target if len(words) > 1 else f"'{target}'")
     if g:
+        if GUEST["id"]:  # nobody has said what is there; by its position he is asked
+            raise RuntimeError(f"'{target}' has no name on screen. Look with a picture and click its position, @x,y")
         return g[0], g[1], " (found by looking)"
     raise RuntimeError(f"could not find '{target}' on screen")
 
@@ -1192,6 +1290,7 @@ def _step1(step: str) -> str:
             special[f"{n}click"] = special[f"{n}-click"] = {"mods": mod}
     if verb in special:
         x, y, how = _target(rest)
+        _called(FOUND["label"], rest)
         if not _act([{"do": "click", "x": x, "y": y, **special[verb]}]):
             raise RuntimeError("Righthand.app is not running, and this kind of click needs it")
         return f"{verb.capitalize()}ed {rest}{how}."
@@ -1202,9 +1301,12 @@ def _step1(step: str) -> str:
                 hit = _web_click(bundle, rest)
                 if hit:
                     return hit
+            except NotNamed:
+                raise
             except Exception as e:  # noqa: BLE001
                 core.log(f"gui: page click failed ({e}); trying the window's own controls")
         x, y, how = _target(rest, page=verb not in ("click", "tap"))
+        _called(FOUND["label"], rest)
         if not _act([{"do": "click", "x": x, "y": y, "double": verb.startswith("double"), "right": verb.startswith("right")}]):
             px, py = _point(x, y)
             _peek(["click", "--at", f"{px},{py}", "--global", "--foreground"])
@@ -1222,6 +1324,7 @@ def _step1(step: str) -> str:
         verb = "open"  # a folder or file, not a web address
     if verb in ("go", "goto", "visit", "browse"):
         url = rest if re.match(r"https?://", rest) else "https://" + rest
+        _yield()
         subprocess.run(["/usr/bin/open", url], capture_output=True, text=True, timeout=20, check=True)
         time.sleep(0.5)
         return f"Went to {url}."
@@ -1229,6 +1332,7 @@ def _step1(step: str) -> str:
         path = Path(rest).expanduser()
         if not path.exists():
             raise RuntimeError(f"there is no {path}")
+        _yield()
         subprocess.run(["/usr/bin/open", str(path)], capture_output=True, text=True, timeout=20, check=True)
         time.sleep(0.25)
         return f"Opened {path}."
@@ -1236,6 +1340,7 @@ def _step1(step: str) -> str:
         mac = sys.modules.get("righthand_tools_mac")
         if mac is not None:
             rest = mac.resolve_app(rest)  # "T three code" -> "T3 Code (Nightly)"; raises with the nearest names
+        _yield()
         subprocess.run(["/usr/bin/open", "-a", rest], capture_output=True, text=True, timeout=20, check=True)
         for _ in range(20):  # until it is in front (at most 2 s)
             try:
@@ -1246,7 +1351,8 @@ def _step1(step: str) -> str:
             time.sleep(0.1)
         return f"Opened {rest}."
     if verb == "menu":
-        _hands("/menu", {"app": "", "path": rest})
+        # an item may be named by its beginning, but not one that sends or deletes: that has to be written in full
+        _hands("/menu", {"app": "", "path": rest, "in_full": RISKY_WORDS.pattern, **_guest()}, timeout=45)
         return f"Chose {rest}."
     if verb == "wait":
         time.sleep(max(0.1, min(float(rest or 1), 10)))
@@ -1346,12 +1452,13 @@ def gui_drew() -> str:
     return "yes" if DREW["n"] and RECT.get("canvas") else ""
 
 
-@tool(group="internal", description="Why a step should be reviewed by him first, or nothing.", params={"step": {"type": "string"}})
-def gui_risky(step: str) -> str:
+@tool(group="internal", description="Why a step should be reviewed by him first, or nothing.",
+      params={"step": {"type": "string"}, "strict": {"type": "boolean"}})
+def gui_risky(step: str, strict: bool = False) -> str:
     try:
-        return risky(step)
+        return risky(step, strict)
     except Exception:  # noqa: BLE001
-        return ""
+        return "It could not be told what this step does." if strict else ""
 
 
 @tool(group="internal", description="What is in front right now (for the island's first message).")

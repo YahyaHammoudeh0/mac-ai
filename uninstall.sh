@@ -17,6 +17,8 @@ done
 pkill -x Righthand 2>/dev/null
 rm -rf ~/Applications/Righthand.app
 [[ -L ~/.local/bin/righthand ]] && rm -f ~/.local/bin/righthand
+[[ -L ~/.local/bin/righthand-mcp ]] && rm -f ~/.local/bin/righthand-mcp
+rm -f ~/Library/Application\ Support/Righthand/righthand-mcp
 print "Righthand's services are stopped and the app is removed."
 if [[ -n $ALL ]]; then
   ENVF=$HOME/.config/righthand/machine.env

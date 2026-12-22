@@ -308,9 +308,15 @@ def _drop(db: sqlite3.Connection, src: str) -> None:
     db.execute("DELETE FROM sources WHERE src=?", (src,))
 
 
+def whole(text: str) -> str:
+    return text.encode("utf-8", "replace").decode()
+
+
 def _put(db: sqlite3.Connection, src: str, version: str, found: list[Doc]) -> None:
     _drop(db, src)
     for d in found:
+        # half an emoji, as some programs leave behind, cannot be written to the index and would hold up all that comes after
+        d = d._replace(title=whole(d.title), text=whole(d.text))
         head = _line(fold(d.title))
         folded = "\n".join(map(_line, fold(d.text).split("\n")))
         n = db.execute("INSERT INTO docs (src, kind, title, head, at, done, spot) VALUES (?,?,?,?,?,?,?)",
@@ -595,6 +601,7 @@ STAMP = re.compile(r"^\*{0,2}\[(\d+:[\d:]+)\]\s*([^:*]{0,60}):?\*{0,2}:?\s*")
 
 def _said(raw: str) -> tuple[str, str]:
     """A line of Markdown as words: (when and who, if it was said in a meeting; the words)."""
+    raw = raw[:5000]  # nobody writes such a line; what looks for links in it would need minutes for a very long one
     m = STAMP.match(raw)
     where = " ".join(x for x in m.groups() if x).strip() if m else ""
     text = raw[m.end():] if m else re.sub(r"^\s*(?:#+\s+|>\s*|[-*+]\s+(?:\[.\]\s+)?|\d+[.)]\s+)*", "", raw)

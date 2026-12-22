@@ -232,15 +232,18 @@ def lag(shown: list[list], heard: list[tuple]) -> float:
     return min(good, key=lambda d: abs(d - USUAL_LAG))
 
 
-def voices_to_names(voices: list[list], shown: list[list]) -> dict[int, str]:
+def voices_to_names(voices: list[list], shown: list[list], watched: list[tuple] = ()) -> dict[int, str]:
     """Which person each voice is, for the times when the window showed nobody. Several voices may be one person (a
-    headset, then the loudspeaker); one voice is never two people."""
+    headset, then the loudspeaker); one voice is never two people. watched: when the window was seen. A voice that was
+    heard longer while the window was seen and did not show this person than while it did is not theirs alone."""
     out = {}
     for v in {s[2] for s in voices}:
         mine = _union((a, b) for a, b, w in voices if w == v)
         by = {n: _shared(mine, _union((a, b) for a, b, m in shown if m == n)) for n in {s[2] for s in shown}}
         best = max(by, key=lambda n: by[n], default="")
-        if best and by[best] >= max(SAME_S, SAME * sum(by.values()), SAME_PART * sum(b - a for a, b in mine)):
+        theirs = _union((a, b) for a, b, m in shown if m == best)
+        without = _shared(mine, [p for s, e in watched for p in _without(s, e, theirs)])
+        if best and by[best] >= max(SAME_S, SAME * sum(by.values()), SAME_PART * sum(b - a for a, b in mine), without):
             out[v] = best
     return out
 
@@ -257,7 +260,7 @@ def label(segs: list[dict], lines: list[dict], voices: list[list], owner: str) -
     shown = [[a - late, b - late, n] for a, b, n in shown]
     if alone(lines, shown, heard, voices, late):
         return [{"who": shown[0][2], "start": s["start"], "end": s["end"], "text": s["text"]} for s in segs]
-    known = voices_to_names(voices, shown)
+    known = voices_to_names(voices, shown, _union((e["at"] - late, min(after["at"], e["at"] + HOLDS_S) - late) for e, after in zip(lines, lines[1:]) if not e["blind"]))
     # Where the window showed nobody, a voice that was named elsewhere speaks for itself. A voice without a name stays
     # apart from the named people as "Speaker 1", if it is one of those that clearly took part.
     lit = _union((a, b) for a, b, _ in shown)

@@ -321,6 +321,11 @@ if [[ -n $SETTINGS ]]; then say "Done"; exit 0; fi
 mkdir -p ~/Library/"Application Support"/Righthand
 git rev-parse HEAD > ~/Library/"Application Support"/Righthand/installed 2>/dev/null || rm -f ~/Library/"Application Support"/Righthand/installed
 # the `righthand` command (doctor, ask, todos ...), unless something else of that name is there already
+# Other agents start this one (docs/COMPUTER-USE.md). A copy on the inner disk: an app that starts a program from another
+# disk makes macOS ask about that disk.
+mkdir -p ~/Library/Application\ Support/Righthand ~/.local/bin
+cp agent/computer_mcp.py ~/Library/Application\ Support/Righthand/righthand-mcp && chmod 755 ~/Library/Application\ Support/Righthand/righthand-mcp
+if [[ ! -e ~/.local/bin/righthand-mcp || -L ~/.local/bin/righthand-mcp ]]; then ln -sf ~/Library/Application\ Support/Righthand/righthand-mcp ~/.local/bin/righthand-mcp; fi
 if [[ ! -e ~/.local/bin/righthand || -L ~/.local/bin/righthand ]]; then mkdir -p ~/.local/bin && ln -sf "$PWD/bin/righthand" ~/.local/bin/righthand; fi
 print
 say "Righthand is installed. Look for its icon in the menu bar."

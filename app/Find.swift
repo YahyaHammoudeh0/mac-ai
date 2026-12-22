@@ -158,7 +158,7 @@ extension AssistantModel {
             onClose?()
             Main.delegate.meetings.show(note: f.note, at: f.line < 0 ? nil : Spot(line: f.line, words: f.marks))
         case "conversation":
-            guard let c = Conversations.all.first(where: { $0.id.uuidString == f.conversation }) else { find.trouble = "That conversation is no longer kept."; return }
+            guard let c = Conversations.all.first(where: { $0.id.uuidString == f.conversation }) else { find.clear(); find.trouble = "That conversation is no longer kept."; return }
             resume(c); find.clear()
             let asks = c.turns.indices.filter { c.turns[$0].role == "user" }
             if let n = f.turn, asks.indices.contains(n) {   // the question the words were found at, and its answer

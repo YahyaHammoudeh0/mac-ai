@@ -21,6 +21,12 @@ person's project: expect an answer within a week or so, not within hours.
   needs a key.
 - The service that moves the mouse and types (inside Righthand.app, port 8756) needs a secret kept in
   `~/.config/righthand/hands-token`, readable only by your account.
+- Another agent (Claude Code, Cursor, any MCP client: `righthand mcp`) sees and works the Mac only after your yes, on a card
+  that Righthand's own mouse cannot press. Esc ends it, and what sends, pays or deletes is asked each time. The rules, and
+  what they do not protect from, are in [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md). The screen's tools have the same door
+  when they are called directly, and are not open to other devices.
+- A picture that the model is to look at is read only from the folder where Righthand puts its own screenshots, whatever a
+  page, a mail or a note may say.
 - The assistant's own service (port 8753) trusts programs on this Mac and has no secret. Any program already
   running as you can therefore ask Righthand to act. That is the same trust such a program already has over your
   files.
@@ -35,6 +41,21 @@ person's project: expect an answer within a week or so, not within hours.
   which has Claude Code's web search and nothing else: it cannot open an address. Righthand never reads or stores the sign-in. Claude Code loads
   none of your own settings; Codex still reads your `~/.codex/AGENTS.md`, which then goes to OpenAI as it does
   whenever you use Codex.
+- While a call is recorded, Righthand looks at that call's window for who is talking (Settings > Meetings turns it off): of a
+  browser only at a window whose title is that of a call. Pictures are looked at in memory and dropped; names and times are
+  kept beside the sound. The names are typed by strangers, so they are cleaned before they go into a note or to a model.
+- While you have subtitles on, Righthand hears everything your Mac plays. The sound and the words stay in memory on this
+  Mac, are never logged, and are dropped as soon as they have been shown. Translation goes only to a model that runs on this
+  Mac, never to a cloud model, and the assistant can turn subtitles on and off but is not told what they say. Any program
+  running as you can read the current lines from the speech service, as it can a call's captions.
+- After a dictation, Righthand reads the place in the field where it typed, for up to a minute, to notice a name you
+  correct (at most 16 characters past it, and only once that text has changed). It never reads password fields. The
+  dictated text goes only to the speech service on this Mac and is not logged. Settings > Dictation turns it off. The words
+  themselves are in `~/.config/righthand/hotwords.txt`. They can only be changed from this Mac, and if the model wants to add
+  one you did not ask for, you see it first.
+- With your permission Righthand reads your calendar (titles, times, names of those invited) and changes nothing in it. The
+  card before a call is made on this Mac and kept out of screen sharing. When you ask about your day or your next call,
+  those entries go to the model you chose, like everything else it looks up.
 - The installer fetches its tools by version, and checks the model server's file against a known checksum.
   Models come from Hugging Face by name, without a pinned revision.
 
@@ -58,7 +79,22 @@ person's project: expect an answer within a week or so, not within hours.
   addresses, long numbers and keys are refused, but a private name in a short question is not caught.
 - Check for Updates fetches and builds whatever is on the branch this copy was cloned from. It trusts that repository
   as `git pull` does.
-- A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check.
+- A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check; except the tools for
+  the screen, which ask you first.
+- The search index (`~/Library/Caches/righthand/find.sqlite`) holds a copy of the text of your notes, meetings and kept
+  conversations. Only your account can read it, it answers programs on this Mac only, not your other devices, and what you
+  delete is taken out of it the next time the island opens, or within ten minutes. With a cloud model, the places it finds to
+  answer a question, earlier conversations included, go to that service.
+- A routine runs with nobody watching, so it is only given tools that look things up; a note or page it reads cannot give it
+  others. With a paid model, what it reads is sent to that company at every run. It can still be talked into a wrong answer,
+  or into a web lookup with a short private phrase in it. Setting one up when your own words did not speak of a time or a
+  reminder needs your yes.
+- `people_about` gives the model names, to-dos, decisions and summaries from the meeting notes; with a cloud model they are
+  sent there, as other lookups in the notes are. Who is who is changed from this Mac only, and kept in
+  `~/.config/righthand/people.json`, readable only by your account.
+- Writing a meeting up again sends its transcript to the model that writes the notes, and a follow-up draft sends that model
+  the note and some lines of the transcript. With a cloud model for everything, that is the cloud service. Drafts are only
+  shown and copied, never sent. Earlier versions of a note stay in the meeting's folder until you delete it.
 - With Claude or another cloud model, what you ask, what is on your screen when you ask, and what Righthand looks up
   to answer go to that service.
 - An Android phone set up as a device of yours (optional, by hand) listens on all of the phone's addresses,

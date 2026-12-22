@@ -11,6 +11,7 @@ import base64
 import json
 import re
 import threading
+import time
 
 import core
 
@@ -18,6 +19,8 @@ SEE, WORK = 1, 2
 MOST_STEPS = 12
 MARKS = ("point", "circle", "box", "arrow", "note", "trace", "clear")  # drawn over the screen; they change nothing
 _one_at_a_time = threading.Lock()
+_picture = {"of": "", "rect": None}  # whose picture the positions @x,y belong to
+_left: dict[str, float] = {}  # agent -> when it said that it is finished, or that nobody waits for it any more
 
 
 class No(Exception):
@@ -26,8 +29,7 @@ class No(Exception):
 
 def _app(do: str, who: dict, **more) -> None:
     """Ask the app; returns if the answer is yes. He may take most of a minute."""
-    import sys
-    gui = sys.modules.get("righthand_tools_gui")
+    gui = _gui()
     if gui is None:
         raise No("Righthand cannot work the screen on this computer.")
     try:
@@ -60,18 +62,39 @@ def _answer(text: str, error: bool = False) -> dict:
 
 def _steps(v) -> list[str]:
     steps = [v] if isinstance(v, str) else v if isinstance(v, list) else []
-    return [re.sub(r"^>\s*", "", str(s).strip()) for s in steps if str(s).strip()]  # some write them as the island's action lines
+    out = []
+    for s in steps:
+        s = re.sub(r"^\s*>?\s*", "", str(s))  # some write them as the island's action lines
+        out.append(re.sub(r"\r\n?|\n", r"\\n", s).strip(" \t") if re.match(r"(type|write)\b", s, re.I) else s.strip())  # a line end that is typed is a Return
+    return [s for s in out if s.strip()]
+
+
+def _gui():
+    import sys
+    return sys.modules.get("righthand_tools_gui")
 
 
 def look(who: dict, body: dict) -> dict:
     _app("begin", who, level=SEE, why=str(body.get("why") or ""))
     how = body.get("how")
-    out = _tool("gui_read") if how == "text" else _tool("gui_look") if how == "picture" else _tool("gui_observe")
+    out = _tool("gui_read") if how == "text" else _tool("gui_look") if how == "picture" else _tool("gui_see", app=str(body.get("app") or "")) if how == "controls" else _tool("gui_observe")
+    _picture.update(of=who["id"] if core.IMAGE_MARK.search(out) else "", rect=getattr(_gui(), "RECT", {}).get("shown"))
+    _app("check", who)  # Esc while it looked: then what it saw is not passed on
     return _answer(out, out.startswith("error:"))
 
 
+def _do(who: dict, step: str) -> str:
+    """One step. The app is told whose it is, so that Esc ends it also in the middle."""
+    gui = _gui()
+    gui.GUEST["id"] = who["id"]
+    try:
+        return _tool("ui_step", step=step)
+    finally:
+        gui.GUEST["id"] = ""
+
+
 def act(who: dict, body: dict) -> dict:
-    steps = _steps(body.get("steps"))
+    began, steps = time.monotonic(), _steps(body.get("steps"))
     if not steps:
         raise No("Give the steps to do, for example [\"open Notes\", \"key cmd+n\", \"type Hello\"].")
     if len(steps) > MOST_STEPS:
@@ -79,21 +102,34 @@ def act(who: dict, body: dict) -> dict:
     _app("begin", who, level=WORK, why=str(body.get("why") or ""))
     done: list[str] = []
 
+    def still() -> None:
+        """He has not stopped it, and the agent has not gone or called it off."""
+        if _left.get(who["id"], 0) > began:
+            raise No("The agent called this off.")
+        _app("check", who)
+
     def so_far(why: str) -> dict:
         return _answer(f"{why} Done before that: {' '.join(done) or 'nothing'}", True)
 
     for n, step in enumerate(steps, 1):
         try:
-            _app("check", who)
-            risk = _tool("gui_risky", step=step)
+            still()
+            if re.search(r"(^|\s)@\s*\d", step) and (_picture["of"] != who["id"] or _picture["rect"] != getattr(_gui(), "RECT", {}).get("shown")):
+                raise No("Positions belong to a picture, and the last one was not taken by you. Look with how=picture first.")
+            risk = _tool("gui_risky", step=step, strict=True)
             if risk:
                 _app("review", who, step=step, why=risk)
+                still()
         except No as e:
             return so_far(f"Stopped before step {n} ({step}). {e}")
-        out = _tool("ui_step", step=step)
+        out = _do(who, step)
         if out.startswith("error:"):
             return so_far(f"Step {n} ({step}) did not work: {out[6:].strip()}.")
         done.append(out)
+    try:
+        still()
+    except No as e:
+        return so_far(f"Stopped. {e}")
     return _answer(" ".join(done) + " " + _tool("ui_after"))
 
 
@@ -107,6 +143,7 @@ def show(who: dict, body: dict) -> dict:
 
 
 def done(who: dict, body: dict) -> dict:
+    _left[who["id"]] = time.monotonic()
     _app("end", who)
     return _answer("Righthand has told the person that you are finished with the Mac.")
 
@@ -136,11 +173,7 @@ def tool(name: str, args: dict) -> str:
     if name == "ui":
         body.update(do="act", steps=args.get("do"))
     elif name == "gui_see":
-        try:
-            _app("begin", _who(body), level=SEE)
-        except No as e:
-            return f"error: {e}"
-        return core.call_tool(name, args)
+        body.update(do="look", how="controls", app=str(args.get("app") or ""))
     else:
         body.update(do="look", how={"gui_read": "text", "gui_look": "picture"}.get(name))
     out = handle(body)

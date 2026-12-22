@@ -419,6 +419,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/tool":
                 if self._remote_ip() is not None and getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "memory":
                     return self._json(403, {"error": "what Righthand remembers is changed on the Mac itself"})
+                if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "internal":  # parts of others, without their checks
+                    return self._json(403, {"error": "this is not a tool to be called by itself"})
                 if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "gui":  # the screen: only as a guest, whom he has let in
                     if self._remote_ip() is not None:
                         return self._json(403, {"error": "the screen is seen and worked from the Mac itself only"})

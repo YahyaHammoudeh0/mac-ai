@@ -236,7 +236,8 @@ final class Hands {
             }
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("POST", "/menu"):
-            do { try menu(app: args["app"] as? String ?? "", path: args["path"] as? String ?? ""); json(c, 200, ["ok": true]) }
+            do { try menu(app: args["app"] as? String ?? "", path: args["path"] as? String ?? "", inFull: args["in_full"] as? String ?? "",
+                          guest: args["guest"] as? String ?? ""); json(c, 200, ["ok": true]) }
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("GET", "/dialog"):  // a macOS permission or password dialog on screen, in front or not
             json(c, 200, systemDialog())
@@ -259,11 +260,14 @@ final class Hands {
             if items.isEmpty, args["clear"] as? Bool == true { overlay.clear() }
             else { overlay.show(items, seconds: (args["seconds"] as? NSNumber)?.doubleValue ?? 8, clearFirst: args["clear"] as? Bool == true) }
             json(c, 200, ["ok": true, "shown": items.count])
+        case ("POST", "/yield"):  // before a step that does not go through here (opening an app, a click inside a page)
+            do { try yieldToUser(); try stillWelcome(args["guest"] as? String ?? ""); json(c, 200, ["ok": true]) }
+            catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("POST", "/guest"):  // another agent asks to see or work this Mac: he decides (Guests.swift)
             Guests.shared.handle(args) { self.json(c, 200, $0) }
         case ("POST", "/input"):
             do {
-                let n = try input(args["actions"] as? [[String: Any]] ?? [])
+                let n = try input(args["actions"] as? [[String: Any]] ?? [], guest: args["guest"] as? String ?? "")
                 json(c, 200, ["ok": true, "done": n])
             } catch let e as HandsError { json(c, e.code, ["error": e.message])
             } catch { json(c, 500, ["error": "\(error)"]) }
@@ -571,8 +575,12 @@ final class Hands {
                 "described": described.contains(app.processIdentifier), "matches": exactHits.count, "picked": picked]
     }
 
-    private func menu(app name: String, path: String) throws {
+    /// `inFull`: an item that these words fit has to be named in full, not by its beginning: "Mov" for "Move to Trash" would
+    /// get past the question that such a step brings up.
+    private func menu(app name: String, path: String, inFull: String = "", guest: String = "") throws {
         try trusted()
+        try yieldToUser()
+        try stillWelcome(guest)
         let app = try running(name)
         let parts = path.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard !parts.isEmpty else { throw HandsError(code: 400, message: "path must look like 'File > New Note'") }
@@ -590,6 +598,13 @@ final class Hands {
                 if i > 0 { post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true)); post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false)) }
                 throw HandsError(code: 404, message: "no menu item '\(part)'. Items here: \(have)")
             }
+            let title = text(item, kAXTitleAttribute)
+            if !inFull.isEmpty, title.lowercased() != want, title.range(of: inFull, options: [.regularExpression, .caseInsensitive]) != nil,
+               part.range(of: inFull, options: [.regularExpression, .caseInsensitive]) == nil {
+                if i > 0 { post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true)); post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false)) }
+                throw HandsError(code: 409, message: "nothing was chosen: that item is called '\(title)'. If it is what is wanted, write its name in full")
+            }
+            try stillWelcome(guest)
             if i == parts.count - 1, attr(item, kAXEnabledAttribute) as? Bool == false {
                 throw HandsError(code: 409, message: "'\(part)' is greyed out right now.")
             }
@@ -622,7 +637,12 @@ final class Hands {
         return CGPoint(x: b.minX + x / 1000 * b.width, y: b.minY + y / 1000 * b.height)
     }
 
-    private func input(_ actions: [[String: Any]]) throws -> Int {
+    /// The step of another agent (Guests.swift): once he has pressed Esc, not one more letter of it.
+    private func stillWelcome(_ guest: String) throws {
+        if !guest.isEmpty, !Guests.isWelcome(guest) { throw HandsError(code: 409, message: "the person at the Mac stopped this") }
+    }
+
+    private func input(_ actions: [[String: Any]], guest: String = "") throws -> Int {
         guard AXIsProcessTrusted() else {
             throw HandsError(code: 403, message: "Righthand is not allowed to control the Mac. In System Settings > Privacy & Security > "
                              + "Accessibility, turn on Righthand.")
@@ -632,6 +652,7 @@ final class Hands {
         var done = 0
         for a in actions.prefix(12) {
             try yieldToUser()
+            try stillWelcome(guest)
             switch (a["do"] as? String ?? "").lowercased() {
             case "click":
                 let p = try point(a)
@@ -697,6 +718,7 @@ final class Hands {
                     e?.flags = flags
                     post(e)
                     last = q
+                    if !guest.isEmpty, !Guests.isWelcome(guest) { break }  // the button comes up below
                     usleep(UInt32(seconds / Double(steps) * 1_000_000))
                 }
                 usleep(25_000)  // the app must see the pointer at rest at the end before the button comes up
@@ -705,6 +727,8 @@ final class Hands {
                 post(upEvent)
             case "type":
                 for ch in a["text"] as? String ?? "" {
+                    try stillWelcome(guest)
+                    if !guest.isEmpty { try yieldToUser() }  // or its letters land where he has just clicked
                     if ch == "\n" { key(36, []) } else {
                         let u = Array(String(ch).utf16)
                         for d in [true, false] {
@@ -718,6 +742,7 @@ final class Hands {
                 }
             case "key":
                 for chord in (a["keys"] as? String ?? "").lowercased().split(separator: " ") {
+                    try stillWelcome(guest)
                     var flags: CGEventFlags = []
                     var code: CGKeyCode?
                     for part in chord.split(separator: "+").map(String.init) {
@@ -737,6 +762,7 @@ final class Hands {
                 post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
             case "wait":
                 usleep(UInt32(max(0.05, min((a["seconds"] as? NSNumber)?.doubleValue ?? 1, 10)) * 1_000_000))
+                try stillWelcome(guest)
             default:
                 throw HandsError(code: 400, message: "unknown action '\(a["do"] ?? "")' (after \(done) done)")
             }

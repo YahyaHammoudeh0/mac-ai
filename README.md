@@ -95,7 +95,8 @@ again where macOS needs that. Righthand cannot work without them:
 |---|---|
 | Microphone | Dictation and meeting notes |
 | Accessibility | The dictation key; clicking and typing for you |
-| Screen & System Audio Recording | Seeing your screen when you ask; hearing the other side of calls |
+| Screen & System Audio Recording | Seeing your screen when you ask; hearing the other side of calls and seeing who talks in a call's window; hearing what your Mac plays while subtitles are on |
+| Calendars | Asked once, when you first say "brief me" or switch on the card before calls. Only read |
 | "Righthand wants to control ..." | Asked once per app, the first time it works in that app |
 
 **If something does not work**, run `righthand doctor` in Terminal (`~/.local/bin/righthand doctor` if it is not found).
@@ -115,11 +116,20 @@ Remove it with `./uninstall.sh` (`--all` also deletes settings and downloaded mo
 | Type, speak or summon again while it works | Change what it is doing |
 | Move the mouse or type yourself | Its hands wait until you pause |
 | **↑** in the empty box | Bring back your last question |
+| **↓**, then **Return**, while a list shows | Open what was found |
 
 **With text selected**, the island offers to fix the writing, shorten, translate or explain it, and ⌘↩ puts the
 result in its place:
 
 <img src="docs/pictures/selection.png" width="620" alt="The island with text selected in Mail: buttons for Fix Writing, Shorten, Translate and Explain.">
+
+### Ask, find, remember
+
+**Find anything.** Type a word or two in the ask field and what Righthand already has appears under it at once: what
+was said in meetings, to-dos, your notes, earlier conversations, what it remembers, your projects' documentation. **↓**
+picks one and **Return** opens it at the place; with nothing picked, Return asks Righthand as always. It finds words by
+their beginning, forgives a wrong letter, and reads Arabic with or without its marks. No model is asked and nothing
+leaves your Mac. Or ask: "where did we talk about the export?"
 
 **Conversations last.** Close the island whenever you like: the last ones are offered when you open it again.
 (Settings > Ask Righthand turns that off or clears them.)
@@ -127,32 +137,97 @@ result in its place:
 **It remembers what you tell it to**: "remember that Tom runs the design team". The list is in Settings > You, to
 read, add to and delete from.
 
+**It looks things up and knows your day.** With Ask Righthand on a Claude subscription, ask "what's the latest version
+of Blender?" and it answers in about ten seconds with its sources, without touching your browser. Only the question is
+sent. (Settings > Connections turns that off.) Say "brief me" and it reads your calendar, reminders, to-dos from recent
+meetings and what waits on GitHub in one go, and says what it could not read.
+
+**Reminders and routines.** "Remind me in 20 minutes to call the bank" brings up a card in the notch at its time; it
+stays until you press Done or Later. "Every weekday at 9 brief me" or "every Thursday at 4 write what I got done this
+week" is a routine: Righthand looks it up by itself, and a small card opens the answer. A routine can only look things
+up and write. It cannot click, open or send. It runs on the model on your Mac, which is free, unless you choose the paid
+one, which uses some of your plan or key each time; there is a daily limit. It waits while a call is recorded, and what
+was missed while the Mac slept comes up once. See them all under Reminders and Routines… in the menu. (Apple's Reminders
+app is separate: name it if you want something there.)
+
+It can also draw on your screen without touching anything: ask "show me where the share button is" or "which of
+these are under 20?" and it rings, boxes or points arrows at things, with a few words beside them. The marks go
+when you click the thing, switch apps, or ask it to clear them.
+
+### Meetings and people
+
+**The notes say who said what.** While a call is recorded, Righthand looks at the call's window for the frame that Teams,
+Meet and others draw around whoever is speaking, and reads the name inside it. Names and times are kept, never a picture.
+Where the window does not show it, voices are told apart as Speaker 1, Speaker 2; click "Who is this?" beside one and the
+name goes everywhere in the note. On a Linux laptop, Teams for Linux can tell it (see
+[Other devices](docs/NOTES.md)). Settings > Meetings turns it off.
+
+**Before a call**, a small card comes out of the notch: who it is with, when you last spoke and what was decided then,
+what you promised them and what they promised you. It comes five minutes before a meeting in your calendar and again when
+a call starts; click it for the notes of the last one, or press Esc. It begins once you have said "brief me", or switch
+it on in Settings > Meetings. Where Righthand is not sure which meeting is meant, nothing comes. Or ask: "prepare me for
+the call with Tom".
+
+**Past meetings** (Meetings… in the menu, or `righthand meetings`) lists every call by day. Search finds words in the
+summaries and in what was said, and jumps to the first place. Click a line of the transcript to hear the call from
+there, at normal speed, 1.5x or 2x.
+
+<img src="docs/pictures/meetings.png" width="620" alt="The Meetings window: calls by day on the left; on the right a summary, action items, and a transcript playing from the line that was clicked.">
+
+**People** (the other tab of the Meetings window) lists everybody your notes name. For one person it shows your calls
+together, what you owe them, what they owe you and what was decided, each with a link to its meeting. Or ask: "what did I
+promise Tom?", "when did I last talk to Priya?". "Tom" and "Tom Berg" are taken for one person as long as there is no
+other Tom; Who Is Who joins two names or takes one apart, and your notes stay as they are. A to-do counts as a promise
+only where that is clear: from a call of just the two of you, or when it says who gets it.
+
 **To-dos from meetings** (in the menu, or on your phone's page) gathers the action items of your meeting notes. Tick
 one and it is ticked in its note. Ask "what did I promise this week?", or say "I've sent Tom the price list, tick
 that off".
 
 <img src="docs/pictures/todos.png" width="460" alt="The to-dos window: action items grouped by meeting, one ticked off.">
 
-**Past meetings** (Meetings… in the menu, or `righthand meetings`) lists every call by day. Search finds words in the
-summaries and in what was said, and jumps to the first place. Click a line of the transcript to hear the call from
-there, at normal speed, 1.5x or 2x. The other people on a call are told apart as Speaker 1, Speaker 2; click "Who is
-this?" beside one and the name goes everywhere in the note.
+**After the call**, Draft a Follow-up writes a short message to the people who were on it, in the language you spoke: what
+was decided and who does what. Or it makes the text of a GitHub issue from one action item. You change it and copy it;
+nothing is sent.
 
-<img src="docs/pictures/meetings.png" width="620" alt="The Meetings window: calls by day on the left; on the right a summary, action items, and a transcript playing from the line that was clicked.">
+**Write an old meeting up again.** Righthand gets better at notes, and the sound of old meetings is still there: Write Up
+Again in the Meetings window does one, or all older ones, with what it can do today. Half an hour of sound takes about a
+minute and a half on an M3 Max, in the background, and it waits while a call is recorded. What you ticked, the names you
+gave and the parts you wrote yourself are carried over, and one click brings the earlier version back.
 
-**It looks things up and knows your day.** With Ask Righthand on a Claude subscription, ask "what's the latest version
-of Blender?" and it answers in about ten seconds with its sources, without touching your browser. Only the question is
-sent. (Settings > Connections turns that off.) Say "brief me" and it reads your calendar, reminders, to-dos from recent
-meetings and what waits on GitHub in one go, and says what it could not read.
+### Dictation and subtitles
+
+**Dictation learns your words.** List names and terms in Settings > Dictation, with what they are often heard as, or tell
+Righthand "learn the word Kubernetes". Put a misheard name right by hand and it offers, once, to remember it. Say "new
+line", "new paragraph", "open quote … close quote", or "scratch that" to take back the last phrase; in Arabic سطر جديد،
+فقرة جديدة، افتح تنصيص، سكر تنصيص، امسح آخر جملة. "A new line of products" stays as it is. In code editors and terminals it
+writes without a capital at the start or a full stop at the end; choose the style for any app in Settings.
 
 **Dictated into the wrong place?** If you click elsewhere while speaking, the rest is not typed there but offered to
 copy, and your last ten dictations are in the menu until Righthand quits.
 
-It can also draw on your screen without touching anything: ask "show me where the share button is" or "which of
-these are under 20?" and it rings, boxes or points arrows at things, with a few words beside them. The marks go
-when you click the thing, switch apps, or ask it to clear them.
+**Subtitles for anything your Mac plays**: a video, a stream, a voice message, a call. Choose Subtitles in the menu, or
+say "subtitles in English". They show what is said, or that in English or Arabic, about a second after each phrase. Point
+at the strip to change the language or the size of the text, pull its ends to make it wider, drag it where you like.
+Everything happens on your Mac, whichever model Ask Righthand uses, and nothing heard is kept. Translating needs a model
+on your Mac; without one you get the words as they were said. The strip stays out of screenshots and shared screens
+unless you allow it in the same menu.
 
-Things to try: "go to my Downloads folder", "what does this error mean?", "reply to this politely" (with an email
+### Other agents on your Mac
+
+Claude Code, Cursor and any other program that speaks MCP can see and work your Mac through Righthand:
+
+```sh
+claude mcp add --scope user righthand -- ~/.local/bin/righthand-mcp
+```
+
+A card asks you before one sees or does anything. A label shows who is at work, **Esc** stops them, they wait while you use
+the mouse or keyboard, and what sends, pays or deletes is shown to you each time. The tools and the rules are written
+down in [docs/COMPUTER-USE.md](docs/COMPUTER-USE.md), for anyone who wants to build the same for another system.
+
+### Things to try
+
+"go to my Downloads folder", "what does this error mean?", "reply to this politely" (with an email
 open), "remind me tomorrow at 9 to call the bank", "draw a flowchart of start, process, end" (in Excalidraw),
 "show me where the share button is".
 
@@ -199,9 +274,10 @@ list names it should spell right.
 - **Claude is better at long tasks** than the local model. Asked to find a conversation inside another app, the
   local model went in circles; Claude Opus 5.5 handled requests of that kind, at about a cent a step. The
   cheaper Claude models have only had the four-task check above.
-- **Who said what** is new and often does not know: in the notes, the other people on a call are told apart by their
-  voices where that is clear, and otherwise stay "Others". With computer voices, two of six pairs were told apart and
-  four were taken for one person. Real calls have not been measured.
+- **Who said what** is new. Names from the call's window have been tested on imitations of Teams and Meet, not yet in a
+  real call: 80 to 95% of the speaking time got the right name, about 1% a wrong one, and the rest none. By voice alone,
+  with computer voices, all 66 pairs were told apart in five-minute calls. Three or more people on an ordinary phone line
+  are often mixed up. What is not clear stays "Others".
 - **Languages**: dictation and meetings are built for English and Arabic, mixed in one sentence. Other
   languages in Latin letters mostly work; text in Cyrillic, Chinese, Japanese, Korean, Thai or Devanagari is
   thrown away as noise (`FOREIGN_RE` in `asr/service.py`), so those languages do not work yet.

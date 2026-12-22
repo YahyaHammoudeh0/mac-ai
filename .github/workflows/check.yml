@@ -17,6 +17,7 @@ jobs:
           for t in tests/test_*.py; do echo "== $t"; /usr/bin/python3 "$t"; done
           /usr/bin/python3 -m compileall -q scripts bin
           swiftc -O -swift-version 5 -parse-as-library app/SpeakerFrame.swift tests/test_frames.swift -o /tmp/frames && /tmp/frames
+          swiftc -O -swift-version 5 -parse-as-library app/TypedText.swift tests/test_typed.swift -o /tmp/typed && /tmp/typed
       - name: Shell scripts parse
         run: for f in install.sh uninstall.sh app/build.sh scripts/signing.sh bin/righthand bin/righthand-reprocess; do zsh -n "$f"; done
       - name: Build the app

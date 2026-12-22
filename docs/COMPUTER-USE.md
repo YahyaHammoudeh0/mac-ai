@@ -7,11 +7,11 @@ want to build the same thing for another system. The interface is small on purpo
 ## Connect
 
 ```sh
-claude mcp add --scope user righthand -- ~/.local/bin/righthand mcp     # Claude Code
+claude mcp add --scope user righthand -- ~/.local/bin/righthand-mcp     # Claude Code
 ```
 
-For other apps: a server on standard input and output, with the command `righthand` and the argument `mcp`. The first
-time the agent wants to look or act, a card on your screen asks you. Settings > Connections > Other Agents turns all of
+For other apps: a server on standard input and output. Give the command in full, `/Users/<you>/.local/bin/righthand-mcp`:
+apps that are not started from Terminal do not know that folder. The first time the agent wants to look or act, a card on your screen asks you. Settings > Connections > Other Agents turns all of
 it off, and takes back an "Always".
 
 ## The four tools
@@ -36,7 +36,7 @@ scroll down 5         drag Report.pdf to Trash                      drag @200,30
 ```
 
 Things are called what they are called on screen. A position (`@x,y`, from 0 to 1000 across the last picture) is for what
-has no name. That is the main difference to working from screenshots: a name still fits after the window has moved, and
+has no name, and the person is asked each time. That is the main difference to working from screenshots: a name still fits after the window has moved, and
 a few words are read much faster than a picture.
 
 **Marks** are written the same way: `point Save: press this`, `box Total: this is off`, `arrow Save to Share: then this`,
@@ -52,7 +52,9 @@ These are the point of it. A server that copies the tools without them is not th
 3. **The person comes first.** While they use the mouse or keyboard, the agent waits. One key (Esc), pressed anywhere,
    stops it at once, and it has to ask again.
 4. **Ask again for what cannot be taken back.** A step that sends, pays or deletes is shown to the person each time, also
-   for an agent that is always allowed.
+   for an agent that is always allowed. It is judged by what the thing is called on screen, not by what the agent calls it:
+   if "click order" would press "Place order and pay", nothing is pressed, and the agent is told to name it. Return, a click
+   on a mere position, and whatever else is not clearly harmless are asked about too.
 5. **Say what happened.** Steps run in order and stop at the first that does not work. The answer says what was done
    before that and what is in front now, and a refusal is an answer, not an error to work around.
 6. **One at a time.** Two agents, or an agent and Righthand itself, never share the mouse.
@@ -61,9 +63,12 @@ These are the point of it. A server that copies the tools without them is not th
 
 ## What it does not protect from
 
+Which words send, pay or delete is a list, in English, Arabic and parts of eight other languages: a button with an unusual
+word can be missed. Showing something (`show`) may move the pointer to find a place on a web page. Fields for passwords,
+codes and cards are left out of what `look` tells, but a picture shows what the screen shows.
+
 The name on the card is what the agent says of itself. A program running under your account could work the Mac without
-Righthand. What the agent sees goes to its own model, which may be in the cloud. Which steps "send, pay or delete" is
-told from the words and keys involved, and can be missed. The rules are for agents that mean well and may be mistaken, or
+Righthand. What the agent sees goes to its own model, which may be in the cloud. The rules are for agents that mean well and may be mistaken, or
 may be talked into something by a page they read.
 
 ## For builders

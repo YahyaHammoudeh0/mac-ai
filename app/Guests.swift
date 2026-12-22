@@ -30,15 +30,24 @@ final class Guests: ObservableObject {
     private var session: Session?
     @Published private(set) var card: Card?
     @Published private(set) var atWork = ""  // the name on the label; "" when nobody is at work
-    private var stopped: [String: Date] = [:]
+    private var stopped: [String: Date] = [:], askAgain = Set<String>()  // names he stopped: "Always" does not count until he says yes again
     private var hide: DispatchWorkItem?, giveUp: DispatchWorkItem?
-    private var panel: GuestPanel?, esc: Any?
+    private var panel: GuestPanel?, esc: [Any] = []
+    var onRest: () -> Void = {}
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var welcome = ""  // the agent that may act this moment, for the thread that moves the mouse
+    static func isWelcome(_ id: String) -> Bool { lock.withLock { welcome == id } }
 
     /// Righthand's own assistant is at work: then nobody else is.
     var ownAssistantBusy: () -> Bool = { false }
     var active: Bool { !atWork.isEmpty }
 
     static var allowed: Bool { get { Pref.d.object(forKey: "guests") as? Bool ?? true } set { Pref.d.set(newValue, forKey: "guests") } }
+    /// Taken back in Settings: at once, also from one that is at work.
+    func forget(_ name: String?) {
+        if let name { Self.always[name] = nil }
+        if name == nil || session?.name == name { stop() }
+    }
     static var always: [String: Int] { get { Pref.d.dictionary(forKey: "guestsAlways") as? [String: Int] ?? [:] } set { Pref.d.set(newValue, forKey: "guestsAlways") } }
 
     // MARK: what the agent service asks (Hands, POST /guest). The answer may take as long as he does.
@@ -59,12 +68,13 @@ final class Guests: ObservableObject {
                     return no("The person at the Mac has just stopped you. Do not go on by yourself: tell them where you are and ask.")
                 }
                 if self.session?.id != id || Date().timeIntervalSince(self.session!.at) > 600 { self.session = Session(id: id, name: name) }
-                let may = max(self.session?.may?.rawValue ?? 0, Self.always[name] ?? 0)
+                let may = max(self.session?.may?.rawValue ?? 0, self.askAgain.contains(name) ? 0 : Self.always[name] ?? 0)
                 if may >= level.rawValue { self.begin(level); return reply(yes) }
                 guard self.card == nil else { return no("Righthand is already asking the person at the Mac something.") }
                 self.show(Card(name: name, from: from, level: level, why: Self.clean(a["why"] as? String, "", 200)) { answer in
                     switch answer {
                     case .yes, .always:
+                        self.askAgain.remove(name)
                         if answer == .always { Self.always[name] = level.rawValue }
                         guard self.session?.id == id else { return no("Another agent has come first.") }
                         self.begin(level); reply(yes)
@@ -73,17 +83,19 @@ final class Guests: ObservableObject {
                     }
                 })
             case "check":
+                if self.ownAssistantBusy() { return no("Righthand itself has begun to work on the Mac. Nothing more was done. Try again in a moment.") }
                 if self.session?.id == id, self.session?.may != nil { self.session?.at = Date(); self.begin(nil); reply(yes) }
                 else { no("The person at the Mac stopped you with Esc. Nothing more was done. Tell them where you are and ask how to go on.") }
             case "review":
                 guard self.session?.id == id, self.session?.may == .work else { return no("You are not allowed to work on this Mac now.") }
                 guard self.card == nil else { return no("Righthand is already asking the person at the Mac something.") }
-                self.show(Card(name: name, from: from, level: .work, step: Self.clean(a["step"] as? String, "", 300), why: Self.clean(a["why"] as? String, "", 200)) { answer in
-                    if answer == .yes, self.session?.id == id { reply(yes) }
+                self.hide?.cancel()  // the label and Esc stay for as long as it asks
+                self.show(Card(name: name, from: from, level: .work, step: Self.clean(a["step"] as? String, "", 20_000), why: Self.clean(a["why"] as? String, "", 200)) { answer in
+                    if answer == .yes, self.session?.id == id { self.begin(nil); reply(yes) }
                     else { no(answer == .nobody ? "Nobody answered the question on the Mac's screen, so this was not done." : "The person at the Mac did not allow this step, so it was not done.") }
                 })
             case "end":
-                if self.session?.id == id { self.rest() }
+                if self.session?.id == id { if let c = self.card { self.done(c, .no) }; self.rest() }
                 reply(yes)
             default: no("unknown request")
             }
@@ -93,12 +105,14 @@ final class Guests: ObservableObject {
     private func begin(_ level: Level?) {
         if let level, (session?.may?.rawValue ?? 0) < level.rawValue { session?.may = level }
         session?.at = Date()
+        let id = session?.may == .work ? session?.id ?? "" : ""
+        Self.lock.withLock { Self.welcome = id }
         if atWork != session?.name ?? "" { atWork = session?.name ?? "" }
-        if esc == nil {
-            esc = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                guard e.keyCode == 53, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { return }  // not the agent's own Esc
-                self?.stop()
-            }
+        if esc.isEmpty {
+            let his: (NSEvent) -> Bool = { $0.keyCode == 53 && $0.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG }  // not the agent's own Esc
+            // everywhere, and in Righthand's own windows, which the first does not see
+            esc = [NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in if his(e) { self?.stop() } } as Any,
+                   NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in if his(e) { self?.stop() }; return e } as Any]
         }
         place()
         hide?.cancel()
@@ -110,15 +124,18 @@ final class Guests: ObservableObject {
     /// Not at work any more. What he allowed still holds for a while.
     private func rest() {
         hide?.cancel(); hide = nil
-        if let esc { NSEvent.removeMonitor(esc) }
-        esc = nil
+        Self.lock.withLock { Self.welcome = "" }
+        esc.forEach(NSEvent.removeMonitor)
+        esc = []
+        onRest()
         atWork = ""
         place()
     }
 
     /// He pressed Esc (or Stop): whatever it was allowed is over, and a question on screen is answered with no.
     func stop() {
-        if let s = session { stopped[s.id] = Date(); log("guests: \(s.name) stopped by him") }
+        Self.lock.withLock { Self.welcome = "" }
+        if let s = session { stopped[s.id] = Date(); askAgain.insert(s.name); log("guests: \(s.name) stopped by him") }
         session = nil
         if let c = card { done(c, .no) }
         rest()
@@ -147,7 +164,7 @@ final class Guests: ObservableObject {
     private func place() {
         guard card != nil || active else { panel?.orderOut(nil); return }
         if panel == nil { panel = GuestPanel(self) }
-        DispatchQueue.main.async { self.panel?.fit() }
+        DispatchQueue.main.async { if self.card != nil || self.active { self.panel?.fit() } }
     }
 
     private static func clean(_ s: String?, _ otherwise: String = "An agent", _ most: Int = 40) -> String {
@@ -215,8 +232,12 @@ struct GuestView: View {
                     if !c.why.isEmpty { Text("“\(c.why)”").font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).padding(.top, 2) }
                     if !c.from.isEmpty { Text("Asked from \(c.from)").font(.system(size: 11)).foregroundStyle(.secondary) }
                 } else {
-                    Text(c.step).font(.system(size: 13, design: .monospaced)).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-                        .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                    // all of it, or he would allow what he has not read
+                    let words = Text(c.step).font(.system(size: 13, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
+                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    Group { if c.step.count > 260 { ScrollView { words }.frame(height: 170).scrollIndicators(.visible) } else { words } }
+                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+                    if c.step.count > 260 { Text("\(c.step.count) letters. Scroll to read all of it.").font(.system(size: 12)).foregroundStyle(.yellow) }
                     if !c.why.isEmpty { Text(c.why).font(.system(size: 12)).foregroundStyle(.secondary) }
                 }
             }
@@ -239,7 +260,7 @@ struct GuestSettings: View {
     @AppStorage("guests") private var allowed = true
     @State private var always = Guests.always
     @State private var copied = false
-    private let command = "claude mcp add --scope user righthand -- ~/.local/bin/righthand mcp"
+    private let command = "claude mcp add --scope user righthand -- ~/.local/bin/righthand-mcp"
 
     var body: some View {
         Section("Other Agents") {
@@ -256,11 +277,11 @@ struct GuestSettings: View {
                     }
                 } label: {
                     Text("Connect Claude Code")
-                    Text("Paste it in Terminal once. For other apps, the command of the MCP server is “righthand mcp”.")
+                    Text("Paste it in Terminal once. For other apps, the command of the MCP server is \(NSHomeDirectory())/.local/bin/righthand-mcp.").textSelection(.enabled)
                 }
                 ForEach(always.keys.sorted(), id: \.self) { name in
                     LabeledContent {
-                        Button("Ask Again") { Guests.always[name] = nil; always = Guests.always }
+                        Button("Ask Again") { Guests.shared.forget(name); always = Guests.always }
                     } label: {
                         Text(name)
                         Text(always[name] == Guests.Level.see.rawValue ? "May always see your screen" : "May always use your Mac")
@@ -269,5 +290,6 @@ struct GuestSettings: View {
             }
         }
         .onAppear { always = Guests.always }
+        .onChange(of: allowed) { _, now in if !now { Guests.shared.forget(nil) } }
     }
 }
