@@ -199,10 +199,9 @@ list names it should spell right.
 - **Claude is better at long tasks** than the local model. Asked to find a conversation inside another app, the
   local model went in circles; Claude Opus 5.5 handled requests of that kind, at about a cent a step. The
   cheaper Claude models have only had the four-task check above.
-- **Who said what**: in the notes, the other people on a call are told apart by their voices, and named only when the
-  conversation makes it clear. On made-up calls, 0.4% of words went to the wrong person with two voices and 5% with
-  three; with four, a quarter was left as "Others". Real calls have not been measured. Two similar voices can be taken
-  for one.
+- **Who said what** is new and often does not know: in the notes, the other people on a call are told apart by their
+  voices where that is clear, and otherwise stay "Others". With computer voices, two of six pairs were told apart and
+  four were taken for one person. Real calls have not been measured.
 - **Languages**: dictation and meetings are built for English and Arabic, mixed in one sentence. Other
   languages in Latin letters mostly work; text in Cyrillic, Chinese, Japanese, Korean, Thai or Devanagari is
   thrown away as noise (`FOREIGN_RE` in `asr/service.py`), so those languages do not work yet.
