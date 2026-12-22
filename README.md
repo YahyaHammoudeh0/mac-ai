@@ -71,6 +71,12 @@ been spent since Righthand started.
 ## Install
 
 ```sh
+curl -fsSL https://righthand.up.railway.app/get.sh | zsh
+```
+
+That fetches the newest version, checks its signature, puts it in `~/Righthand` and starts the installer. Or by hand:
+
+```sh
 git clone https://github.com/YahyaHammoudeh0/righthand.git
 cd righthand
 ./install.sh

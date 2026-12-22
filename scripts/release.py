@@ -12,9 +12,10 @@ The files go to ~/Library/Application Support/Righthand/release, which any web s
     latest.json, latest.json.sig   the newest version, what it brings, and the signature
     righthand-<number>.bundle      the version itself (a git bundle, about 4 MB); the last three are kept
     get.sh                         a first install:  curl -fsSL <address>/get.sh | zsh
+    index.html, _headers           a page that says so, for whoever opens the address; what servers may keep a copy of
 
 How they get there is one command in ~/.config/righthand/release-put, run in that folder, for example
-    vercel deploy --prod --yes        or        rsync -a --delete ./ me@example.org:/var/www/righthand/
+    railway up --website --yes --ci        or        rsync -a --delete ./ me@example.org:/var/www/righthand/
 
 The key is ~/.config/righthand/release-key. Whoever has it can put out versions that every copy accepts: it belongs in no
 repository and on no server, and a second copy of it somewhere safe. Without it no copy can be updated any more.
@@ -98,6 +99,24 @@ cd "$to" && exec ./install.sh "$@" </dev/tty
 """
 
 
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Righthand</title>
+<style>:root{color-scheme:light dark}body{font:17px/1.55 -apple-system,system-ui,sans-serif;max-width:36rem;margin:14vh auto;padding:0 1.2rem}
+code{display:block;padding:.9rem 1rem;border-radius:.6rem;background:#8882;overflow-x:auto;font:15px ui-monospace,monospace}</style></head>
+<body><h1>Righthand</h1><p>A private assistant for the Mac's menu bar and notch. To install it, on a Mac with Apple silicon and macOS 15 or later, in Terminal:</p>
+<code>curl -fsSL __FROM__get.sh | zsh</code>
+<p>Copies that are installed find newer versions here: Settings &gt; General &gt; Check for Updates.</p><p><small>Newest: version __VERSION__, __DATE__</small></p></body></html>
+"""
+HEADERS = """/latest.json
+  Cache-Control: no-cache
+/latest.json.sig
+  Cache-Control: no-cache
+/get.sh
+  Cache-Control: no-cache
+  Content-Type: text/plain; charset=utf-8
+"""
+
+
 def published() -> dict:
     """The version made last on this Mac, or {}."""
     try:
@@ -170,6 +189,8 @@ def make(say: str = "", before: dict | None = None) -> dict:
                             ("__PROTO__", "=https" if at.startswith("https:") else "=http")):
             text = text.replace(mark, value)
         (OUT / "get.sh").write_text(text)
+        (OUT / "index.html").write_text(PAGE.replace("__FROM__", at).replace("__VERSION__", version[:7]).replace("__DATE__", note["date"]))
+        (OUT / "_headers").write_text(HEADERS)
     for old in sorted(OUT.glob("righthand-*.bundle"), key=lambda f: int(f.stem.split("-")[1]))[:-3]:
         old.unlink()
     print(f"Version {version[:7]} (number {number}), {note['size'] / 1e6:.1f} MB, signed, in {OUT}")
