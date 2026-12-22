@@ -19,6 +19,7 @@ hub  (default, on the Mac with the LLM), 127.0.0.1:8753. Other devices reach it 
   GET  /tools, /status, /nodes, /whoami
   GET  /todos[?days=30][&all=1]; POST /todos {"id", "state": done|dropped|open}    action items of the meeting notes
   GET  /memory; POST /memory {"remember"} or {"forget"}    what it was told to remember (from this Mac only)
+  GET  /model                                              which model is in use, and what the others need (this Mac only)
   GET  /preferences; POST /preferences {"audio_days"}      how long meeting sound is kept (from this Mac only)
   GET  /events?since=<unix time>                           finished meeting notes since then (for another system)
   GET  /node/install.sh, /node/files/<path>                installer for a node on another device
@@ -230,6 +231,17 @@ def preferences() -> dict:
     return {"audio_days": core.config().get("audio_days") or 0, "audio_bytes": size}
 
 
+def model_choice() -> tuple[int, dict]:
+    """Which model is in use and what the others need, for Settings > Model (scripts/model.py status; reading only).
+    A process of its own, as scripts/model.py is one of the installer's scripts and not part of this service."""
+    try:
+        p = subprocess.run([sys.executable, "-I", str(HERE.parent / "scripts" / "model.py"), "status"], capture_output=True, text=True, timeout=35)
+        return 200, json.loads(p.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        core.log(f"model status: {type(e).__name__}")
+        return 502, {"error": "Which model is in use could not be read. In Terminal, righthand doctor says more."}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -329,6 +341,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"facts": memory.facts()})
         if path == "/preferences" and self._remote_ip() is None:
             return self._json(200, preferences())
+        if path == "/model" and self._remote_ip() is None:
+            return self._json(*model_choice())
         if path == "/nodes":
             return self._json(200, [{"name": n, "label": d["label"], "online": d["online"], "tools": len(d["tools"])}
                                     for n, d in core.NODES.items()])
@@ -602,6 +616,7 @@ def node_watch() -> None:
 def main() -> None:
     if not HUB and not TOKEN:
         sys.exit("node role needs RIGHTHAND_AGENT_TOKEN")
+    core.keep_private()
     core.load_tools()
     if HUB:
         threading.Thread(target=node_watch, daemon=True).start()

@@ -65,6 +65,9 @@ final class AssistantModel: ObservableObject {
     @Published var paused = false          // he is using the mouse or keyboard: Righthand's hands wait until he pauses
     var onAct: (() -> Void)?               // give the keyboard back to his apps before an action runs
     var onReview: (() -> Void)?            // a step waits for his yes: the island takes the keyboard for the card
+    @Published var recent: [Conversation] = []  // what the empty island offers to go on with
+    private var conversation = Conversation()
+    private var kept = ""                  // the question as the conversation keeps it
     private var history: [[String: String]] = []
     private var task: Task<Void, Never>?
     var target: NSRunningApplication?      // the app he summoned from; answers are inserted there
@@ -78,6 +81,7 @@ final class AssistantModel: ObservableObject {
         task?.cancel(); task = nil
         question = ""; asked = ""; answer = ""; steps = []; pending = nil; phase = .idle; history = []; turns = 0; useContext = true
         allowAll = false; acting = false; failures = []; notice = nil
+        conversation = Conversation(); recent = Pref.keepConversations ? Array(Conversations.all.prefix(3)) : []
         target = NSWorkspace.shared.frontmostApplication
         if target?.processIdentifier == getpid() { target = nil }
         context = ScreenContext(app: target?.localizedName ?? "")
@@ -105,18 +109,43 @@ final class AssistantModel: ObservableObject {
         let did = steps.map { $0.label }.joined(separator: "; ")
         if pending != nil { decide(false) }
         task?.cancel(); task = nil
-        history += [["role": "user", "content": asked],
+        history += [["role": "user", "content": kept],
                     ["role": "assistant", "content": did.isEmpty ? "(He interrupted before anything was done.)"
                                                                   : "(He interrupted. Done up to then: \(did))"]]
         history = Array(history.suffix(12)); turns += 1
         acting = false; paused = false; phase = .idle
     }
 
+    /// Go on with an earlier conversation: its last question and answer are shown again, and what he asks next follows them.
+    func resume(_ c: Conversation) {
+        conversation = c
+        history = c.turns.suffix(12).map { ["role": $0.role, "content": $0.content] }
+        turns = c.turns.count / 2
+        question = ""; asked = c.question; answer = c.answer; steps = []; failures = []; notice = nil; phase = .done
+    }
+
+    private func remember(_ q: String) {
+        if conversation.turns.isEmpty { conversation.app = target?.localizedName ?? "" }
+        conversation.at = Date()
+        conversation.turns = Array((conversation.turns + [.init(role: "user", content: q), .init(role: "assistant", content: answer)]).suffix(24))
+        Conversations.save(conversation)
+    }
+
+    /// One of the buttons for a selection. The island shows the button's name, not the instruction behind it; and what
+    /// is kept of it names the text it was about, so that "shorter" still makes sense as the next thing he says.
+    func ask(about task: (label: String, symbol: String, ask: String)) {
+        let text = context.selected
+        ask(task.ask)
+        guard phase == .working else { return }
+        asked = task.label
+        kept = "\(task.label): \(text.count > 600 ? String(text.prefix(600)) + "…" : text)"
+    }
+
     func ask(_ text: String? = nil) {
         let q = (text ?? question).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, phase != .transcribing else { return }
         interrupt()  // typing or speaking while it works steers it
-        question = ""; asked = q; answer = ""; steps = []; pending = nil; phase = .working; acting = false
+        question = ""; asked = q; kept = q; answer = ""; steps = []; pending = nil; phase = .working; acting = false
         failures = []; notice = nil; paused = false
         allowAll = !Pref.askBeforeActing
         // "all": he allows each action. "risky": only what sends, posts, pays or deletes waits for him.
@@ -125,7 +154,7 @@ final class AssistantModel: ObservableObject {
                                    "max_steps": 24, "max_tokens": 900, "history": history]
         if useContext, !context.isEmpty { body["context"] = context.promptBrief }
         if useContext { body["look"] = true }  // it starts with a screenshot of what he is looking at
-        task = Task { [weak self] in await self?.stream(body, question: q) }
+        task = Task { [weak self] in await self?.stream(body) }
     }
 
     @MainActor private func apply(_ obj: [String: Any]) {
@@ -159,7 +188,7 @@ final class AssistantModel: ObservableObject {
         if let e = obj["error"] as? String { phase = .failed(e); acting = false; paused = false }
     }
 
-    private func stream(_ body: [String: Any], question q: String) async {
+    private func stream(_ body: [String: Any]) async {
         var req = URLRequest(url: AGENT.appendingPathComponent("ask"))
         req.httpMethod = "POST"; req.timeoutInterval = 600
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -178,8 +207,9 @@ final class AssistantModel: ObservableObject {
             await MainActor.run {
                 if phase == .working { phase = .done }
                 if phase == .done {
-                    history += [["role": "user", "content": q], ["role": "assistant", "content": answer]]
+                    history += [["role": "user", "content": kept], ["role": "assistant", "content": answer]]
                     history = Array(history.suffix(12)); turns += 1
+                    if !answer.isEmpty { remember(kept) }
                 }
             }
         } catch {
@@ -209,7 +239,20 @@ final class AssistantModel: ObservableObject {
 
     func reset() {
         stop(); history = []; turns = 0; asked = ""; answer = ""; steps = []; phase = .idle
+        conversation = Conversation(); recent = Pref.keepConversations ? Array(Conversations.all.prefix(3)) : []
     }
+
+    /// Things one often wants done to a selection, as one click. The answer can then replace the selection (⌘↩).
+    static let selectionTasks: [(label: String, symbol: String, ask: String)] = {
+        let only = " Answer with only the text itself."
+        let langs = Locale.preferredLanguages.prefix(2).compactMap { Locale(identifier: "en").localizedString(forLanguageCode: Locale(identifier: $0).language.languageCode?.identifier ?? "") }
+        let first = langs.first ?? "English", second = langs.dropFirst().first { $0 != first }
+        let translate = second.map { "Translate the selected text into \(first), or into \($0) if it is already in \(first)." } ?? "Translate the selected text into \(first)."
+        return [("Fix Writing", "checkmark.seal", "Correct the spelling, grammar and punctuation of the selected text. Keep its words, tone, language and line breaks." + only),
+                ("Shorten", "arrow.down.right.and.arrow.up.left", "Make the selected text shorter and clearer, in the same language and tone, without losing any fact." + only),
+                ("Translate", "globe", translate + only),
+                ("Explain", "questionmark.circle", "Explain the selected text in two or three plain sentences.")]
+    }()
 
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(answer, forType: .string) }
 
@@ -262,7 +305,6 @@ struct AssistantView: View {
         .environment(\.colorScheme, .dark)
         .onAppear { focused = true }
         .onChange(of: m.turns) { _, _ in focused = true }
-        .onExitCommand { if m.busy { m.stop() } else { m.onClose?() } }
     }
 
     private var contextRow: some View {
@@ -362,6 +404,7 @@ struct AssistantView: View {
             Text(m.context.isEmpty ? "Ask anything, or tell Righthand what to do." :
                     "Ask about \(m.context.app), or tell Righthand what to do. Hold Right Option to speak.")
                 .font(.system(size: 13)).foregroundStyle(.tertiary)
+            if !m.context.selected.isEmpty, m.useContext { selectionRow } else if !m.recent.isEmpty, m.turns == 0 { recentRows }
         case .listening:
             Label("Listening… let go of Right Option to send", systemImage: "waveform")
                 .symbolEffect(.variableColor.iterative).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.accentColor)
@@ -374,7 +417,7 @@ struct AssistantView: View {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(m.steps.isEmpty ? "Thinking…" : "Working…").foregroundStyle(.secondary) }
                     .font(.system(size: 13))
             } else if !m.answer.isEmpty {
-                let text = Text(m.answer).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
+                let text = Text(m.phase == .done ? styled(m.answer) : AttributedString(m.answer)).font(.system(size: 15)).lineSpacing(3).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if m.answer.count < 700 {
                     text.fixedSize(horizontal: false, vertical: true)
@@ -382,6 +425,42 @@ struct AssistantView: View {
                     ScrollView { text }.frame(height: 320)
                 }
                 if m.phase == .done { answerActions }
+            }
+        }
+    }
+
+    /// Bold, italics and code as such, once the answer is complete. Text with a link in it is left as it was written:
+    /// a link must show where it leads.
+    private func styled(_ s: String) -> AttributedString {
+        if s.contains("](") { return AttributedString(s) }
+        return (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+    }
+
+    private var selectionRow: some View {
+        HStack(spacing: 7) {
+            ForEach(AssistantModel.selectionTasks, id: \.label) { t in
+                Button { m.ask(about: t) } label: {
+                    Label(t.label, systemImage: t.symbol).font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10).padding(.vertical, 5).background(.white.opacity(0.1), in: Capsule())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var recentRows: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(m.recent) { c in
+                Button { m.resume(c) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 11)).foregroundStyle(.tertiary)
+                        Text(c.title).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        Text(c.at, format: .relative(presentation: .named)).foregroundStyle(.tertiary)
+                    }
+                    .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    .padding(.vertical, 4).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Go on with this conversation")
             }
         }
     }
@@ -408,6 +487,10 @@ struct AssistantView: View {
                 .textFieldStyle(.plain).font(.system(size: 17)).lineLimit(1...4)
                 .focused($focused)
                 .onSubmit { m.ask() }
+                .onKeyPress(.upArrow) {  // as in a terminal: the last question again
+                    guard m.question.isEmpty, let last = m.asked.isEmpty ? m.recent.first?.question : m.asked else { return .ignored }
+                    m.question = last; return .handled
+                }
                 .disabled(m.pending != nil)
             if m.busy {
                 Button { m.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 20)) }

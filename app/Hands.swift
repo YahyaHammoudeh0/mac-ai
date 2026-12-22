@@ -440,7 +440,8 @@ final class Hands {
         guard !described.contains(app.processIdentifier), let url = app.bundleURL else { return }
         let key = url.path
         if electron[key] == nil {
-            electron[key] = FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+            electron[key] = url.path.hasPrefix("/Volumes/")  // not looked into: macOS would ask about the drive
+                || FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
         }
         guard electron[key] == true else { return }
         // (Electron answers this request with an error code even when it honours it, so the result is not checked)

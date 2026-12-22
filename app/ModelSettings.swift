@@ -1,7 +1,9 @@
 // Settings > Model: which model Righthand uses, chosen here and not in Terminal.
 // The choices and what each needs come from scripts/model.py, and so does applying one: it rewrites the lines for it
-// in ~/.config/righthand/machine.env and restarts the services that use the model. Nothing listens for this on the
-// network; it happens only when someone presses Apply here.
+// in ~/.config/righthand/machine.env and restarts the services that use the model. Reading them goes through the
+// assistant service (GET /model); applying one has no address on the network and happens only when someone presses
+// Apply here.
+import Foundation
 import SwiftUI
 
 final class ModelChoice: ObservableObject {
@@ -33,16 +35,20 @@ final class ModelChoice: ObservableObject {
     @Published var step = ""
     @Published var canStop = false
     @Published var error = ""
-    private var process: Process?
     private var loading = false
+    private var finished = false      // it said it was done
     var onApplied: () -> Void = {}
 
-    /// scripts/model.py in Righthand's folder, found through the assistant service, which runs from that folder.
-    static var script: String? {
-        let plist = NSHomeDirectory() + "/Library/LaunchAgents/app.righthand.agent.plist"
-        guard let args = NSDictionary(contentsOfFile: plist)?["ProgramArguments"] as? [String], let service = args.last else { return nil }
-        let path = URL(fileURLWithPath: service).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("scripts/model.py").path
-        return FileManager.default.fileExists(atPath: path) ? path : nil
+    /// How the assistant service is started: its Python, and Righthand's folder. Read from its launch agent.
+    ///
+    /// The app itself never opens anything in that folder. It may be on an external drive or in Documents, and then
+    /// macOS asks whether Righthand may look there; while that question waits for an answer, every service that starts
+    /// from such a drive hangs (seen on macOS 27.0). The services have that permission already, so they do the looking.
+    static var service: (python: String, script: String)? {
+        guard let args = NSDictionary(contentsOfFile: Health.plist("app.righthand.agent"))?["ProgramArguments"] as? [String],
+              let python = args.first, let main = args.last, args.count > 1 else { return nil }
+        let folder = URL(fileURLWithPath: main).deletingLastPathComponent().deletingLastPathComponent()
+        return (python, folder.appendingPathComponent("scripts/model.py").path)
     }
 
     var startLocal: String { nowLocal == "custom" ? "keep" : nowLocal }
@@ -106,65 +112,114 @@ final class ModelChoice: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    private func run(_ args: [String], line: @escaping ([String: Any]) -> Void, done: @escaping (Int32) -> Void) -> Process? {
-        guard let script = Self.script else { return nil }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        p.arguments = [script] + args
-        let out = Pipe()
-        p.standardOutput = out; p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        DispatchQueue.global(qos: .userInitiated).async {  // lines as they come, then the end: in that order
-            let h = out.fileHandleForReading
-            var rest = Data()
-            while true {
-                let d = h.availableData
-                if d.isEmpty { break }
-                rest.append(d)
+    /// Reads the choice as it is now. Called when Settings opens: the assistant service asks Claude Code and Codex
+    /// whether they are signed in. Just after a change that service is starting again, so it is tried for a while.
+    func load(tries: Int = 1) {
+        guard !busy, !loading else { return }
+        guard Self.service != nil else { unavailable = "Righthand is not set up on this Mac yet: run ./install.sh in its folder."; return }
+        loading = true
+        var req = URLRequest(url: AGENT.appendingPathComponent("model"))
+        req.timeoutInterval = 40
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            let got = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loading = false
+                if let got, got["local"] != nil { self.take(got) }
+                else if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.load(tries: tries - 1) } }
+                else if !self.loaded { self.unavailable = (got?["error"] as? String) ?? "The assistant service is not answering, so the model cannot be shown or changed. See General." }
+            }
+        }.resume()
+    }
+
+    private func take(_ s: [String: Any]) {
+        nowLocal = s["local"] as? String ?? ""
+        nowAssistant = s["assistant"] as? String ?? ""
+        nowClaude = s["claude"] as? String ?? ""
+        localName = s["local_name"] as? String ?? ""
+        customNote = s["custom"] as? String ?? ""
+        ramGB = s["ram_gb"] as? Int ?? 0
+        models = (s["models"] as? [String: [String: Any]] ?? [:]).mapValues {
+            Local(name: $0["name"] as? String ?? "", ram: $0["ram"] as? Int ?? 0, gb: $0["gb"] as? Int ?? 0, downloaded: $0["downloaded"] as? Bool ?? false)
+        }
+        func tool(_ k: String) -> Tool {
+            let t = (s["tools"] as? [String: [String: Any]])?[k] ?? [:]
+            return Tool(path: t["path"] as? String ?? "", signedIn: t["signedIn"] as? Bool ?? false, plan: t["plan"] as? String ?? "")
+        }
+        claude = tool("claude"); codex = tool("codex")
+        keyStored = s["key"] as? Bool ?? false
+        recording = s["recording"] as? Bool ?? false
+        downloadsOff = s["downloads_off"] as? Bool ?? false
+        if !loaded || !changed {  // a choice he is in the middle of making is left alone
+            local = startLocal; assistant = startAssistant
+            claudeModel = nowClaude.isEmpty ? "opus" : nowClaude
+        }
+        unavailable = (s["installed"] as? Bool ?? true) ? "" : "Righthand is not set up on this Mac yet: run ./install.sh in its folder."
+        loaded = true
+    }
+
+    // Applying a choice restarts the services, the assistant among them, so none of them can do it. It is a job of its
+    // own under launchd, with the services' Python; what it says goes to a file, which is read here as it grows.
+    static let job = "app.righthand.settings"
+    static var jobTarget: String { "\(LoginAgent.domain)/\(job)" }
+
+    private func start(_ args: [String]) -> URL? {
+        guard let service = Self.service else { return nil }
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Righthand")
+        let said = folder.appendingPathComponent("settings.log"), plist = folder.appendingPathComponent("settings.plist")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: said.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+        let what: [String: Any] = ["Label": Self.job, "ProgramArguments": [service.python, "-I", service.script] + args,
+                                   "RunAtLoad": true, "StandardOutPath": said.path, "StandardErrorPath": "/dev/null", "ProcessType": "Interactive",
+                                   "EnvironmentVariables": ["PYTHONUNBUFFERED": "1", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]]
+        guard (what as NSDictionary).write(to: plist, atomically: true) else { return nil }
+        _ = LoginAgent.launchctl(["bootout", Self.jobTarget])
+        _ = LoginAgent.launchctl(["bootstrap", LoginAgent.domain, plist.path])
+        return LoginAgent.launchctl(["print", Self.jobTarget]).isEmpty ? nil : said
+    }
+
+    /// Follows the job's words until it has ended.
+    private func follow(_ said: URL) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var at = 0, rest = Data(), quiet = 0
+            func read() {
+                guard let h = try? FileHandle(forReadingFrom: said) else { return }
+                defer { try? h.close() }
+                try? h.seek(toOffset: UInt64(at))
+                guard let d = try? h.readToEnd(), !d.isEmpty else { return }
+                at += d.count; rest.append(d)
                 while let nl = rest.firstIndex(of: 10) {
                     let one = rest.subdata(in: rest.startIndex..<nl)
                     rest.removeSubrange(rest.startIndex...nl)
-                    if let obj = try? JSONSerialization.jsonObject(with: one) as? [String: Any] { DispatchQueue.main.async { line(obj) } }
+                    if let obj = try? JSONSerialization.jsonObject(with: one) as? [String: Any] { DispatchQueue.main.async { self?.heard(obj) } }
                 }
             }
-            p.waitUntilExit()
-            DispatchQueue.main.async { done(p.terminationStatus) }
+            while quiet < 2 {  // twice not running, so that its last words are in
+                usleep(500_000); read()
+                quiet = LoginAgent.launchctl(["print", Self.jobTarget]).contains("\tpid = ") ? 0 : quiet + 1
+            }
+            read()
+            _ = LoginAgent.launchctl(["bootout", Self.jobTarget])
+            DispatchQueue.main.async { self?.ended() }
         }
-        return p
     }
 
-    /// Reads the choice as it is now. Called when Settings opens: it asks Claude Code and Codex whether they are signed in.
-    func load() {
-        guard !busy, !loading else { return }
-        guard Self.script != nil else { unavailable = "Righthand's folder was not found, so the model cannot be changed here. In Terminal, run ./install.sh --reconfigure in that folder."; return }
-        loading = true
-        let started = run(["status"], line: { [weak self] s in
-            guard let self else { return }
-            self.nowLocal = s["local"] as? String ?? ""
-            self.nowAssistant = s["assistant"] as? String ?? ""
-            self.nowClaude = s["claude"] as? String ?? ""
-            self.localName = s["local_name"] as? String ?? ""
-            self.customNote = s["custom"] as? String ?? ""
-            self.ramGB = s["ram_gb"] as? Int ?? 0
-            self.models = (s["models"] as? [String: [String: Any]] ?? [:]).mapValues {
-                Local(name: $0["name"] as? String ?? "", ram: $0["ram"] as? Int ?? 0, gb: $0["gb"] as? Int ?? 0, downloaded: $0["downloaded"] as? Bool ?? false)
-            }
-            func tool(_ k: String) -> Tool {
-                let t = (s["tools"] as? [String: [String: Any]])?[k] ?? [:]
-                return Tool(path: t["path"] as? String ?? "", signedIn: t["signedIn"] as? Bool ?? false, plan: t["plan"] as? String ?? "")
-            }
-            self.claude = tool("claude"); self.codex = tool("codex")
-            self.keyStored = s["key"] as? Bool ?? false
-            self.recording = s["recording"] as? Bool ?? false
-            self.downloadsOff = s["downloads_off"] as? Bool ?? false
-            if !self.loaded || !self.changed {  // a choice he is in the middle of making is left alone
-                self.local = self.startLocal; self.assistant = self.startAssistant
-                self.claudeModel = self.nowClaude.isEmpty ? "opus" : self.nowClaude
-            }
-            self.unavailable = (s["installed"] as? Bool ?? true) ? "" : "Righthand is not set up on this Mac yet: run ./install.sh in its folder."
-            self.loaded = true
-        }, done: { [weak self] _ in self?.loading = false })
-        if started == nil { loading = false }
+    private func heard(_ s: [String: Any]) {
+        if let e = s["error"] as? String { error = e }
+        if s["done"] as? Bool == true { finished = true }
+        if let t = s["step"] as? String {
+            if let b = s["bytes"] as? Double, let gb = s["gb"] as? Int, gb > 0 {
+                step = "Downloading the model · \(String(format: "%.1f", b / 1e9)) of about \(gb) GB"
+            } else { step = t.hasPrefix("Downloading the model") ? "Downloading the model" : t }
+            canStop = s["cancel"] as? Bool ?? canStop
+        }
+    }
+
+    private func ended() {
+        if !finished, error.isEmpty { error = "It ended without saying whether it worked. In Terminal, righthand doctor says how things stand." }
+        busy = false; canStop = false
+        loaded = false  // show what is in use now, whether it worked or went back
+        load(tries: 12); onApplied()
     }
 
     func apply() {
@@ -180,26 +235,12 @@ final class ModelChoice: ObservableObject {
         }
         var args = ["apply", "--local", local, "--assistant", assistant]
         if usesClaude { args += ["--claude-model", claudeModel] }
-        busy = true; step = "Applying"; canStop = false
-        process = run(args, line: { [weak self] s in
-            guard let self else { return }
-            if let e = s["error"] as? String { self.error = e }
-            if let t = s["step"] as? String {
-                if let b = s["bytes"] as? Double, let gb = s["gb"] as? Int, gb > 0 {
-                    self.step = "Downloading the model · \(String(format: "%.1f", b / 1e9)) of about \(gb) GB"
-                } else { self.step = t.hasPrefix("Downloading the model") ? "Downloading the model" : t }
-                self.canStop = s["cancel"] as? Bool ?? self.canStop
-            }
-        }, done: { [weak self] _ in
-            guard let self else { return }
-            self.busy = false; self.process = nil; self.canStop = false
-            self.loaded = false  // show what is in use now, whether it worked or went back
-            self.load(); self.onApplied()
-        })
-        if process == nil { busy = false; error = "Righthand's folder was not found." }
+        busy = true; step = "Applying"; canStop = false; finished = false
+        guard let words = start(args) else { busy = false; error = "The change could not be started."; return }
+        follow(words)
     }
 
-    func stop() { process?.terminate() }
+    func stop() { _ = LoginAgent.launchctl(["kill", "TERM", Self.jobTarget]) }
 }
 
 struct ModelSection: View {

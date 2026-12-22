@@ -51,7 +51,12 @@
   .tabs button { border: 0; background: none; color: var(--dim); font: inherit; font-size: 13px; padding: 4px 11px; border-radius: 7px; cursor: pointer; }
   .tabs button.sel { background: var(--panel); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
   .tabs .live::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #e5484d; margin-right: 6px; }
-  #meet { display: none; flex-direction: column; gap: 10px; }
+  #meet, #todo { display: none; flex-direction: column; gap: 10px; }
+  #todo h2 { font-size: 15px; margin: 10px 0 0; font-weight: 650; } #todo h2 span { font-weight: 400; color: var(--dim); font-size: 13px; margin-left: 7px; }
+  .todo { display: flex; gap: 10px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; cursor: pointer; }
+  .todo input { width: 19px; height: 19px; margin: 1px 0 0; flex: none; accent-color: var(--accent); }
+  .todo.done span { text-decoration: line-through; color: var(--dim); } .todo small { display: block; color: var(--dim); }
+  .seg { align-self: center; }
   .mhead { display: flex; align-items: baseline; gap: 8px; }
   .mhead b { font-size: 17px; } .mhead span { color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   .sug { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; }
@@ -66,13 +71,14 @@
 <body>
 <header>
   <h1>Righthand</h1>
-  <div class="tabs"><button id="tabChat" class="sel">Assistant</button><button id="tabMeet">Meeting</button></div>
+  <div class="tabs"><button id="tabChat" class="sel">Assistant</button><button id="tabMeet">Meeting</button><button id="tabTodo">To-dos</button></div>
   <div id="devices"></div>
   <button class="icon" id="speak" title="Read answers aloud">🔇</button>
   <button class="icon" id="clear" title="New conversation">New</button>
 </header>
 <main id="log"></main>
 <main id="meet"></main>
+<main id="todo"></main>
 <footer>
   <div class="bar">
     <button class="round" id="mic" title="Hold to talk">🎙</button>
@@ -92,7 +98,7 @@ function empty() {
   log.innerHTML = "";
   const d = el("empty");
   d.innerHTML = "<b>Your assistant</b>Runs on your Mac. It can look things up and act on your devices.<div class='tries'></div>";
-  for (const t of ["What's waiting on me on GitHub?", "What did I work on this week?", "Open my notes app here", "What's my battery?"]) {
+  for (const t of ["What's waiting on me on GitHub?", "What did I promise in meetings this week?", "Open my notes app here", "What's my battery?"]) {
     const b = document.createElement("button"); b.textContent = t; b.onclick = () => send(t); d.querySelector(".tries").appendChild(b);
   }
 }
@@ -214,11 +220,52 @@ let view = "chat", live = null, wasLive = false, asked = "";
 function show(v) {
   view = v;
   log.style.display = v === "chat" ? "flex" : "none"; meet.style.display = v === "meeting" ? "flex" : "none";
-  $("tabChat").classList.toggle("sel", v === "chat"); $("tabMeet").classList.toggle("sel", v === "meeting");
+  $("todo").style.display = v === "todos" ? "flex" : "none"; document.querySelector("footer").style.display = v === "todos" ? "none" : "";
+  $("tabChat").classList.toggle("sel", v === "chat"); $("tabMeet").classList.toggle("sel", v === "meeting"); $("tabTodo").classList.toggle("sel", v === "todos");
+  if (v === "todos") loadTodos();
   box.placeholder = v === "meeting" ? "Ask about this meeting" : "Ask, or tell it to do something";
   $("mic").style.visibility = v === "meeting" ? "hidden" : "visible";
 }
-$("tabChat").onclick = () => show("chat"); $("tabMeet").onclick = () => show("meeting");
+$("tabChat").onclick = () => show("chat"); $("tabMeet").onclick = () => show("meeting"); $("tabTodo").onclick = () => show("todos");
+// ---- to-dos: the action items of the meeting notes; ticking one here ticks it in its note on the Mac
+let todos = [], mine = true;
+async function loadTodos() {
+  try { todos = (await (await fetch("/todos?days=21")).json()).todos; renderTodos(); }
+  catch (e) { $("todo").innerHTML = "<div class='empty'><b>Can't reach the Mac</b></div>"; }
+}
+function renderTodos() {
+  const box = $("todo"); box.innerHTML = "";
+  const seg = document.createElement("div"); seg.className = "tabs seg";
+  for (const [label, me] of [["Yours", true], ["Other people's", false]]) {
+    const b = document.createElement("button"); b.textContent = label; b.className = me === mine ? "sel" : "";
+    b.onclick = () => { mine = me; renderTodos(); }; seg.appendChild(b);
+  }
+  box.appendChild(seg);
+  let last = "";
+  for (const t of todos.filter(t => t.mine === mine)) {
+    if (t.note !== last) {
+      last = t.note;
+      const h = document.createElement("h2"); h.textContent = t.meeting;
+      const s = document.createElement("span"); s.textContent = t.day; h.appendChild(s); box.appendChild(h);
+    }
+    const row = document.createElement("label"); row.className = "todo" + (t.state === "done" ? " done" : "");
+    const c = document.createElement("input"); c.type = "checkbox"; c.checked = t.state === "done";
+    const words = document.createElement("div"), text = document.createElement("span"); text.textContent = t.text; words.appendChild(text);
+    const more = [mine ? "" : t.who, t.due].filter(Boolean).join(" · ");
+    if (more) { const s = document.createElement("small"); s.textContent = more; words.appendChild(s); }
+    c.onchange = async () => {
+      const state = c.checked ? "done" : "open";
+      try {
+        const r = await fetch("/todos", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id: t.id, state})});
+        if (!r.ok) throw new Error((await r.json()).error || r.status);
+        t.state = state;
+      } catch (e) { c.checked = !c.checked; alert("Not changed: " + e.message); }
+      row.classList.toggle("done", t.state === "done");
+    };
+    row.append(c, words); box.appendChild(row);
+  }
+  if (!last) { const d = document.createElement("div"); d.className = "empty"; d.innerHTML = "<b>Nothing open</b>What is taken on in meetings of the last three weeks shows up here."; box.appendChild(d); }
+}
 function esc(t) { const d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
 function renderMeeting() {
   if (!live || !live.active) {
@@ -251,7 +298,7 @@ async function askMeeting(text) {
 }
 const sendChat = send;
 send = function (text) { text = (text || box.value).trim(); if (!text) return; return view === "meeting" ? askMeeting(text) : sendChat(text); };
-if (location.hash === "#meeting") show("meeting");
+if (location.hash === "#meeting") show("meeting"); else if (location.hash === "#todos") show("todos");
 setInterval(pollLive, 1000); pollLive();
 empty(); who(); setInterval(who, 30000);
 </script>

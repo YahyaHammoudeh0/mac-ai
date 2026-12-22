@@ -61,6 +61,9 @@ enum Pref {
     static var yieldToUser: Bool { get { d.object(forKey: "yieldToUser") as? Bool ?? true } set { d.set(newValue, forKey: "yieldToUser") } }
     static var showHands: Bool { get { d.object(forKey: "showHands") as? Bool ?? true } set { d.set(newValue, forKey: "showHands") } }
     static var smoothPointer: Bool { get { d.object(forKey: "smoothPointer") as? Bool ?? false } set { d.set(newValue, forKey: "smoothPointer") } }
+    static var keepConversations: Bool { get { d.object(forKey: "keepConversations") as? Bool ?? true } set { d.set(newValue, forKey: "keepConversations") } }
+    static var setupShown: Date { get { d.object(forKey: "setupShown") as? Date ?? .distantPast } set { d.set(newValue, forKey: "setupShown") } }
+    static var setupOpen: Bool { get { d.bool(forKey: "setupOpen") } set { d.set(newValue, forKey: "setupOpen") } }  // go on with it after starting again
     static var ignored: [String] { get { d.stringArray(forKey: "ignoredBundles") ?? [] } set { d.set(newValue, forKey: "ignoredBundles") } }
 }
 
@@ -444,6 +447,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let live = LiveModel()
     let hud = DictationHUD()
     let settings = SettingsWindow()
+    let setup = SetupWindow()
+    let todos = TodosWindow()
+    let health = Health.shared
+    var dictated: [String] = []     // the last few dictations, in memory only: what was said is never lost to a wrong click
+    let dot = NSView(frame: .zero)  // orange, on the menu bar icon: something needs looking at
     let assistant = AssistantModel()
     let hands = Hands()             // screenshots and input for the agent, under this app's permissions
     lazy var island = NotchIsland(live: live, assistant: assistant, onDetails: { [weak self] in self?.toggleDetails() },
@@ -475,11 +483,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu(); menu.delegate = self; status.menu = menu
         setIcon()
         installMainMenu(settingsTarget: self, settingsAction: #selector(openSettings))
+        if let b = status.button {
+            dot.wantsLayer = true; dot.layer?.backgroundColor = NSColor.systemOrange.cgColor; dot.layer?.cornerRadius = 3
+            dot.isHidden = true; dot.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(dot)
+            NSLayoutConstraint.activate([dot.widthAnchor.constraint(equalToConstant: 6), dot.heightAnchor.constraint(equalToConstant: 6),
+                                         dot.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -3), dot.topAnchor.constraint(equalTo: b.topAnchor, constant: 4)])
+        }
+        health.onChange = { [weak self] in
+            guard let self else { return }
+            self.dot.isHidden = self.health.fine
+            self.status.button?.toolTip = self.health.fine ? "Righthand" : (self.health.question ? "macOS is asking you something. Until it is answered, Righthand's services cannot start." : self.health.troubles.first?.title ?? "Righthand needs a permission")
+        }
+        settings.onSetup = { [weak self] in self?.openSetup() }
+        setup.onTry = { [weak self] in self?.summon() }
+        setup.model.recording = { [weak self] in self?.meeting != nil }
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         AVCaptureDevice.requestAccess(for: .audio) { ok in log("microphone access: \(ok)") }
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        if !AXIsProcessTrustedWithOptions(opts) { log("accessibility not granted yet (needed for hotkey + paste)") }
+        if !AXIsProcessTrusted() { log("accessibility not granted yet (needed for hotkey + paste)") }
+        health.start()
+        // The setup window asks for what is missing, in place of macOS's bare dialogs: by itself at most once a day.
+        if Pref.setupOpen || (!health.ready && Date().timeIntervalSince(Pref.setupShown) > 86400) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.setup.show() }
+        }
 
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e) }
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e); return e }
@@ -532,7 +559,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let q = n.object as? String else { return }
             self.island.openAssistant(); self.assistant.ask(q)
         }
-        dnc.addObserver(forName: .init("app.righthand.openSettings"), object: nil, queue: .main) { [weak self] _ in self?.openSettings() }
+        dnc.addObserver(forName: .init("app.righthand.openTodos"), object: nil, queue: .main) { [weak self] _ in self?.openTodos() }
+        dnc.addObserver(forName: .init("app.righthand.restart"), object: nil, queue: .main) { [weak self] n in
+            if let label = n.object as? String, ["speech", "agent", "llm", "assistant"].contains(label) { self?.health.restart("app.righthand.\(label)") }
+        }
+        dnc.addObserver(forName: .init("app.righthand.openSetup"), object: nil, queue: .main) { [weak self] _ in self?.openSetup() }
+        dnc.addObserver(forName: .init("app.righthand.openSettings"), object: nil, queue: .main) { [weak self] n in self?.settings.show(pane: n.object as? String) }
         dnc.addObserver(forName: .init("app.righthand.injectDictation"), object: nil, queue: .main) { [weak self] n in
             guard let self, self.optionDown, let path = n.object as? String, let pcm = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
             self.mic.inject(pcm)
@@ -572,6 +604,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(i)
             return i
         }
+        if !health.ready { item("Finish Setting Up…", #selector(openSetup), symbol: "exclamationmark.triangle"); menu.addItem(.separator()) }
+        if health.question { item("macOS Is Asking You Something: Answer It First", nil, symbol: "questionmark.bubble").toolTip = "Until its window is answered, Righthand's services cannot start." }
+        for t in health.troubles {
+            let busy = health.restarting.contains(t.id)
+            let i = item(busy ? "\(t.title) · restarting…" : t.tried ? "\(t.title), restarting did not help" : "\(t.title) · Restart It",
+                         busy ? nil : t.tried ? #selector(openLogs) : #selector(restartService(_:)), symbol: "exclamationmark.triangle")
+            i.representedObject = t.id
+            if t.tried { i.toolTip = "Opens the logs. In Terminal, righthand doctor says more." }
+        }
+        if !health.troubles.isEmpty { menu.addItem(.separator()) }
         if let m = meeting {
             let mins = Int(Date().timeIntervalSince(m.started) / 60)
             menu.addItem(.sectionHeader(title: "Recording \(m.app) · \(mins) min\(m.hasSystemAudio ? "" : " · mic only")"))
@@ -586,6 +628,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item(copilotVisible ? "Hide Copilot" : "Show Copilot", #selector(togglePanel), symbol: "rectangle.topthird.inset.filled")
         item(panel?.isVisible == true ? "Hide Copilot Details" : "Show Copilot Details", #selector(toggleDetails), symbol: "list.bullet.rectangle")
         menu.addItem(.separator())
+        if !dictated.isEmpty {
+            let recent = NSMenu()
+            for (n, text) in dictated.enumerated() {
+                let line = text.replacingOccurrences(of: "\n", with: " ")
+                let i = NSMenuItem(title: line.count > 56 ? String(line.prefix(56)) + "…" : line, action: #selector(copyDictation(_:)), keyEquivalent: "")
+                i.target = self; i.tag = n; i.toolTip = "Copy"
+                recent.addItem(i)
+            }
+            item("Copy a Recent Dictation", nil, symbol: "text.quote").submenu = recent
+            menu.items.last?.isEnabled = true
+        }
+        let mine = todos.model.openMine
+        item(mine > 0 ? "To-Dos from Meetings (\(mine))…" : "To-Dos from Meetings…", #selector(openTodos), symbol: "checklist")
+        todos.model.load()  // so the number is right the next time the menu opens
         item("Open Meetings Folder", #selector(openMeetings), symbol: "folder")
         item("Settings…", #selector(openSettings), symbol: "gearshape", key: ",")
         menu.addItem(.separator())
@@ -593,6 +649,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func openSettings() { settings.show() }
+    @objc func openSetup() { setup.show() }
+    @objc func openTodos() { todos.show() }
+    @objc func openLogs() { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/righthand")) }
+    @objc func restartService(_ i: NSMenuItem) { if let label = i.representedObject as? String { health.restart(label) } }
+    @objc func copyDictation(_ i: NSMenuItem) {
+        guard dictated.indices.contains(i.tag) else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(dictated[i.tag], forType: .string)
+    }
+
+    /// Keeps what was said, for the menu, until Righthand quits.
+    func keep(_ text: String) {
+        guard !text.isEmpty, dictated.first != text else { return }
+        dictated = Array(([text] + dictated).prefix(10))
+    }
     @objc func summon() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.island.toggleAssistant() } }
     @objc func openMeetings() { NSWorkspace.shared.open(MEETINGS_DIR) }
     @objc func quit() { meeting?.stop(); NSApp.terminate(nil) }
@@ -693,8 +763,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.liveBusy = false
                 if final {
                     self.hud.hide(); self.liveID = nil; self.liveFinal = nil
-                    if let text { self.applyLive(text, final: true) }
+                    if let text { self.keep(text); self.applyLive(text, final: true) }
                     else if self.liveTyped.isEmpty, let pcm = finalPCM { self.transcribeAndPaste(pcm) }  // streaming failed: old way
+                    else { self.hud.show(.said("Dictation stopped before the end. Check the last words.")) }
                     return
                 }
                 if let text { self.applyLive(text, final: false) }
@@ -706,7 +777,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applyLive(_ text: String, final: Bool) {
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != liveApp { liveFrozen = true }
-        if liveFrozen { if final { log("dictation: left alone (you typed, clicked or switched apps)") }; return }
+        if liveFrozen {  // the rest was said all the same: offer it, and never type it into the wrong place
+            if final {
+                log("dictation: left alone (you typed, clicked or switched apps)")
+                if text != liveTyped, !text.isEmpty { hud.show(.kept) { [weak self] in
+                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+                    self?.hud.show(.said("Copied"))
+                } }
+            }
+            return
+        }
         if !AXIsProcessTrusted() { if final, !text.isEmpty { _ = canType(text) }; return }
         var target = text
         if !final {
@@ -738,10 +818,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let text = obj["text"] as? String, !text.isEmpty else {
                 log("dictation failed: \(err?.localizedDescription ?? "no text")")
-                DispatchQueue.main.async { self.hud.hide() }
+                DispatchQueue.main.async { self.hud.show(.said(err == nil ? "Didn't catch that" : "Dictation is not answering. See Righthand's menu.")) }
                 return
             }
-            DispatchQueue.main.async { self.hud.hide(); self.paste(text) }
+            DispatchQueue.main.async { self.hud.hide(); self.keep(text); self.paste(text) }
         }.resume()
     }
 

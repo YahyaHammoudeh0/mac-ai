@@ -111,7 +111,7 @@ struct IslandView: View {
                     Image(systemName: "sparkle")
                         .symbolEffect(.pulse, isActive: assistant.busy)
                         .foregroundStyle(Color.accentColor)
-                    Text("Righthand").foregroundStyle(.white.opacity(0.85))
+                    Text("Righthand").lineLimit(1).fixedSize().foregroundStyle(.white.opacity(0.85))
                 } else {
                     Circle().fill(active ? Color.red : Color.gray).frame(width: 7, height: 7)
                     Text(active ? clock(live.state?.elapsed ?? 0) : "Copilot").monospacedDigit().foregroundStyle(.white.opacity(0.85))
@@ -158,6 +158,13 @@ struct IslandView: View {
 
 private final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// Esc, before any view has it (the text field would only give up the keyboard, and it took a second Esc to
+    /// close). Returns whether it was used.
+    var onEsc: () -> Bool = { false }
+    override func sendEvent(_ e: NSEvent) {
+        if e.type == .keyDown, e.keyCode == 53, onEsc() { return }
+        super.sendEvent(e)
+    }
 }
 
 final class NotchIsland: NSObject {
@@ -192,6 +199,12 @@ final class NotchIsland: NSObject {
         host.frame = NSRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
+
+        panel.onEsc = { [weak self] in
+            guard let self, self.model.mode == .assistant, self.assistant.pending == nil else { return false }  // on an Allow card, Esc is its No
+            if self.assistant.busy { self.assistant.stop() } else { self.closeAssistant() }
+            return true
+        }
 
         // Meeting: peek open when a new suggestion arrives, stay open while hovered.
         live.$state.map { $0?.suggestions?.map(\.at).max() }.removeDuplicates().dropFirst()
@@ -312,6 +325,7 @@ final class NotchIsland: NSObject {
     }
 
     private func hideAll() {
+        yieldKey()  // at once: what he types while the island shrinks away belongs in his app
         model.mode = .hidden
         model.expanded = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in

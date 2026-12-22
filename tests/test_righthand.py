@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Tests of what can go wrong without anyone noticing: which actions need a yes, what is typed into the settings, notes
+that get edited, who may talk to the services. No model, no network, nothing outside a temporary folder.
+
+    python3 tests/test_righthand.py
+"""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parent.parent
+HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+os.environ.update(HOME=str(HOME), RIGHTHAND_MEETINGS_DIR=str(HOME / "Meetings"))
+for k in [k for k in os.environ if k.startswith("RIGHTHAND_") and k != "RIGHTHAND_MEETINGS_DIR"]:
+    del os.environ[k]
+CONF = HOME / ".config" / "righthand"
+CONF.mkdir(parents=True)
+(CONF / "config.json").write_text(json.dumps({"owner": "Ingrid"}))
+(HOME / "Meetings").mkdir()
+sys.path.insert(0, str(REPO / "agent"))
+import core  # noqa: E402
+import memory  # noqa: E402
+import service  # noqa: E402
+import todos  # noqa: E402
+
+core.log = lambda m: None
+
+
+def load(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+model = load(REPO / "scripts" / "model.py", "model_script")
+
+NOTE = """# Planning
+
+Friday 18 December 2026, 10:00 · Zoom · 20 min
+
+## Summary
+- [ ] Ingrid: this is not a to-do, it is in the summary
+## Action items
+- [ ] Me: send Tom the price list (by Friday)
+- [ ] Tom: book the room (no due date mentioned)
+- [ ] Ingrid and Tom: check the export
+- [x] Ingrid: already done
+- [ ] Look at the settings: they changed
+- [ ] They: give **three** options (1-3 to start)
+## Open questions
+None.
+
+---
+
+## Transcript
+
+**[00:01] Me:** hello
+- [ ] Me: said aloud, not a to-do
+"""
+
+
+class Todos(unittest.TestCase):
+    def setUp(self):
+        for f in (HOME / "Meetings").glob("*.md"):
+            f.unlink()
+        self.note = HOME / "Meetings" / "2026-12-18 1000 Zoom - Planning.md"
+        self.note.write_text(NOTE)
+
+    def test_reads_only_action_items(self):
+        got = todos.items()
+        self.assertEqual([t["who"] for t in got], ["Me", "Tom", "Ingrid and Tom", "", "They"])
+        self.assertEqual([t["mine"] for t in got], [True, False, True, False, False])
+        self.assertEqual(got[0]["due"], "Friday")
+        self.assertEqual(got[1]["text"], "book the room")
+        self.assertEqual((got[4]["due"], got[4]["text"]), ("", "give **three** options (1-3 to start)"))
+        self.assertEqual((got[0]["meeting"], got[0]["day"]), ("Planning", "2026-12-18"))
+
+    def test_ticking_changes_one_character(self):
+        t = todos.items()[1]
+        todos.mark(t["id"], "done")
+        self.assertEqual(self.note.read_text(), NOTE.replace("- [ ] Tom: book", "- [x] Tom: book"))
+        self.assertNotIn(t["id"], [x["id"] for x in todos.items()])
+        todos.mark(t["id"], "open")
+        self.assertEqual(self.note.read_text(), NOTE)
+
+    def test_keeps_line_ends_and_odd_bytes(self):
+        raw = NOTE.replace("\n", "\r\n").encode() + b"\xff\xfe odd"
+        self.note.write_bytes(raw)
+        todos.mark(todos.items()[0]["id"], "dropped")
+        self.assertEqual(self.note.read_bytes(), raw.replace(b"- [ ] Me: send", b"- [-] Me: send"))
+
+    def test_unknown_or_changed(self):
+        with self.assertRaises(RuntimeError):
+            todos.mark("nothing", "done")
+        with self.assertRaises(ValueError):
+            todos.mark(todos.items()[0]["id"], "eaten")
+
+    def test_same_words_twice_are_two(self):
+        self.note.write_text("## Action items\n- [ ] Me: call\n- [ ] Me: call\n")
+        a, b = todos.items()
+        self.assertNotEqual(a["id"], b["id"])
+        todos.mark(b["id"], "done")
+        self.assertEqual(self.note.read_text(), "## Action items\n- [ ] Me: call\n- [x] Me: call\n")
+
+    def test_after_ticking_one_twin_the_other_is_still_itself(self):
+        self.note.write_text("## Action items\n- [ ] Me: call\n- [ ] Me: call\n")
+        a, b = todos.items()
+        todos.mark(a["id"], "done")
+        self.assertEqual([t["id"] for t in todos.items()], [b["id"]])
+
+    def test_find(self):
+        self.assertEqual([t["who"] for t in todos.find("price list Tom")], ["Me"])
+        self.assertEqual(todos.find("something else entirely"), [])
+
+
+class Memory(unittest.TestCase):
+    def setUp(self):
+        memory.FILE.unlink(missing_ok=True)
+
+    def test_remember_and_forget(self):
+        memory.remember("Tom  runs\nthe design team")
+        self.assertIn("Tom runs the design team", core.system_prompt())
+        self.assertEqual(memory.remember("tom runs the design team."), "Already remembered.")
+        self.assertEqual(memory.FILE.stat().st_mode & 0o777, 0o600)
+        memory.forget("design team")
+        self.assertEqual(memory.facts(), [])
+
+    def test_no_secrets(self):
+        for s in ("my password is hunter2", "API key sk-abcdefghijklmnop", "the PIN is 1234", "card number 4111"):
+            with self.assertRaises(RuntimeError, msg=s):
+                memory.remember(s)
+        memory.remember("Pins the map to the wall")
+
+    def test_ambiguous_forget_drops_nothing(self):
+        memory.remember("Tom likes tea")
+        memory.remember("Tom likes rowing")
+        with self.assertRaises(RuntimeError):
+            memory.forget("Tom likes")
+        self.assertEqual(len(memory.facts()), 2)
+
+    def test_newest_fit_in_the_prompt(self):
+        for n in range(60):
+            memory.remember(f"fact {n} " + "x" * 200)
+        kept = memory.for_prompt()
+        self.assertLessEqual(len(kept), memory.MAX_PROMPT)
+        self.assertIn("fact 59 ", kept)
+        self.assertNotIn("fact 0 ", kept)
+
+
+class Prompts(unittest.TestCase):
+    def test_owner_by_name(self):
+        for screen in (False, True):
+            p = core.system_prompt(screen=screen)
+            self.assertNotRegex(p, r"\b([Hh]e|[Hh]im|[Hh]is)\b")
+            self.assertIn("Ingrid's private assistant", p)
+        self.assertEqual(core.by_name("When he asks, open his notes for him"), "When Ingrid asks, open Ingrid's notes for Ingrid")
+
+    def test_profile_is_left_as_written(self):
+        f = CONF / "copilot-context.md"
+        f.write_text("Works with Tom: he runs design.")
+        try:
+            self.assertIn("Works with Tom: he runs design.", core.system_prompt(screen=True))
+        finally:
+            f.unlink()
+
+
+class ActionLines(unittest.TestCase):
+    def go(self, text, do=lambda s: f"Did {s}", hold=False):
+        said, a = [], None
+        a = core.ActionLines(do, said.append, hold)
+        for i in range(0, len(text), 3):  # as it arrives: in pieces
+            a.feed(text[i:i + 3])
+        a.end()
+        return [s for s, _ in a.steps], "".join(said).strip(), a
+
+    def test_lines_and_reply(self):
+        self.assertEqual(self.go("> click Documents\n> key return\nOpened it.")[:2], (["click Documents", "key return"], "Opened it."))
+
+    def test_a_quote_is_not_an_action(self):
+        steps, said, _ = self.go("> To be or not to be\nThat is the line.")
+        self.assertEqual(steps, [])
+        self.assertIn("To be or not to be", said)
+
+    def test_nothing_runs_after_a_failure(self):
+        ran = []
+        steps, said, a = self.go("> click A\n> click B\nDone.", do=lambda s: ran.append(s) or "error: no A")
+        self.assertEqual(ran, ["click A"])
+        self.assertTrue(a.failed)
+        self.assertEqual(said, "")  # it may not say "Done."
+
+    def test_a_no_stops_it(self):
+        self.assertTrue(self.go("> click Send\n> click B", do=lambda s: core.REFUSED)[2].failed)
+
+
+class Risky(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != "darwin":
+            raise unittest.SkipTest("macOS only")
+        cls.gui = load(REPO / "agent" / "tools" / "gui.py", "gui_under_test")
+
+    def test_needs_a_yes(self):
+        with mock.patch.object(self.gui, "_front", return_value={"bundle": "net.whatsapp.WhatsApp"}):
+            for s in ("click Send", "menu File > Move to Trash", "key cmd+delete", "key return", "drag a.pdf to Trash", "click Buy now", "type hello\\n"):
+                self.assertTrue(self.gui.risky(s), s)
+
+    def test_needs_none(self):
+        with mock.patch.object(self.gui, "_front", return_value={"bundle": "com.apple.finder"}):
+            for s in ("click Documents", "key return", "type send this to Tom", "scroll down", "open Mail", "drag a to b"):
+                self.assertFalse(self.gui.risky(s), s)
+
+
+class ModelChoice(unittest.TestCase):
+    LOCAL = {"RIGHTHAND_LLM_LOCAL_MODEL": "Qwen4-35B-A3B-oQ3h-mtp"}
+
+    def setUp(self):
+        for name, value in (("find_tool", "/bin/tool"), ("downloaded", True)):
+            p = mock.patch.object(model, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_claude_for_the_island_only(self):
+        c = model.changes(dict(self.LOCAL), "keep", "claude-code", "opus")
+        self.assertEqual((c["RIGHTHAND_ASSISTANT_VIA"], c["RIGHTHAND_ASSISTANT_MODEL"]), ("claude-code", "claude-opus-5-5"))
+        self.assertNotIn("RIGHTHAND_LLM_CLOUD_URL", c)
+
+    def test_nothing_chosen_changes_nothing(self):
+        env = {**self.LOCAL, "RIGHTHAND_ASSISTANT_VIA": "claude-code", "RIGHTHAND_ASSISTANT_MODEL": "claude-opus-5-5",
+               "RIGHTHAND_ASSISTANT_URL": "http://127.0.0.1:8757/v1/chat/completions"}
+        self.assertEqual(model.changes(env, "keep", "keep", ""), {})
+        self.assertEqual(model.changes(env, "qwen4-35b", "claude-code", "opus"), {})
+
+    def test_back_to_this_mac(self):
+        env = {**self.LOCAL, "RIGHTHAND_ASSISTANT_VIA": "codex", "RIGHTHAND_ASSISTANT_URL": "http://127.0.0.1:8757/v1/chat/completions"}
+        self.assertEqual(model.changes(env, "keep", "local", ""), {"RIGHTHAND_ASSISTANT_VIA": None, "RIGHTHAND_ASSISTANT_URL": None})
+
+    def test_no_model_at_all_is_refused(self):
+        with self.assertRaises(model.Refused):
+            model.changes(dict(self.LOCAL), "none", "local", "")
+
+    def test_rewrite_leaves_other_lines(self):
+        model.ENV_FILE.write_text("# mine\nA=1\nRIGHTHAND_ASSISTANT_VIA=codex\nB='two words'\n")
+        model.rewrite({"RIGHTHAND_ASSISTANT_VIA": "claude-code", "NEW": "x", "B2": None})
+        self.assertEqual(model.ENV_FILE.read_text(), "# mine\nA=1\nRIGHTHAND_ASSISTANT_VIA=\"claude-code\"\nB='two words'\nNEW=\"x\"\n")
+        self.assertEqual(model.ENV_FILE.stat().st_mode & 0o777, 0o600)
+        model.ENV_FILE.unlink()
+
+
+class Service(unittest.TestCase):
+    """Who may talk to the assistant service, and what the new addresses answer."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = service.ThreadingHTTPServer(("127.0.0.1", 0), service.Handler)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def ask(self, path, body=None, **headers):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={k.replace("_", "-"): v for k, v in headers.items()})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_not_for_web_pages(self):
+        for headers in ({"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Tailscale_User_Login": "someone@else"}):
+            for path in ("/memory", "/todos", "/status", "/preferences"):
+                self.assertEqual(self.ask(path, **headers)[0], 403, (path, headers))
+            self.assertEqual(self.ask("/memory", {"remember": "x"}, **headers)[0], 403)
+        self.assertEqual(memory.facts(), [f for f in memory.facts() if f != "x"])
+
+    def test_todos_and_memory(self):
+        (HOME / "Meetings" / "2026-12-18 1000 Zoom - Planning.md").write_text(NOTE)
+        code, got = self.ask("/todos")
+        self.assertEqual((code, got["owner"], len(got["todos"])), (200, "Ingrid", 5))
+        self.assertEqual(self.ask("/todos", {"id": got["todos"][0]["id"], "state": "done"})[1]["state"], "done")
+        self.assertEqual(self.ask("/todos", {"id": "gone"})[0], 409)
+        self.assertEqual(self.ask("/todos?days=nonsense")[0], 200)
+        memory.FILE.unlink(missing_ok=True)
+        self.assertEqual(len(self.ask("/memory", {"remember": "Tom likes tea"})[1]["facts"]), 1)
+        code, got = self.ask("/memory", {"remember": "my password is x"})
+        self.assertEqual(code, 409)
+        self.assertIn("does not keep passwords", got["error"])
+
+    def test_preferences(self):
+        self.assertEqual(self.ask("/preferences", {"audio_days": 30})[1]["audio_days"], 30)
+        self.assertEqual(self.ask("/preferences", {"audio_days": 1})[1]["audio_days"], 30)  # not one of the choices
+        self.assertEqual(core.owner(), "Ingrid")                                             # the rest of the file stays
+
+    def test_settings_are_private(self):
+        f = CONF / "carried-over.json"
+        f.write_text("{}")
+        os.chmod(f, 0o644)
+        os.chmod(CONF, 0o755)
+        core.keep_private()
+        self.assertEqual((f.stat().st_mode & 0o777, CONF.stat().st_mode & 0o777), (0o600, 0o700))
+
+
+class OldSound(unittest.TestCase):
+    """drop_old_audio deletes files, so it is tried as the service runs it, without the speech models."""
+    def test_only_old_sound_with_a_note(self):
+        src = (REPO / "asr" / "service.py").read_text()
+        a = src.index("def drop_old_audio")
+        body = src[a:src.index("def requeue_pending")]
+        root = HOME / "Meetings" / ".audio"
+
+        def session(name, days, note=True, there=True):
+            d = root / name
+            d.mkdir(parents=True)
+            for f in ("mic.pcm", "system.pcm", "meta.json"):
+                (d / f).write_text("x")
+            n = HOME / "Meetings" / f"{name}.md"
+            if there:
+                n.write_text("notes")
+            (d / "done.json").write_text(json.dumps({"note": str(n) if note else None, "at": time.time() - days * 86400}))
+            return d
+        old, new, no_note, note_gone = session("old", 40), session("new", 3), session("none", 40, note=False), session("gone", 40, there=False)
+
+        class Stop(Exception):
+            pass
+
+        def once(_):
+            raise Stop
+        env = {"json": json, "CONFIG_DIR": CONF, "Path": Path, "log": lambda m: None, "audio_dir": lambda: root,
+               "time": mock.Mock(time=time.time, sleep=once)}
+        exec(body, env)  # noqa: S102
+        for days, left in ((0, True), (30, False)):
+            core.save_config({"audio_days": days})
+            with self.assertRaises(Stop):
+                env["drop_old_audio"]()
+            self.assertEqual((old / "mic.pcm").exists(), left)
+        self.assertTrue((old / "meta.json").exists() and (HOME / "Meetings" / "old.md").exists())
+        for d in (new, no_note, note_gone):
+            self.assertTrue((d / "mic.pcm").exists(), d.name)
+
+
+class Scripts(unittest.TestCase):
+    def test_apples_own_python_can_read_them(self):
+        """The installer's scripts run with the Python 3.9 of the command line tools."""
+        apple = "/usr/bin/python3"
+        if not Path(apple).exists():
+            self.skipTest("no system Python")
+        for f in sorted((REPO / "scripts").glob("*.py")):
+            code = f"import ast,sys; ast.parse(open({str(f)!r}).read(), feature_version=(3, 9))"
+            self.assertEqual(subprocess.run([apple, "-c", code], capture_output=True).returncode, 0, f.name)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

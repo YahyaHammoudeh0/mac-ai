@@ -174,6 +174,18 @@ def save_config(update: dict) -> None:
     os.replace(tmp, CONFIG_FILE)
 
 
+def keep_private() -> None:
+    """Settings made before save_config took care of this, or carried over from elsewhere, may be readable by other
+    accounts on this Mac. They hold the keys of his other devices, his profile and names: closed at every start."""
+    for path, mode in [(CONFIG_DIR, 0o700)] + [(f, 0o600) for f in CONFIG_DIR.glob("*") if f.is_file()]:
+        try:
+            now = path.stat().st_mode & 0o777
+            if now & 0o077:
+                os.chmod(path, now & mode)
+        except OSError:
+            continue
+
+
 def node_request(node: dict, path: str, body: dict | None = None, timeout: int = 60):
     req = urllib.request.Request(node["url"].rstrip("/") + path, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {node.get('token', '')}"})
