@@ -121,10 +121,10 @@ def sms_recent(limit: int = 10) -> str:
 
 
 @tool(group="device", action=True, description=(
-    "Open the phone's messaging app with an SMS to a number filled in, for him to review and send himself. "
+    "Open the phone's messaging app with an SMS to a number filled in, for him to review and send. "
     "Never claims the message was sent."),
     params={"number": {"type": "string", "description": "Phone number in international format"},
             "text": {"type": "string", "description": "Message text"}}, required=["number", "text"])
 def sms_draft(number: str, text: str) -> str:
     _run(["am", "start", "-a", "android.intent.action.SENDTO", "-d", f"smsto:{number}", "--es", "sms_body", text])
-    return "The message is open on the phone, ready for him to send."
+    return "The message is open on the phone, ready to be sent by hand."

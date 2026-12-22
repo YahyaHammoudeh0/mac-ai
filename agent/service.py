@@ -17,6 +17,9 @@ hub  (default, on the Mac with the LLM), 127.0.0.1:8753. Other devices reach it 
                                                            sends screen + look as it opens: screenshot included)
   POST /dictate (audio/wav body)                           speech-to-text, passed to the speech service
   GET  /tools, /status, /nodes, /whoami
+  GET  /todos[?days=30][&all=1]; POST /todos {"id", "state": done|dropped|open}    action items of the meeting notes
+  GET  /memory; POST /memory {"remember"} or {"forget"}    what it was told to remember (from this Mac only)
+  GET  /preferences; POST /preferences {"audio_days"}      how long meeting sound is kept (from this Mac only)
   GET  /events?since=<unix time>                           finished meeting notes since then (for another system)
   GET  /node/install.sh, /node/files/<path>                installer for a node on another device
   POST /nodes/register {"name", "label", "port", "token"}  a node announcing itself (its address is the caller's)
@@ -216,6 +219,17 @@ def events_since(since: float) -> list[dict]:
     return sorted(out, key=lambda e: e["at"])
 
 
+def preferences() -> dict:
+    """What Settings shows about recordings: how long their sound is kept, and how much there is."""
+    size = 0
+    for f in (MEETINGS_DIR / ".audio").glob("*/*.*"):
+        try:
+            size += f.stat().st_size if f.suffix in (".pcm", ".wav") else 0
+        except OSError:
+            continue
+    return {"audio_days": core.config().get("audio_days") or 0, "audio_bytes": size}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -303,6 +317,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/connections":
             import connections
             return self._json(200, connections.status())
+        if path == "/todos":
+            import todos
+            q = parse_qs(urlparse(self.path).query)
+            days = int(q.get("days", ["0"])[0] or 0) if q.get("days", ["0"])[0].isdigit() else 0
+            keep = ("id", "text", "who", "mine", "due", "state", "day", "meeting", "note")
+            return self._json(200, {"owner": core.owner(), "todos": [{k: t[k] for k in keep} for t in todos.items(
+                days, tuple(todos.STATES) if q.get("all") == ["1"] else ("open",))]})
+        if path == "/memory" and self._remote_ip() is None:
+            import memory
+            return self._json(200, {"facts": memory.facts()})
+        if path == "/preferences" and self._remote_ip() is None:
+            return self._json(200, preferences())
         if path == "/nodes":
             return self._json(200, [{"name": n, "label": d["label"], "online": d["online"], "tools": len(d["tools"])}
                                     for n, d in core.NODES.items()])
@@ -365,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOOK["at"] = 0.0
                     if not kw["observation"]:
                         notice = LOOK.get("error") or "Righthand cannot see the screen."
-                        kw["context"] = (kw["context"] + f"\n\n(You cannot see his screen right now: {notice})").strip()
+                        kw["context"] = (kw["context"] + f"\n\n(You cannot see the screen right now: {notice})").strip()
                 # confirm: true or "all" = he allows every action himself; "risky" = only what sends, pays or deletes;
                 # false = he has switched the question off (Settings). A caller that says nothing cannot show him a
                 # question, so for it such steps are not done at all.
@@ -374,6 +400,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, core.run(str(body["prompt"]), confirm=None if mode is False else refuse_risky, **kw))
                 mode = "all" if mode is True else mode if mode in ("all", "risky") else "" if mode is False else "refuse"
                 return self._stream(str(body["prompt"]), kw, confirm=mode, notice=notice)
+            if path == "/todos":
+                import todos
+                t = todos.mark(str(body.get("id", "")), str(body.get("state") or "done"))
+                return self._json(200, {"id": t["id"], "state": t["state"]})
+            if path == "/memory" and self._remote_ip() is None:  # from this Mac only, as the settings below
+                import memory
+                said = memory.forget(str(body["forget"])) if body.get("forget") else memory.remember(str(body.get("remember") or ""))
+                return self._json(200, {"said": said, "facts": memory.facts()})
+            if path == "/preferences" and self._remote_ip() is None:
+                days = body.get("audio_days")
+                if days in (0, 7, 30, 90):
+                    core.save_config({"audio_days": days})
+                return self._json(200, preferences())
             if path.startswith("/connections/") and self._remote_ip() is None:  # from this Mac only
                 import connections
                 if path == "/connections/github/login":
@@ -395,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
                                                            observation=look(max_age=0) if body.get("look") else None)})
             if path == "/nodes/register":
                 return self._register(body)
+        except RuntimeError as e:  # said on purpose, for whoever asked
+            return self._json(409, {"error": str(e)})
         except Exception as e:  # noqa: BLE001
             core.log(f"{path} failed:\n{traceback.format_exc()}")
             return self._json(500, {"error": str(e)})

@@ -40,6 +40,16 @@ PLATFORM = ("android" if os.environ.get("PREFIX", "").startswith("/data/data/com
 SHARED_GROUPS = {"notes"}  # a node's tools in these groups join the same group on the hub (others get the node's name)
 
 
+THEY = re.compile(r"\b(He|he|Him|him|His|his)\b")
+
+
+def by_name(text: str) -> str:
+    """Righthand's own instructions call its owner "he". Before a model reads them the owner's name goes in his place,
+    so they are right whoever that is. Only for text written here: never for what a screen, a note or a person said."""
+    name = owner()
+    return THEY.sub(lambda m: name + "'s" if m.group(1).lower() == "his" else name, text)
+
+
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
 
@@ -77,9 +87,10 @@ class Tool:
     action: bool = False
 
     def schema(self) -> dict:
+        params = {k: {**p, "description": by_name(p["description"])} if "description" in p else p for k, p in self.params.items()}
         return {"type": "function", "function": {
-            "name": self.name, "description": self.description,
-            "parameters": {"type": "object", "properties": self.params, "required": self.required},
+            "name": self.name, "description": by_name(self.description),
+            "parameters": {"type": "object", "properties": params, "required": self.required},
         }}
 
 
@@ -275,6 +286,7 @@ def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temper
         return {"content": content, "tool_calls": calls}
 
 
+REFUSED = "This action was not allowed: the answer was no."  # what the model is told when he presses Don't Allow
 STATS: dict = {}  # timing of the last streamed LLM turn, for the log
 QUESTION = re.compile(r"\?|\b(tell me|what|how many|how much|which|who|whose|when|where|why|is there|are there|does|do i|"
                       r"read|list|summar|explain|describe|check|find out|count)\b", re.I)
@@ -345,7 +357,7 @@ class ActionLines:
             return
         result = self.do(step)
         self.steps.append((step, result))
-        self.failed = result.startswith(("error", "He chose not to allow"))
+        self.failed = result.startswith(("error", REFUSED))
 
 
 # Words that mean a mark on the screen was asked for, and words in a reply that announce more work instead of reporting it done
@@ -369,6 +381,15 @@ def user_profile() -> str:
         return (CONFIG_DIR / "copilot-context.md").read_text().strip()
     except OSError:
         return ""
+
+
+def remembered() -> str:
+    """What he has asked Righthand to remember (agent/memory.py), as a part of the instructions; empty when nothing is."""
+    if ROLE != "hub":
+        return ""
+    import memory
+    kept = memory.for_prompt()
+    return f"\n\nWhat {owner()} has asked you to remember:\n{kept}" if kept else ""
 
 
 ASSISTANT_PROMPT = """You are Righthand, {owner}'s private assistant running entirely on his Mac. It is {now}.
@@ -436,7 +457,7 @@ out the instant you finish writing it:
 > note Subject: Keep it under ten words        (words beside it, no ring)
 > trace @200,300 @260,340 @320,300        (a freehand line through positions on the screen)
 > clear        (takes your marks away; they also go when he clicks the marked thing or leaves the app)
-Draw when he asks to be shown where something is or how to do something himself, when he asks which of several \
+Draw when he asks to be shown where something is or how to do something by hand, when he asks which of several \
 things match (mark each one), or when he asks you to draw or highlight. Several marks in one reply are fine; number \
 your words ("1. ...", "2. ...") for steps in order. Marking changes nothing in the app.
 A whole reply to "open my Documents folder" is these two lines and nothing else:
@@ -472,10 +493,11 @@ def system_prompt(device: str | None = None, screen: bool = False) -> str:
     # which other devices are reachable changes from minute to minute: for the island that goes with the question
     devices = "mac_* and ui tools act on his MacBook, where you run. Other devices, if any, are listed with his message." \
         if screen else devices_note(device)
-    s = ASSISTANT_PROMPT.format(now=now, devices=devices, owner=owner(), profile=user_profile() or "(no profile yet)")
+    s = by_name(ASSISTANT_PROMPT).format(now=now, devices=by_name(devices), owner=owner(),
+                                         profile=(user_profile() or "(no profile yet)") + remembered())
     if os.environ.get("RIGHTHAND_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
-        s = s.replace("private assistant running entirely on his Mac", "assistant on his Mac", 1)  # it would not be true
-    return s + SCREEN_PROMPT if screen else s
+        s = s.replace(by_name("private assistant running entirely on his Mac"), by_name("assistant on his Mac"), 1)  # it would not be true
+    return s + by_name(SCREEN_PROMPT) if screen else s
 
 
 def offered(groups: list[str] | None, actions: bool, only: list[str] | None = None) -> list[Tool]:
@@ -532,7 +554,7 @@ def screen_message(observation: str) -> dict:
     """The first user message of an island run: what is on his screen (text, plus a screenshot if one was taken).
     Built the same way at prewarm and at ask time, so the model's reading of it can be reused."""
     shots = IMAGE_MARK.findall(observation)
-    text = "On his screen right now:\n" + IMAGE_MARK.sub("", observation).strip()
+    text = "On the screen right now:\n" + IMAGE_MARK.sub("", observation).strip()
     img = image_message(shots[-1]) if shots else None
     return {"role": "user", "content": [{"type": "text", "text": text}, img["content"][1]] if img else text}
 
@@ -607,18 +629,18 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 verb = step_text.split()[0].lower().rstrip(":")
                 if repeats.get(step_text, 0) >= 2 and ("@" in step_text or verb in ("point", "hover")):  # the same spot a third time
                     r = ("error: you have done exactly this in your last two turns and it did not get you further. Do "
-                         "something different (gui_look shows the screen), or tell him what you could not do.")
+                         "something different (gui_look shows the screen), or say what you could not do.")
                 elif step_text.lower().startswith(("type ", "write ")) and step_text in typed_before:
                     r = ("error: you typed exactly this in your last turn. Typing it again would duplicate it: read what "
                          "the field contains now and continue from there.")
                 elif confirm and not confirm("ui", {"do": [step_text]}):
-                    r = "He chose not to allow this action."
+                    r = REFUSED
                 else:
                     t2 = time.time()
                     r = call_tool("ui_step", {"step": step_text})
                     acted += 1
                     log(f"> {step_text} -> {r[:120]!r} in {round((time.time() - t2) * 1000)} ms (at {round((time.time() - t1) * 1000)} ms of the round)")
-                ok = not r.startswith(("error", "He chose not to allow"))
+                ok = not r.startswith(("error", REFUSED))
                 if not ok:
                     failed.append({"tool": "ui", "error": f"{step_text}: {r.removeprefix('error: ')[:260]}"})
                 on_event({"result": {"tool": "ui", "ok": ok, "error": "" if ok else failed[-1]["error"]}})
@@ -702,7 +724,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
             elif per_tool.get(name, 0) > 5 and name in ("mac_find_files", "mcpfs_search", "notes_search", "github_search", "github_code_search"):
                 # the sixth search in one request: searching again with other words is not getting anywhere
                 result = (f"error: you have searched with {name} five times in this request. Stop searching: act on "
-                          "what is on screen, or tell him what you could not find.")
+                          "what is on screen, or say what you could not find.")
                 repeated += 1
                 repeats_total += 1
             elif calls_seen[key] > 1 and not TOOLS[name].action and name.startswith("gui_"):
@@ -712,23 +734,23 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 repeated += 1
             elif calls_seen[key] > 2 or (calls_seen[key] > 1 and not TOOLS[name].action):
                 result = ("error: you already ran exactly this and the result will not change. Use the result you have, "
-                          "try something different, or tell him what you could not find.")
+                          "try something different, or say what you could not find.")
                 repeated += 1
                 repeats_total += 1
             elif confirm and TOOLS[name].action and not confirm(name, args):
-                result = "He chose not to allow this action. Do not retry it. Say in a few words that you left it alone."
+                result = REFUSED + " Do not retry it. Say in a few words that you left it alone."
             else:
                 t1 = time.time()
                 result = call_tool(name, args)
                 acted += 1 if TOOLS[name].action else 0
             log(f"tool {name}({json.dumps(args, ensure_ascii=False)[:200]}) -> {len(result)} chars in {round((time.time() - t1) * 1000)} ms")
             if (lines and name in TOOLS and TOOLS[name].action and TOOLS[name].group in ("skills", "mac")
-                    and not result.startswith(("error", "He chose not"))):
+                    and not result.startswith(("error", REFUSED))):
                 # what a skill reports and what is now in front can differ: show the model the facts
                 result += "\n" + call_tool("ui_after", {"settle": 0.4}, limit=None)
             shots = IMAGE_MARK.findall(result)
             result = IMAGE_MARK.sub("", result)
-            ok = not result.startswith(("error", "He chose not to allow"))
+            ok = not result.startswith(("error", REFUSED))
             if not ok:
                 failed.append({"tool": name, "error": result.removeprefix("error: ").split("\n")[0][:300]})
             if on_event:

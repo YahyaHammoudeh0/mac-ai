@@ -74,6 +74,13 @@ def _owner() -> str:
 OWNER = _owner()
 
 
+def personal(prompt: str) -> str:
+    """The prompts below call the owner "he". The owner's name goes in his place before a model reads them, so they
+    are right whoever that is (as core.by_name does for the assistant)."""
+    text = re.sub(r"\b(He|he|Him|him|His|his)\b", lambda m: OWNER + "'s" if m.group(1).lower() == "his" else OWNER, prompt)
+    return text.replace("__OWNER__", OWNER)
+
+
 def copilot_groups() -> list[str]:
     """The sources the meeting copilot may read, as chosen in Settings > Connections (all of them by default)."""
     every = ["github", "meetings", "notes"]
@@ -135,10 +142,18 @@ def asr_context() -> str:
 
 
 def user_context() -> str:
+    """The profile, and what the owner has asked the assistant to remember (agent/memory.py keeps that file)."""
     try:
-        return CONTEXT_FILE.read_text().strip()
+        text = CONTEXT_FILE.read_text().strip()
     except OSError:
-        return ""
+        text = ""
+    try:
+        kept = [line for line in (CONFIG_DIR / "memory.md").read_text(errors="replace").splitlines() if line.startswith("- ")]
+    except OSError:
+        kept = []
+    while sum(len(line) + 1 for line in kept) > 2000:  # the newest that fit
+        kept.pop(0)
+    return (text + ("\n\nWorth remembering:\n" + "\n".join(kept) if kept else "")).strip()
 
 
 def clean_text(text: str) -> str:
@@ -587,7 +602,7 @@ class Live:
                 # projects by name far more often than about pull request numbers
                 repos = (agent("tool", {"name": "github_repos"}, timeout=60) or {}).get("result", "")
                 if repos and not repos.startswith(("error", "No repositories")):
-                    text = text[:13000] + "\n\nHis repositories, most recently worked on first (github_repo gives a project's README and documentation):\n" + repos[:3000]
+                    text = text[:13000] + f"\n\n{OWNER}'s repositories, most recently worked on first (github_repo gives a project's README and documentation):\n" + repos[:3000]
             if text and not text.startswith("error") and text[:16000] != self.brief:
                 self.brief = text[:16000]
                 self.warm()
@@ -604,7 +619,7 @@ class Live:
         return text
 
     def warm(self) -> None:
-        for prompt, body in ((COPILOT_PROMPT.replace('__OWNER__', OWNER), {"tools": suggest_tools()}), (ASK_PROMPT.replace('__OWNER__', OWNER), {"groups": copilot_groups()})):
+        for prompt, body in ((personal(COPILOT_PROMPT), {"tools": suggest_tools()}), (personal(ASK_PROMPT), {"groups": copilot_groups()})):
             out = agent("prewarm", {"system": self.system(prompt), **body}, timeout=120)
             if out:
                 log(f"live: prompt read ahead in {out.get('ms')} ms")
@@ -674,7 +689,7 @@ class Live:
         try:
             self.segs_at_suggest = len(self.segs)
             self.suggested_at = time.time()
-            system = self.system(COPILOT_PROMPT.replace('__OWNER__', OWNER))
+            system = self.system(personal(COPILOT_PROMPT))
             user = f"Meeting app: {self.app}\n{self.background()}Live transcript (most recent last):\n\n{self.transcript(6000)}"
             before = list(self.suggestions)
             text, shown = "", 0
@@ -723,7 +738,7 @@ class Live:
             self.suggest_lock.release()
 
     def ask(self, q: str) -> str:
-        system = self.system(ASK_PROMPT.replace('__OWNER__', OWNER))
+        system = self.system(personal(ASK_PROMPT))
         context = f"{self.background()}Live transcript so far:\n\n{self.transcript(30000)}"
         partial = ""
         self.answer = {"q": q, "a": "", "at": time.time(), "partial": True}
@@ -948,6 +963,30 @@ def job_loop() -> None:
         except Exception:  # noqa: BLE001
             log(f"meeting {session} failed:\n{traceback.format_exc()}")
         current_job["name"] = ""
+
+
+def drop_old_audio() -> None:
+    """Sound takes about 230 MB an hour. Settings > Meetings says how long to keep it after the notes are written
+    ("audio_days" in config.json; nothing there, or 0: for good). Only sound goes, and only where a note was written
+    and is still there: the note, its transcript and the session's own small files stay."""
+    while True:
+        try:
+            days = float(json.loads((CONFIG_DIR / "config.json").read_text()).get("audio_days") or 0)
+        except (OSError, ValueError, TypeError):
+            days = 0
+        for done in sorted(audio_dir().glob("*/done.json")) if days > 0 else []:
+            try:
+                d = json.loads(done.read_text())
+                if not d.get("note") or not Path(d["note"]).is_file() or time.time() - float(d.get("at") or time.time()) < days * 86400:
+                    continue
+                gone = [f for f in done.parent.iterdir() if f.suffix in (".pcm", ".wav") and f.is_file()]
+                for f in gone:
+                    f.unlink()
+                if gone:
+                    log(f"{done.parent.name}: sound deleted, {days:.0f} days after its notes were written (Settings > Meetings)")
+            except (OSError, ValueError, TypeError) as e:
+                log(f"{done.parent.name}: could not look at old sound: {e}")
+        time.sleep(3600)
 
 
 def requeue_pending() -> None:
@@ -1231,6 +1270,7 @@ def main() -> None:
             "Prefers short, direct, specific suggestions with numbers and next steps.\n")
     threading.Thread(target=job_loop, daemon=True).start()
     threading.Thread(target=remote_watchdog, daemon=True).start()
+    threading.Thread(target=drop_old_audio, daemon=True).start()
     requeue_pending()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True

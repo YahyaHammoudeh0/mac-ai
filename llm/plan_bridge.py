@@ -216,7 +216,7 @@ def as_history(history: list[dict]) -> str:
         elif role == "tool":
             lines.append(f"[result] {text or '(no output)'}")
         elif text:
-            lines.append(f"He: {text}")
+            lines.append(f"The owner: {text}")
     return "[Earlier in this conversation]\n" + "\n".join(lines) + "\n\n[Now]\n" if lines else ""
 
 
@@ -362,7 +362,7 @@ class Session:
                         if tools_offered:
                             return "tool_calls", calls, usage, first
                         # Righthand's last round of a task offers no tools: say so and let it finish in words
-                        self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer him in words now."}]}
+                        self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer in words now."}]}
                                      for _ in calls])
             elif kind == "result":
                 STATS["equivalent_usd"] += float(d.get("total_cost_usd") or 0) - getattr(self, "_cost", 0.0)
@@ -588,7 +588,7 @@ class CodexSession:
                     calls.append({"index": len(calls), "id": p.id, "type": "function",
                                   "function": {"name": p.name, "arguments": json.dumps(p.args, ensure_ascii=False)}})
                 else:  # Righthand's last round of a task offers no tools: say so and let it finish in words
-                    self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer him in words now."}]}])
+                    self.answer([{"content": [{"type": "text", "text": "No more tools in this task: answer in words now."}]}])
             elif m == "thread/tokenUsage/updated":
                 last = (pr.get("tokenUsage") or {}).get("last") or {}
                 cached = last.get("cachedInputTokens") or 0

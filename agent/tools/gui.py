@@ -105,7 +105,7 @@ def _ready() -> None:
 def _must_have_seen() -> None:
     if time.time() - SEEN["at"] > 180:
         raise RuntimeError("you have no current screenshot, so a position would be a guess. Call gui_look first; if "
-                           "that fails, stop and tell him Righthand cannot see the screen")
+                           "that fails, stop and say that Righthand cannot see the screen")
 
 
 def _own_capture_allowed() -> bool:
@@ -318,7 +318,7 @@ def _after(text: str) -> str:
         return f"{text} {now} The screen now is in the new screenshot.\n[[image:{_capture()}]]".replace("  ", " ")
     except Exception as e:  # noqa: BLE001
         return (f"error: the input was sent ({text}) but the screen cannot be seen, so nothing is confirmed: {e}. "
-                "Stop here and tell him exactly that.")
+                "Stop here and say exactly that.")
 
 
 def _point(x: float, y: float) -> tuple[int, int]:
@@ -742,14 +742,14 @@ def _dialog() -> str:
         return ""
     said = (d.get("text") or "").split(" Allowing control will")[0].strip()  # who wants what; the rest is boilerplate
     buttons = ", ".join(d.get("buttons") or [])
-    return (_short(said, 240) or "macOS is asking him something") + (f" [{buttons}]" if buttons else "")
+    return (_short(said, 240) or "macOS is asking something") + (f" [{buttons}]" if buttons else "")
 
 
 def _not_mine_to_answer() -> None:
     d = _dialog()
     if d:
-        raise RuntimeError(f'macOS is asking him a question that only he may answer: "{_short(d, 300)}". Nothing was '
-                           "done. Tell him what it asks; he clicks the answer himself")
+        raise RuntimeError(f'macOS is asking a question that only the person at the Mac may answer: "{_short(d, 300)}". Nothing was '
+                           "done. Say what it asks; the answer is theirs to click")
 
 
 MESSENGERS = {"com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "com.tinyspeck.slackmacgap",
@@ -839,8 +839,8 @@ def _observe(force_full: bool = False, since: str | None = None, brief: bool = F
     if asked:
         LAST["key"] = LAST["where"] = None
         SEEN["at"] = time.time()
-        return (f'On screen: a macOS dialog that only he may answer: "{_short(asked, 320)}". Tell him what it asks. '
-                "Do not click it: he answers it himself, and nothing else can be done until he has.")
+        return (f'On screen: a macOS dialog that only the person at the Mac may answer: "{_short(asked, 320)}". Say what it asks. '
+                "Do not click it: the answer is theirs, and nothing else can be done until it is given.")
     els = d["elements"]
     for _ in range(4):  # an Electron app that has just been asked to describe itself needs a moment to do so
         if not d.get("described") or len(els) >= 6:
@@ -1314,8 +1314,8 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
         shot = _capture(rect=CANVAS["rect"], max_pixels=420_000)
         core.log(f"look after drawing: {round((time.time() - t) * 1000)} ms (a picture of the canvas)")
         return ("What you drew is on the drawing area, shown in the screenshot (positions in it are the same @x,y). It is "
-                "usually right as it is: then tell him so in one short line and write no more action lines. Only if "
-                "something he asked for is clearly missing, add just that one thing; never draw again what is "
+                "usually right as it is: then say so in one short line and write no more action lines. Only if "
+                "something that was asked for is clearly missing, add just that one thing; never draw again what is "
                 f"already there.\n[[image:{shot}]]")
     _page_loaded(_front().get("bundle", ""))
     before = LAST.get("state")

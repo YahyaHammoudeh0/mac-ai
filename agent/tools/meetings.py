@@ -71,7 +71,7 @@ def meeting_live() -> str:
     out = [f"Recording {d.get('app', 'a meeting')} on {d.get('device', 'mac')}, {round(d.get('elapsed', 0) / 60)} min so far."]
     out += [f"{'Me' if c['who'] == 'Me' else 'Others'}: {c['text']}" for c in (d.get("captions") or [])[-12:]]
     if d.get("suggestions"):
-        out.append("Copilot suggestions on his screen: " + " | ".join(s["text"] for s in d["suggestions"][:3]))
+        out.append("Copilot suggestions on screen: " + " | ".join(s["text"] for s in d["suggestions"][:3]))
     return "\n".join(out)
 
 
@@ -88,5 +88,35 @@ def meetings_open(name: str, reveal: bool = False) -> str:
         if want in p.stem.lower():
             subprocess.run(["/usr/bin/open", *(["-R"] if reveal else []), str(p)], check=True, timeout=15)
             return (f"{'Revealed' if reveal else 'Opened'} {p.name}. Meeting notes are plain files in {p.parent}, not in an "
-                    "Obsidian vault, so it opened in this Mac's default app for Markdown files; tell him that if he asked for Obsidian.")
+                    "Obsidian vault, so it opened in this Mac's default app for Markdown files; say so if Obsidian was asked for.")
     return f"error: no meeting matches {name!r}."
+
+
+@tool(group="meetings", description=(
+    "Open to-dos from meetings: the action items in his meeting notes that are not ticked off, newest meeting first, "
+    "with who they are for. Use for 'what did I promise', 'what do I have to do', 'what am I waiting for from Ingrid'."),
+      params={"whose": {"type": "string", "enum": ["me", "others", "all"], "description": "me (default): his own; others: what other people owe"},
+              "about": {"type": "string", "description": "Only those naming this person or thing"},
+              "days": {"type": "integer", "description": "Only meetings of the last so many days (default 30; 0 for all)"}})
+def todos_list(whose: str = "me", about: str = "", days: int = 30) -> str:
+    import todos
+    every = todos.items(days=max(0, int(days)))
+    got = [t for t in every if (whose == "all" or t["mine"] == (whose == "me"))
+           and (not about or about.lower() in f"{t['who']} {t['text']} {t['meeting']}".lower())]
+    return todos.as_text(got[:60]) or f"No open to-dos like that in the last {days} days ({len(every)} open in all, counting other people's)."
+
+
+@tool(group="meetings", action=True, description=(
+    "Tick off one meeting to-do in its note, when he says it is done (or drop it, when he says it is not a to-do)."),
+      params={"todo": {"type": "string", "description": "Its id from todos_list, or a few words of it"},
+              "state": {"type": "string", "enum": ["done", "dropped", "open"], "description": "done by default"}},
+      required=["todo"])
+def todos_mark(todo: str, state: str = "done") -> str:
+    import todos
+    hit = todos.find(todo) or [t for t in todos.items(states=("done", "dropped")) if t["id"] == todo.strip()]
+    if not hit:
+        raise RuntimeError(f"No open to-do matches {todo!r}.")
+    if len(hit) > 1:
+        raise RuntimeError("Several to-dos fit, so none was changed:\n" + todos.as_text(hit[:8]))
+    t = todos.mark(hit[0]["id"], state)
+    return f"{ {'done': 'Ticked off', 'dropped': 'Dropped', 'open': 'Open again'}[t['state']]}: {t['text']} ({t['meeting']}, {t['day']})"

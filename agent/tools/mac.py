@@ -81,7 +81,7 @@ def resolve_app(name: str) -> str:
             return scored[0][1]
         hits = [a for r, a in scored if r >= 0.6]
     raise RuntimeError(f"no app called {name!r} on this Mac" + (f". Nearest: {', '.join(hits)}" if hits else "")
-                       + ". Do not try other spellings: ask him which app he means")
+                       + ". Do not try other spellings: ask which app is meant")
 
 
 @tool(group="mac", action=True, description="Open (or bring to the front) an application by name, e.g. 'Notes', 'Xcode', 'Brave Browser'.",

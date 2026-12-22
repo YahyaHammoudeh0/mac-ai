@@ -66,7 +66,7 @@ def _run_or_wait_for_him(language: str, src: str, argv: list[str], limit: float)
         notice(f"macOS is asking: {asked[:260]} Click Allow and this continues by itself.")
         t.join(DIALOG_WAIT)
         if t.is_alive():
-            return 1, "", "he has not answered macOS's question yet", True
+            return 1, "", "macOS's question has not been answered yet", True
         return box[0] if box else None
     t.join(max(0.1, limit - 2.5))
     if t.is_alive():
@@ -103,8 +103,8 @@ def _hint(msg: str) -> str:
     if "-1743" in msg or "not authorized" in msg.lower():
         return msg + " (macOS blocked it: allow Righthand under System Settings > Privacy & Security > Automation.)"
     if "-1712" in msg or "timed out" in msg.lower():
-        return msg + (" (macOS is probably asking whether Righthand may control that app: he should click Allow and ask "
-                      "again. For now do it with action lines instead, or tell him.)")
+        return msg + (" (macOS is probably asking whether Righthand may control that app: click Allow and ask "
+                      "again. For now do it with action lines instead, or say so.)")
     return msg
 
 
