@@ -73,10 +73,13 @@ def _inside(state: dict, folder: str) -> str:
     "grown, what can be cleared safely and what is worth a look. Use it for anything about storage, disk space or a full "
     "disk, and never System Settings, which counts nearly every file as \"Documents\". Then tell him where the room goes and "
     "what he could do, largest first, with sizes."),
-    params={"folder": {"type": "string", "description": "Only to look further into one folder: its path as an earlier answer gave it"}})
-def storage_look(folder: str = "") -> str:
+    params={"folder": {"type": "string", "description": "Only to look further into one folder: its path as an earlier answer gave it"},
+            "models": {"type": "boolean", "description": "true for all AI models on this Mac: size, when each was downloaded and last opened, and which ones Righthand runs on"}})
+def storage_look(folder: str = "", models: bool = False) -> str:
     _here_only()
     state = storage.current(tell=core.working)
+    if models is True:
+        return _models(state["sizes"])
     if folder.strip():
         one = _inside(state, folder.strip())
         if one:
@@ -113,13 +116,31 @@ def storage_look(folder: str = "") -> str:
     for what, title in (("models", "AI models (can be downloaded again)"), ("machines", "Disks of virtual machines (what is in them would be lost)"),
                         ("archives", "Archives and installers")):
         large = [x for x in look[what] if x[1] > 1e6][:6 if what == "models" else 4]
+        if what == "models" and len(look[what]) > len(large):
+            title += f", the largest of {len(look[what])}; storage_look with models=true lists them all"
         if large:
             out.append(f"\n{title}:")
-            out += [f"- {short(p)}{' (' + storage.models_in(p) + ')' if what == 'models' and storage.models_in(p) else ''}: {gb(kb)}, last opened {_day(at)}{', RIGHTHAND ITSELF USES IT: to be kept' if what == 'models' and storage.ours(p) else ''}" for p, kb, at in large]
+            out += [f"- {short(p)}{' (' + storage.models_in(p) + ')' if what == 'models' and storage.models_in(p) else ''}: {gb(kb)}, last opened {_day(at)}{', RIGHTHAND ITSELF RUNS ON IT: to be kept' if what == 'models' and storage.ours(p) else ''}" for p, kb, at in large]
     if any(x[1] > 1e6 for v in look.values() for x in v):
-        out.append("\nOnly he knows which of these he needs. You cannot delete them: he does that in Finder, and you can open the folder for him.")
+        out.append("\nOnly he knows which of these he needs. What he tells you to delete, storage_trash moves to the Trash.")
     text = "\n".join(out)
     return text if len(text) < core.MAX_RESULT_CHARS else text[:core.MAX_RESULT_CHARS - 60].rsplit("\n", 1)[0] + "\n(More: ask for one folder.)"
+
+
+def _models(sizes: dict[str, int]) -> str:
+    out = ["AI models on this Mac, largest first:"]
+    for p, kb, at in storage.worth_a_look(sizes)["models"]:
+        try:
+            made = time.strftime("%d %B %Y", time.localtime(os.stat(p).st_birthtime))
+        except (OSError, AttributeError):
+            made = "?"
+        several = storage.models_in(p)
+        out.append(f"- {short(p)}{' (' + several + ')' if several else ''}: {gb(kb)}, downloaded {made}, last opened {_day(at)}"
+                   + (", RIGHTHAND ITSELF RUNS ON IT: to be kept" if storage.ours(p) else ""))
+    if len(out) == 1:
+        return "No AI models were found on this Mac's disks."
+    return "\n".join(out[:40]) + ("\nWhen he speaks of old and new ones, go by the dates. storage_trash moves those he names to the Trash; if it is not "
+                                 "clear which he means, ask, with their names.")
 
 
 MOST = 20                      # folders on one card: more could not be read before saying yes
@@ -135,19 +156,71 @@ def chosen(folders: list[str] | None) -> list[dict]:
     return [c for c in can if c["path"] in want][:MOST]
 
 
-def preview(args: dict) -> str:
-    """What the card says before anything is deleted: the folders themselves, whatever the model has told him. The call
-    is held to those (service.py, risky_reason and agreed)."""
+def _to_trash(items) -> tuple[list[str], list[str]]:
+    """(the paths he may put in the Trash, why others may not). Only what a measurement found, by its whole path."""
+    sizes, paths, left = storage.known().get("sizes") or {}, [], []
+    for x in ([items] if isinstance(items, str) else items or [])[:MOST]:
+        p = os.path.realpath(os.path.expanduser(str(x).strip())).rstrip("/")
+        why = "is not among the large things that were measured" if p not in sizes else storage.may_go(p)
+        if why:
+            left.append(f"{short(p)} {why}")
+        elif not any(p == q or p.startswith(q + "/") for q in paths):
+            paths = [q for q in paths if not q.startswith(p + "/")] + [p]
+    return paths, left
+
+
+def preview(name: str, args: dict) -> str:
+    """What the card says before anything goes: the folders themselves, whatever the model has told him. The call is held
+    to those: args["card"], which is no argument of the tool's (service.py, risky_reason and agreed)."""
+    if name == "storage_trash":
+        paths, _ = _to_trash(args.get("items"))   # what may not go stays in the call, which says why
+        args["card"] = paths
+        sizes = storage.known().get("sizes") or {}
+        return (f"This moves {gb(sum(sizes.get(p, 0) for p in paths))} to the Trash. The room comes free when you empty it.\n"
+                + "\n".join(f"{short(p)}  {gb(sizes.get(p, 0))}" for p in paths)) if paths else ""
     which = chosen(args.get("folders") or None)
-    args["folders"] = [c["path"] for c in which]
+    args["folders"] = args["card"] = [c["path"] for c in which]
     if not which:
         return ""   # there is nothing to ask him about; the tool says so
     return (f"This deletes {gb(sum(c['kb'] for c in which))} of build results for good. They are made again when they are needed.\n"
             + "\n".join(f"{short(c['path'])}  {gb(c['kb'])}" for c in which))
 
 
-def agreed(args: dict) -> None:
-    _agreed.paths = frozenset(args.get("folders") or [])
+def agreed(name: str, args: dict) -> None:
+    _agreed.paths = (name, frozenset(args.get("card") or []))
+
+
+def _yes(name: str) -> frozenset:
+    """What he has said yes to for this very call. Used once."""
+    said, _agreed.paths = getattr(_agreed, "paths", None), None
+    return said[1] if said and said[0] == name else frozenset()
+
+
+ASK_FIRST = "he has to see what goes and say yes first, which works only when he asks in the notch."
+
+
+@tool(group="mac", action=True, description=(
+    "Move large files or folders that he names (an old AI model, a disk image, an archive, a project he no longer needs) to the Trash. "
+    "Use this for 'delete', 'remove' or 'throw away' of anything storage_look shows, never dragging. He sees what goes and "
+    "says yes first, so call it at once with what he named. It answers with what was really moved: say that and nothing more, and "
+    "that the room comes free when he empties the Trash."),
+    params={"items": {"type": "array", "items": {"type": "string"}, "description": "Full paths as storage_look gave them"}}, required=["items"])
+def storage_trash(items: list[str]) -> str:
+    _here_only()
+    yes = _yes("storage_trash")
+    paths, left = _to_trash(items)
+    if not paths:
+        raise RuntimeError(f"Nothing was moved: {'; '.join(left) or 'no path was given'}.")
+    paths = [p for p in paths if p in yes]
+    if not paths:
+        raise RuntimeError(f"Nothing was moved: {ASK_FIRST}")
+    sizes = dict(storage.known().get("sizes") or {})
+    done, more = storage.trash(paths, tell=core.working)
+    left += more
+    if not done:
+        raise RuntimeError(f"Nothing was moved: {'; '.join(left)}.")
+    return (f"Moved to the Trash ({gb(sum(sizes.get(p, 0) for p in done))}): {', '.join(short(p) for p in done)}. The room comes free when he empties the Trash."
+            + (f" NOT moved: {'; '.join(left)}." if left else ""))
 
 
 @tool(group="mac", action=True, description=(
@@ -156,13 +229,13 @@ def agreed(args: dict) -> None:
     params={"folders": {"type": "array", "items": {"type": "string"}, "description": "Paths from the \"Safe to clear\" list; leave out for all of them"}})
 def storage_clear(folders: list[str] | None = None) -> str:
     _here_only()
-    yes, _agreed.paths = getattr(_agreed, "paths", None), None
+    yes = _yes("storage_clear")
     which = chosen(folders or [])
     if not which:
         raise RuntimeError("None of those is on the list of what is safe to clear. Look with storage_look first; anything else he deletes himself in Finder.")
-    which = [c for c in which if c["path"] in (yes or ())]
+    which = [c for c in which if c["path"] in yes]
     if not which:
-        raise RuntimeError("Nothing was deleted: he has to see the folders and say yes first, which works only when he asks in the notch.")
+        raise RuntimeError(f"Nothing was deleted: {ASK_FIRST}")
     freed, done, left = storage.clear(which, tell=core.working)
     return ((f"Cleared {len(done)} folder{'' if len(done) == 1 else 's'}: {freed / storage.GB:.0f} GB came free." if done else "Nothing was cleared.")
             + (f" Left alone: {'; '.join(left[:6])}." if left else "")

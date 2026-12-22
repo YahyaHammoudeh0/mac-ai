@@ -75,7 +75,7 @@ class Storage(unittest.TestCase):
         """As from the notch: the card, his yes, and the call that it was for."""
         said = service.risky_reason("storage_clear", args, "clear it")
         if said:
-            tools.agreed(args)
+            tools.agreed("storage_clear", args)
         return said, self.call("storage_clear", **args)
 
     def test_large_things_are_found_at_any_depth(self):
@@ -106,6 +106,7 @@ class Storage(unittest.TestCase):
 
     def test_the_answer(self):
         t = build(HOME / "code" / "app" / "target")
+        (HOME / "Music box").mkdir()
         measured({HOME / "code": 60, HOME / "code" / "app": 58, t: 40, HOME / "Music box": 3}, left=[str(HOME / "Pictures")])
         said = self.call("storage_look")
         self.assertIn("20.0 GB free of 500 GB", said)
@@ -115,6 +116,8 @@ class Storage(unittest.TestCase):
         self.assertNotIn("STILL MEASURING", said)
 
     def test_one_folder(self):
+        for n in range(27):
+            (HOME / "code" / f"p{n}").mkdir()
         measured({HOME / "code": 60, **{HOME / "code" / f"p{n}": 2 for n in range(27)}}, left=[str(HOME / "Library/Containers")])
         for folder in ("~/code", "code", str(HOME / "code") + "/"):
             said = self.call("storage_look", folder=folder)
@@ -181,7 +184,7 @@ class Storage(unittest.TestCase):
         b = build(HOME / "code" / "b")  # there to be cleared only after the card was shown
         measured({a: 5, b: 5})
         self.assertFalse(service.refuse_risky("storage_clear", {}, "clear it"))  # someone else tries meanwhile
-        tools.agreed(args)
+        tools.agreed("storage_clear", args)
         self.call("storage_clear", folders=[str(a), str(b)])
         self.assertEqual((a.exists(), b.exists()), (False, True))
         self.assertIn("say yes first", self.call("storage_clear", folders=[str(b)]))  # one yes is for one call
@@ -310,6 +313,77 @@ class Storage(unittest.TestCase):
         with mock.patch.object(storage, "mounts", lambda: two(20 * 10**9 if t.exists() else 120 * 10**9)):
             self.assertIn("100 GB came free", self.clear_with_a_yes()[1])
 
+    def to_trash(self, *items, yes=True, moves=True):
+        """As from the notch. The Trash is a folder beside; moves=False: macOS says it did and nothing happened."""
+        there = HOME / "code" / "the trash"
+        there.mkdir(exist_ok=True)
+
+        def run(cmd, **_):
+            self.assertEqual(cmd[:2], ["/usr/bin/trash", "--stopOnError"])
+            if moves:
+                os.rename(cmd[2], there / Path(cmd[2]).name)
+            return mock.Mock(returncode=0, stderr="")
+        args = {"items": [str(i) for i in items]}
+        said = service.risky_reason("storage_trash", args, "delete it")
+        if said and yes:
+            tools.agreed("storage_trash", args)
+        with mock.patch.object(storage.subprocess, "run", run):
+            return said, self.call("storage_trash", items=args["items"])
+
+    def test_what_he_names_goes_to_the_trash(self):
+        a, b = HOME / "code" / "old model", HOME / "code" / "old image.dmg"
+        a.mkdir()
+        b.write_text("x")
+        measured({HOME / "code": 60, a: 30, b: 9})
+        said, did = self.to_trash(a, b, yes=False)
+        self.assertIn("This moves 39 GB to the Trash", said)
+        self.assertIn("say yes first", did)
+        self.assertTrue(a.exists() and b.exists())
+        did = self.to_trash(a, b)[1]
+        self.assertTrue(did.startswith("Moved to the Trash (39 GB): ~/code/old model, ~/code/old image.dmg."), did)
+        self.assertFalse(a.exists() or b.exists())
+        self.assertEqual(storage._load()["sizes"], {str(HOME / "code"): int(60e9 / 1024) - int(30e9 / 1024) - int(9e9 / 1024)})
+
+    def test_moved_is_said_only_of_what_is_gone(self):
+        a = HOME / "code" / "old model"
+        a.mkdir()
+        measured({a: 30})
+        did = self.to_trash(a, moves=False)[1]
+        self.assertTrue(did.startswith("error: Nothing was moved"), did)
+        self.assertIn(str(a), storage._load()["sizes"])
+
+    def test_what_must_not_go_to_the_trash(self):
+        models = HOME / "code" / "models"
+        used, spare = models / "New-7B", models / "Old-7B"
+        for p in (used, spare, HOME / "Documents" / "work", HOME / "Library" / "Caches" / "thing", HOME / "Library" / "Mail", HOME / ".ssh"):
+            p.mkdir(parents=True, exist_ok=True)
+        core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        env = core.CONFIG_DIR / "machine.env"
+        env.write_text(f"# RIGHTHAND_LLM_MODEL={spare}\nRIGHTHAND_OMLX_MODEL_DIR={models}\nRIGHTHAND_LLM_LOCAL_MODEL=New-7B\n")
+        self.addCleanup(env.unlink)
+        os.symlink(spare, HOME / "code" / "link")
+        for p, may in ((used, False), (used / "weights", False), (models, False), (HOME / "code", False), (HOME, False), (spare, True), (HOME / "Documents", False),
+                       (HOME / "Documents" / "work", True), (HOME / "Library" / "Caches", False), (HOME / "Library" / "Caches" / "thing", True),
+                       (HOME / "Library" / "Mail", False), (HOME / ".ssh", False), (Path("/Applications"), False), (Path("/usr/bin"), False),
+                       (REPO, False), (REPO.parent, False), (HOME / "code" / "link", False), (HOME / "nothing", False)):
+            if p == used / "weights":
+                p.mkdir()
+            self.assertEqual(storage.may_go(str(p)) == "", may, p)
+        measured({used: 30, spare: 30})
+        said, did = self.to_trash(used, spare)
+        self.assertNotIn("New-7B", said)
+        self.assertIn("NOT moved: ~/code/models/New-7B is needed by Righthand itself", did)
+        self.assertTrue(used.exists() and not spare.exists())
+        self.assertIn("was not among", self.to_trash(HOME / "Documents" / "work")[1].replace("is not among", "was not among"))   # never measured, so never shown to him
+
+    def test_what_he_has_removed_himself_is_not_listed(self):
+        a = HOME / "code" / "old model"
+        a.mkdir()
+        measured({HOME / "code": 60, a: 30})
+        a.rmdir()
+        self.assertNotIn("old model", self.call("storage_look"))
+        self.assertIn("- ~/code: 30 GB", self.call("storage_look"))
+
     def test_measuring_by_itself(self):
         now = time.time()
         with mock.patch.object(storage, "begin") as begin, mock.patch.object(storage, "on_power", lambda: True):
@@ -343,10 +417,13 @@ class Storage(unittest.TestCase):
         measured({m / "w.safetensors": 9})
         said = self.call("storage_look")
         self.assertIn("~/models--maker--name: 9.0 GB, last opened today", said)
-        self.assertNotIn("USES IT", said)
+        self.assertNotIn("RUNS ON IT", said)
         core.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         (core.CONFIG_DIR / "machine.env").write_text(f'RIGHTHAND_LLM_MODEL="{m.parent}/snapshots/local"\n')
-        self.assertIn("last opened today, RIGHTHAND ITSELF USES IT", self.call("storage_look"))
+        for args in ({}, {"models": True}):
+            self.assertIn("last opened today, RIGHTHAND ITSELF RUNS ON IT", self.call("storage_look", **args))
+        self.assertIn("downloaded " + time.strftime("%d %B %Y"), self.call("storage_look", models=True))
+        (core.CONFIG_DIR / "machine.env").unlink()
         self.assertTrue(self.clear_with_a_yes(folders=[str(m.parent)])[1].startswith("error"))
 
 

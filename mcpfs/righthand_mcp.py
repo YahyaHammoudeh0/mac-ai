@@ -65,7 +65,7 @@ def main() -> None:
             tools = []
             for t in raw_tools:
                 # the screen has a server of its own (agent/computer_mcp.py), and what is deleted for good he has to see first
-                if t.get("group") in ("internal", "mcpfs", "gui") or t["name"] == "storage_clear":
+                if t.get("group") in ("internal", "mcpfs", "gui") or t["name"] in ("storage_clear", "storage_trash"):
                     continue
                 tools.append({
                     "name": t["name"],

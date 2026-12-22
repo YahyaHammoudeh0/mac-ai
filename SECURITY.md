@@ -84,8 +84,8 @@ person's project: expect an answer within a week or so, not within hours.
   (`get.sh`) trusts the address it came from. Where no address is set, updates come from the repository this copy was cloned
   from, which is trusted as `git pull` does.
 - What takes up your disks is measured by reading sizes and names, never contents. With a cloud model, the names of your large
-  folders go to that service when you ask. Righthand can delete only what Rust and Xcode have built and build again, after
-  a card that names each folder.
+  folders go to that service when you ask. Righthand deletes for good only what Rust and Xcode have built and build again; other
+  large things you name go to the Trash. Both wait for your yes on a card that names each one, and nothing but the notch can do it.
 - A direct call to one tool (`POST /tool`), a skill, or a Shortcut is run as asked, without that check; except the tools for
   the screen, which ask you first.
 - The search index (`~/Library/Caches/righthand/find.sqlite`) holds a copy of the text of your notes, meetings and kept

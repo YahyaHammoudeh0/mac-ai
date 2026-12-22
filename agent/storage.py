@@ -9,9 +9,10 @@ macOS guards some folders (Documents, Photos, other apps' data) and would ask ab
 a question on screen can hold up every service that runs from an external disk (docs/NOTES.md, The external-drive trap).
 What macOS would ask about is left out, and the answer says so.
 
-Only two kinds of folder can be cleared, both made again by the tools that made them: what Rust's cargo builds, and
-Xcode's. Only those that a measurement found, never one named by the model; each is looked at again just before, and
-one that was used in the last day or is in use is left alone.
+Only two kinds of folder are ever deleted for good, both made again by the tools that made them: what Rust's cargo
+builds, and Xcode's. Only those that a measurement found, never one named by the model; each is looked at again just
+before, and one that was used in the last day or is in use is left alone. Other large things he names (an old model, a
+disk image) go to the Trash, from where he can take them back, unless Righthand or macOS needs them (may_go).
 """
 from __future__ import annotations
 
@@ -288,7 +289,17 @@ def begin(gently: bool = False) -> Scan:
 
 def known() -> dict:
     """What has been measured, without measuring: the newest measurement, or what the first one has so far. {} for nothing."""
-    return _load() or (_scan.so_far() if _scan else {})
+    state = _load() or (_scan.so_far() if _scan else {})
+    return still_there(state) if state else {}
+
+
+def still_there(state: dict) -> dict:
+    """Without what he has moved or deleted himself since."""
+    gone: list[str] = []
+    for p in sorted(state["sizes"]):   # a folder comes before what is in it
+        if not (gone and p.startswith(gone[-1] + "/")) and not os.path.lexists(p):
+            gone.append(p)
+    return without(state, gone) if gone else state
 
 
 def current(wait: float = 45, tell=lambda words: None) -> dict:
@@ -299,7 +310,7 @@ def current(wait: float = 45, tell=lambda words: None) -> dict:
         _save({**state, "asked": time.time()})
         if time.time() - state["at"] > FRESH:
             begin()
-        return {**state, "missing": []}
+        return {**still_there(state), "missing": []}
     scan, until = begin(), time.time() + wait
     tell("Measuring the disks")
     while not scan.ready.wait(2) and time.time() < until:
@@ -419,6 +430,8 @@ def worth_a_look(sizes: dict[str, int]) -> dict[str, list[tuple[str, int, float]
         if not what or os.path.isdir(path):
             continue
         named = path
+        if what == "models" and kb < 1e5:
+            continue
         if what == "models":
             hub = re.match(r"(.*/models--[^/]+)/", path) or re.match(r"(.*)/blobs/[0-9a-f]{2}/", path)  # or where all models share their files
             named = hub.group(1) if hub else str(Path(path).parent)
@@ -432,15 +445,83 @@ def worth_a_look(sizes: dict[str, int]) -> dict[str, list[tuple[str, int, float]
     return {k: sorted(((p, kb, at) for p, (kb, at) in v.items()), key=lambda x: -x[1]) for k, v in out.items()}
 
 
+def settings() -> dict[str, str]:
+    """Righthand's own settings for this Mac (machine.env)."""
+    try:
+        lines = (core.CONFIG_DIR / "machine.env").read_text().splitlines()
+    except OSError:
+        return {}
+    return {k.strip(): os.path.expanduser(v.strip().strip("\"'")) for k, _, v in (x.partition("=") for x in lines) if v and not k.lstrip().startswith("#")}
+
+
+AROUND = {"HF_HUB_CACHE", "RIGHTHAND_HOME", "RIGHTHAND_OMLX_MODEL_DIR", "RIGHTHAND_OMLX_CACHE_DIR", "RIGHTHAND_MEETINGS_DIR"}  # folders that hold other things too
+
+
+def needed() -> tuple[set[str], set[str]]:
+    """What Righthand cannot do without: (things that stay whole, folders that must stay but hold other things too)."""
+    whole, around = {str(REPO), str(core.CONFIG_DIR), os.path.realpath(__file__)}, {str(HOME)} | {os.path.realpath(HOME / f) for f in STAY}   # Downloads, say, may live on another disk
+    conf = settings()
+    for k, v in conf.items():
+        for part in (v, os.path.realpath(v)) if v.startswith("/") else ():
+            (around if k in AROUND else whole).add(part)
+    names = [n.split("=")[-1].strip() for k in ("RIGHTHAND_LLM_LOCAL_MODEL", "RIGHTHAND_LLM_EXTRA_MODELS") for n in conf.get(k, "").split(",") if n.strip()]
+    home = conf.get("RIGHTHAND_OMLX_MODEL_DIR") or str(HOME / "Library" / "Application Support" / "Righthand" / "models")
+    for n in names:
+        whole |= {os.path.join(home, n), os.path.realpath(os.path.join(home, n))}
+    return whole, around
+
+
+STAY = {"Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"}
+
+
+def may_go(path: str) -> str:
+    """Why this must not go to the Trash, or "" when he may put it there."""
+    if not path.isprintable() or os.path.islink(path) or os.path.realpath(path) != path or not os.path.lexists(path):
+        return "is not there under that name"
+    whole, around = needed()
+    if any(path == w or w.startswith(path + "/") or path.startswith(w + "/") for w in whole) or any(a == path or a.startswith(path + "/") for a in around):
+        return "is needed by Righthand itself"
+    if path.startswith(str(HOME) + "/"):
+        first, *rest = path[len(str(HOME)) + 1:].split("/")
+        if first.startswith(".") or (first in STAY and not rest) or (first == "Library" and rest[:1] != ["Caches"]) or (first == "Library" and len(rest) < 2):
+            return "belongs to macOS or to a program, so he has to do it himself in Finder"
+        return ""
+    disk = disk_of(path, mounts())
+    if disk == "/" or os.path.relpath(path, disk).startswith("."):
+        return "belongs to macOS or to a program, so he has to do it himself in Finder"
+    return ""
+
+
+def trash(paths: list[str], tell=lambda words: None) -> tuple[list[str], list[str]]:
+    """Moves these to the Trash, where he can take them back: (what is there now, what is not and why). Said to be moved
+    only when it is gone from its place."""
+    busy, done, left = in_use(paths), [], []
+    for p in paths:
+        why = may_go(p) or ("is open in a program" if p in busy else "")
+        if why:
+            left.append(f"{short(p)} {why}")
+            continue
+        tell(f"Moving {called(p) or short(p)} to the Trash")
+        try:
+            r = subprocess.run(["/usr/bin/trash", "--stopOnError", p], capture_output=True, text=True, timeout=120)
+            why = (r.stderr.strip().splitlines() or ["macOS did not say why"])[-1][:160]
+        except (OSError, subprocess.SubprocessError) as e:
+            why = str(e)[:160]
+        if os.path.lexists(p):
+            left.append(f"{short(p)} could not be moved ({why})")
+        else:
+            done.append(p)
+            _gone.append((time.time(), p))
+    if _load() and done:
+        _save(without(_load(), done))
+    core.log(f"storage: {len(done)} moved to the Trash, {len(left)} not")
+    return done, left
+
+
 def ours(model: str) -> bool:
     """Is this one of the models that Righthand's own settings name?"""
-    try:
-        said = [line.split("=", 1)[1].strip().strip("\"'") for line in (core.CONFIG_DIR / "machine.env").read_text().splitlines()
-                if re.match(r"RIGHTHAND_\w*(MODEL|MODELS|FALLBACK)=", line)]
-    except OSError:
-        return False
-    names = {n for v in said for part in v.split(",") for n in re.split(r"[/=]", part) if len(n) > 3}
-    return os.path.basename(model) in names
+    whole, _ = needed()
+    return any(w == model or w.startswith(model + "/") for w in whole)
 
 
 def grown(state: dict, days: float = 8) -> list[tuple[str, int, float]]:

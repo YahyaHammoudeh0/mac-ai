@@ -557,6 +557,34 @@ class Releases(Updating):
         self.assertFalse((self.dir / "new" / "Righthand").exists())
 
 
+class Dragging(unittest.TestCase):
+    """Letting go of something is not its having moved: what it says of it waits until it has seen the screen."""
+    def test_it_looks_before_it_says_that_something_moved(self):
+        rounds, waiting = [], {"look": False}
+
+        def model(messages, *_, on_delta=None, **__):
+            rounds.append(messages[-1]["content"])
+            words = "> drag old.dmg to Trash\nMoved it to the Trash." if len(rounds) == 1 else "It is still there: it did not move."
+            on_delta(words)
+            return {"content": words}
+
+        def step(step):
+            waiting["look"] = True
+            return "Let go of old.dmg over Trash. Whether it moved is not known yet."
+
+        def after(**_):
+            waiting["look"] = False
+            return 'In front: Finder. old.dmg is still in the window.'
+        T = lambda name, fn: core.Tool(name, "internal", "", {"step": {}, "brief": {}}, [], fn)  # noqa: E731
+        said = []
+        with mock.patch.dict(core.TOOLS, {"ui_step": T("ui_step", step), "ui_after": T("ui_after", after),
+                                          "gui_drew": T("gui_drew", lambda: "yes" if waiting["look"] else "")}, clear=True), \
+                mock.patch.object(core, "chat", model):
+            out = core.run("Put old.dmg in the Trash", actions=True, screen=True, on_event=lambda e: said.append(e.get("delta") or ""))
+        self.assertEqual((len(rounds), out["answer"]), (2, "It is still there: it did not move."))
+        self.assertNotIn("Moved it", "".join(said))
+
+
 class Memory(unittest.TestCase):
     def setUp(self):
         memory.FILE.unlink(missing_ok=True)

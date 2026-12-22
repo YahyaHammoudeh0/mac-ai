@@ -188,6 +188,7 @@ RECT = {"last": (0.0, 0.0, 1000.0, 1000.0), "shown": (0.0, 0.0, 1000.0, 1000.0)}
 
 
 CANVAS: dict = {}  # the drawing area of the web page in front: where it is in the page, and (once measured) on screen
+DROPPED: dict = {}  # what was dragged by its name and where to, until it has been looked at: only the screen shows whether it moved
 DREW = {"n": 0}    # positions used on that drawing area since it was last looked at: the result has to be checked by eye
 
 
@@ -1276,6 +1277,9 @@ def _step1(step: str) -> str:
         # a thing picked up by name (a file, a window, a slider) is only taken after a moment's hold
         if not _act([{"do": "drag", "points": points, "hold": 0.3 if named else 0.06}]):
             raise RuntimeError("Righthand.app is not running, and dragging needs it")
+        if named and not _guest():   # another agent looks for itself
+            DROPPED.update(what=flat[0], to=flat[-1])   # letting go of something is not yet its having moved
+            return f"Let go of {flat[0]} over {flat[-1]}. Whether it moved is not known yet."
         return f"Dragged from {flat[0]} to {flat[-1]}." if len(flat) == 2 else f"Drew a line through {len(flat)} points."
     if verb == "hover":
         x, y, how = _target(rest)
@@ -1430,6 +1434,16 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     else:
         time.sleep(float(settle))
         out = _observe(brief=brief)
+    if DROPPED:
+        what, to = DROPPED["what"], DROPPED["to"]
+        DROPPED.clear()
+        time.sleep(0.5)
+        out += (f"\nYou let go of {what} over {to}. Look at the screenshot to see whether that did anything. A file or folder that is still where it was did NOT move: "
+                "say so, and do not try the same drag again. Large files and folders go to the Trash with storage_trash.")
+        try:
+            out += f"\n[[image:{_capture()}]]"
+        except Exception as e:  # noqa: BLE001
+            core.log(f"gui: no picture after dragging ({e})")
     core.log(f"look after acting: {round((time.time() - t) * 1000)} ms, {len(out)} chars (of which waiting for the app to react: {LAST.get('waited_ms')} ms)")
     return out
 
@@ -1447,9 +1461,9 @@ def gui_dialog() -> str:
         return ""
 
 
-@tool(group="internal", description="Whether something was drawn that has not been looked at yet.")
+@tool(group="internal", description="Whether something was drawn or dropped that has not been looked at yet.")
 def gui_drew() -> str:
-    return "yes" if DREW["n"] and RECT.get("canvas") else ""
+    return "yes" if DROPPED or (DREW["n"] and RECT.get("canvas")) else ""
 
 
 @tool(group="internal", description="Why a step should be reviewed by him first, or nothing.",
