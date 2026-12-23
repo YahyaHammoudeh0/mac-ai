@@ -15,6 +15,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -27,7 +28,11 @@ DEVICE = os.environ.get("RIGHTHAND_NODE_NAME", "linux")
 CLIENT = "righthand-recorder"                      # how our own capture streams are named, so we never detect ourselves
 SETTINGS = Path.home() / ".config" / "righthand" / "recorder.json"
 START_AFTER_S, STOP_AFTER_S, POLL_S = 4, 15, 2
-CHUNK = 16000                                  # bytes per upload: 0.5 s of 16 kHz mono 16-bit audio
+RATE = 32000                                   # bytes a second: 16 kHz, mono, 16 bits
+CHUNK = RATE // 2                              # what is read, and usually sent, at a time
+PIECE = RATE * 10                              # what is sent at a time while catching up after an outage
+KEEP = RATE * 300                              # sound kept for a hub that does not answer: five minutes of each track
+SLOWEST_S = 10                                 # between two tries
 # Programs that capture the mic without it being a call: recorders, dictation tools, volume meters.
 IGNORE_BINARIES = {"parec", "parecord", "pw-record", "pw-cat", "pacat", "ffmpeg", "gnome-shell", "pavucontrol",
                    "gnome-control-center", "tapeback", "python3", "python", "wireplumber", "xdg-desktop-portal"}
@@ -127,20 +132,27 @@ class Hub:
         self.conn: http.client.HTTPConnection | None = None
 
     def request(self, method: str, path: str, body: bytes | None = None, ctype: str = "application/json", timeout: int = 20):
-        for attempt in (1, 2):
+        while True:
+            new = self.conn is None
             try:
-                if self.conn is None:
+                if new:
                     cls = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
                     self.conn = cls(self.host, self.port, timeout=timeout)
                 self.conn.request(method, path, body=body, headers={"Content-Type": ctype} if body is not None else {})
                 r = self.conn.getresponse()
                 data = r.read()
-                return r.status, (json.loads(data) if data else {})
-            except (OSError, http.client.HTTPException, ValueError):
+            except (OSError, http.client.HTTPException) as e:
+                self.conn.close()
                 self.conn = None
-                if attempt == 2:
-                    raise
-        raise OSError("unreachable")
+                if new or isinstance(e, (TimeoutError, socket.timeout)):  # at once again only where a kept-open connection had been closed
+                    raise OSError(str(e) or type(e).__name__) from None
+                continue
+            try:
+                return r.status, json.loads(data) if data else {}
+            except ValueError:  # an error page of what stands before the hub: the status says enough
+                if r.status == 200:
+                    raise OSError("the answer was not the hub's") from None
+                return r.status, {}
 
     def post(self, path: str, obj: dict):
         return self.request("POST", path, json.dumps(obj).encode())
@@ -162,6 +174,8 @@ class TeamsWindow:
     def __init__(self) -> None:
         self.people: list[tuple[str, bool]] | None = None  # [(name, talks)]; None: no call, or not known
         self.in_call = self.hinted = False
+        self.tells = False  # it has answered: it is allowed to tell, and needs no hint
+        self.gio = None
         try:
             from gi.repository import Gio, GLib  # part of every GNOME desktop; without it the notes say "Others"
         except (ImportError, ValueError):
@@ -206,91 +220,161 @@ class TeamsWindow:
             elif what == "InCallChanged":
                 self.in_call = value is True
                 if self.in_call:
+                    self.tells = True
                     return  # the people follow in a message of their own
                 value = None
             else:
                 value = json.loads(value)
-            people = [(str(p["name"])[:200], p.get("speaking") is True) for p in value[:60]] if isinstance(value, list) else None
+            people = [(str(p["name"])[:200], p.get("speaking") is True) for p in value[:100]] if isinstance(value, list) else None
         except (ValueError, TypeError, KeyError, AttributeError):
             people = None
         self.people = people
+        self.tells = self.tells or self.in_call or people is not None
 
     def hint(self, app: str) -> None:
         """Say once, in the log, how Teams could be allowed to tell."""
-        if app == "Teams" and self.people is None and not self.hinted:
+        if app == "Teams" and self.gio and not self.tells and not self.hinted:
             self.hinted = True
             log(TEAMS_HINT)
 
 
 # ---------------------------------------------------------------------------------------------- one meeting
 
-class Meeting:
-    def __init__(self, app: str, session: str, teams: TeamsWindow | None = None) -> None:
-        self.app, self.session, self.started = app, session, time.time()
-        self.heard = 0  # bytes of the others' sound that are on the Mac or on their way: the transcript's clock
-        self.announced = False  # stays quiet until someone else on the call is heard
-        self.stop_evt = threading.Event()
-        self.procs = []
-        for track, device in (("mic", "@DEFAULT_SOURCE@"), ("system", "@DEFAULT_MONITOR@")):
-            p = subprocess.Popen(["parec", f"--client-name={CLIENT}", "--format=s16le", "--rate=16000", "--channels=1",
-                                  "--latency-msec=200", f"--device={device}"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self.procs.append(p)
-            threading.Thread(target=self._upload, args=(track, p), daemon=True).start()
-        if teams:
-            threading.Thread(target=self._names, args=(teams,), daemon=True).start()
+class Backlog:
+    """One track's sound that is not on the hub yet, and where in the recording it begins. Of an outage longer than KEEP
+    the oldest is let go; the hub puts silence there, as each piece says where it belongs."""
 
-    def _names(self, teams: TeamsWindow) -> None:
-        """Send who the call window shows talking, whenever that changes, and every few seconds while it does not."""
-        hub, path, waiting = Hub(), f"/speech/remote/who?session={quote(self.session)}", []
+    def __init__(self) -> None:
+        self.data, self.start, self.closed, self.changed = bytearray(), 0, False, threading.Condition()
+
+    def add(self, sound: bytes) -> None:
+        with self.changed:
+            self.data += sound
+            self._drop(len(self.data) - KEEP)
+            self.changed.notify()
+
+    def close(self) -> None:
+        with self.changed:
+            self.closed = True
+            self.changed.notify()
+
+    def next(self, most: int) -> tuple[int, bytes]:
+        """What to send now; waits for sound. Nothing: there is no more, and none will come."""
+        with self.changed:
+            while not self.data and not self.closed:
+                self.changed.wait()
+            return self.start, bytes(self.data[:most])
+
+    def sent(self, end: int) -> None:
+        with self.changed:
+            self._drop(end - self.start)
+
+    def _drop(self, n: int) -> None:
+        if n > 0:
+            del self.data[:n]
+            self.start += n
+
+
+class Meeting:
+    def __init__(self, app: str, session: str, teams: TeamsWindow | None = None, sources=None) -> None:
+        self.app, self.session, self.started = app, session, time.time()
+        self.announced = False  # stays quiet until someone else on the call is heard
+        self.stop_evt = threading.Event()  # the call is over, here or on the hub
+        self.leave = threading.Event()     # nothing more is tried
+        self.heard, self.heard_at = 0, time.monotonic()  # bytes of the others' sound read so far, and when the last came
+        self.names: list[dict] = []
+        self.procs, self.senders = [], []
+        for track, device in (("mic", "@DEFAULT_SOURCE@"), ("system", "@DEFAULT_MONITOR@")):
+            p = sources[track] if sources else subprocess.Popen(
+                ["parec", f"--client-name={CLIENT}", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=200", f"--device={device}"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.procs.append(p)
+            backlog = Backlog()
+            # read and sent apart, so that a hub that hangs does not hold up the sound, nor the clock that names go by
+            threading.Thread(target=self._read, args=(track, p, backlog), daemon=True).start()
+            self._sender(self._upload, track, backlog)
+        if teams:
+            threading.Thread(target=self._watch, args=(teams,), daemon=True).start()
+            self._sender(self._tell)
+
+    def _sender(self, do, *args) -> None:
+        self.senders.append(threading.Thread(target=do, args=args, daemon=True))
+        self.senders[-1].start()
+
+    def _read(self, track: str, proc, backlog: Backlog) -> None:
+        while True:
+            sound = proc.stdout.read(CHUNK)
+            if not sound:
+                return backlog.close()
+            if track == "system":
+                self.heard, self.heard_at = self.heard + len(sound), time.monotonic()
+            backlog.add(sound)
+
+    def _send(self, hub: Hub, path: str, body: bytes, ctype: str = "application/json") -> int:
+        try:
+            return hub.request("POST", path, body, ctype)[0]
+        except (OSError, ValueError, http.client.HTTPException):
+            return 0
+
+    def _upload(self, track: str, backlog: Backlog) -> None:
+        hub, path, pause = Hub(), f"/speech/remote/audio?session={quote(self.session)}&track={track}&from=", 0
+        while not self.leave.is_set():
+            start, sound = backlog.next(CHUNK if pause else PIECE)  # a small one to see whether the hub is well again
+            if not sound:
+                return
+            status = self._send(hub, path + str(start), sound, "application/octet-stream")
+            if status == 200:
+                backlog.sent(start + len(sound))
+                pause = 0
+            elif status == 409:  # the hub ended this meeting
+                return self.stop_evt.set()
+            else:  # it is away or not well: less and less often, so as not to make it worse
+                pause = min(SLOWEST_S, pause * 2 or 1)
+                self.leave.wait(pause)
+
+    def at(self) -> float:
+        """Now, in seconds of the recording. Sound comes in blocks: since the last one some time has passed."""
+        return max(0.0, self.heard / RATE + min(0.6, time.monotonic() - self.heard_at) - TEAMS_LATE_S)
+
+    def _watch(self, teams: TeamsWindow) -> None:
+        """Note who the call window shows talking, whenever that changes, and every few seconds while it does not."""
         last, said_at = None, 0.0
         while not self.stop_evt.wait(0.1):
-            people, now = teams.people, time.time()
-            if people is None:  # not in a call in Teams, or Teams does not say
+            people, now = teams.people, time.monotonic()
+            if people == last and (people is None or now - said_at < 3):  # None: not in a call in Teams, or it does not say
                 continue
-            if people != last or now - said_at >= 3:
-                last, said_at = people, now
-                at = max(0.0, self.heard / 32000 - TEAMS_LATE_S)
-                waiting.append({"at": round(at, 2), "here": [n for n, _ in people], "speaking": [n for n, talks in people if talks],
-                                "others": True})
-            if waiting:
-                try:
-                    status, _ = hub.request("POST", path, json.dumps(waiting[:20]).encode())
-                    if status in (404, 409):  # a hub that does not know of this yet, or the meeting is over
-                        return
-                    if status in (200, 400):  # 400: what it cannot read now it will not read later
-                        waiting = waiting[20:]
-                        continue
-                except (OSError, ValueError, http.client.HTTPException):
-                    pass
-                waiting = waiting[-2000:]
-                self.stop_evt.wait(5)
+            last, said_at = people, now
+            # once empty when they hung up, or the last to talk would go on talking
+            self.names.append({"at": round(self.at(), 2), "here": [n for n, _ in people or []],
+                               "speaking": [n for n, talks in people or [] if talks], "others": True})
+            del self.names[:-20000]
 
-    def _upload(self, track: str, proc: subprocess.Popen) -> None:
-        hub, path, pending = Hub(), f"/speech/remote/audio?session={quote(self.session)}&track={track}", b""
-        while not self.stop_evt.is_set():
-            data = proc.stdout.read(CHUNK)
-            if not data:
-                break
-            pending += data
-            if track == "system":
-                self.heard += len(data)
-            try:
-                status, _ = hub.request("POST", path, pending, "application/octet-stream")
-                if status == 409:  # the hub ended this meeting
-                    self.stop_evt.set()
-                if status in (200, 409):
-                    pending = b""
-            except (OSError, ValueError, http.client.HTTPException):
-                pass
-            if len(pending) > CHUNK * 120:  # hub unreachable or not well: keep the last minute and try again
-                if track == "system":
-                    self.heard -= len(pending) - CHUNK * 120
-                pending = pending[-CHUNK * 120:]
+    def _tell(self) -> None:
+        hub, path, pause = Hub(), f"/speech/remote/who?session={quote(self.session)}", 0
+        while not self.leave.is_set():
+            batch = self.names[:200]
+            if not batch:
+                if self.stop_evt.wait(0.1) and not self.names:
+                    return
+                continue
+            status = self._send(hub, path, json.dumps(batch).encode())
+            if status in (404, 409):  # a hub that does not know of this yet, or the meeting is over
+                return
+            if status in (200, 400):  # 400: what it cannot read now it will not read later
+                del self.names[:len(batch)]
+                pause = 0
+            else:
+                pause = min(SLOWEST_S, pause * 2 or 1)
+                self.leave.wait(pause)
 
     def stop(self) -> None:
         self.stop_evt.set()
         for p in self.procs:
             p.terminate()
+        until = time.monotonic() + 5
+        for t in self.senders:  # the last words are still on their way
+            t.join(max(0.0, until - time.monotonic()))
+        self.leave.set()
         try:
             Hub().post("/speech/remote/stop", {"session": self.session, "discard_if_solo": True})
         except OSError as e:
@@ -313,7 +397,7 @@ def meetings_dir() -> Path:
 def save_notes(m: Meeting) -> None:
     """Wait for the hub to finish the notes, then write them into the vault."""
     hub = Hub()
-    for _ in range(360):
+    for _ in range(6 * 360):  # six hours: after a long day of calls the notes of the last one come late
         time.sleep(10)
         try:
             _, out = hub.request("GET", f"/speech/remote/note?session={quote(m.session)}")

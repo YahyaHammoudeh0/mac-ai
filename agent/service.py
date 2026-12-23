@@ -157,14 +157,17 @@ PORT=8754
 DIR="$HOME/.local/share/righthand-node"
 mkdir -p "$DIR/tools"
 CONF="$HOME/.config/righthand"
-if [ ! -f "$CONF/recorder.json" ] && [ -f "$HOME/.config/macai/recorder.json" ]; then  # from before the project was renamed
-  mkdir -p "$CONF" && cp "$HOME/.config/macai/recorder.json" "$CONF/recorder.json"
-fi
+for f in recorder.json config.json; do  # settings from before the project was renamed
+  for old in mac-ai macai; do
+    if [ ! -f "$CONF/$f" ] && [ -f "$HOME/.config/$old/$f" ]; then mkdir -p "$CONF" && cp -p "$HOME/.config/$old/$f" "$CONF/$f"; fi
+  done
+done
 CURL="curl ${RIGHTHAND_CURL_OPTS:-}"  # e.g. RIGHTHAND_CURL_OPTS="--resolve host:80:ip" when the hub's name does not resolve
 for f in __FILES__; do $CURL -fsSL "$HUB/node/files/$f" -o "$DIR/$f"; done
 [ -f "$DIR/token" ] || { python3 -c "import secrets; print(secrets.token_urlsafe(32))" > "$DIR/token"; chmod 600 "$DIR/token"; }
 case "${PREFIX:-}" in /data/data/com.termux*) TERMUX=1 ;; *) TERMUX=0 ;; esac
-if [ "$TERMUX" = 1 ]; then BIND=0.0.0.0; else BIND="$(tailscale ip -4 | head -1)"; fi
+if [ "$TERMUX" = 1 ]; then BIND=0.0.0.0; else BIND="$(tailscale ip -4 2>/dev/null | head -1)"; fi
+[ -n "$BIND" ] || { echo "Tailscale is not connected on this device, so it has no address for the hub. Connect it and run this again. Nothing was changed." >&2; exit 1; }
 cat > "$DIR/run.sh" <<EOF
 #!/bin/sh
 cd "$DIR"
@@ -194,6 +197,8 @@ RestartSec=10
 [Install]
 WantedBy=default.target
 EOF
+  # the system's own Python: it is the one that can read the session bus (python3-gobject), another one may come first in PATH
+  if [ -x /usr/bin/python3 ]; then PY=/usr/bin/python3; else PY="/usr/bin/env python3"; fi
   # Meeting recorder: records calls automatically and streams the audio to the hub (needs PipeWire/PulseAudio tools).
   if command -v pactl >/dev/null && command -v parec >/dev/null; then
     cat > "$HOME/.config/systemd/user/righthand-recorder.service" <<EOF
@@ -203,7 +208,7 @@ After=pipewire-pulse.service
 
 [Service]
 Environment=RIGHTHAND_HUB=$HUB RIGHTHAND_NODE_NAME=$NAME
-ExecStart=/usr/bin/env python3 -I $DIR/recorder_linux.py
+ExecStart=$PY -I $DIR/recorder_linux.py
 Restart=always
 RestartSec=10
 
@@ -212,7 +217,9 @@ WantedBy=default.target
 EOF
   fi
   systemctl --user daemon-reload
-  for old in macai-node macai-recorder; do  # the same two under the project's earlier name: both at once would record twice
+  OLD=macai-node
+  if [ -f "$HOME/.config/systemd/user/righthand-recorder.service" ] && [ "${RIGHTHAND_RECORDER:-1}" = 1 ]; then OLD="$OLD macai-recorder"; fi
+  for old in $OLD; do  # the same two under the project's earlier name: both at once would record twice
     if [ -f "$HOME/.config/systemd/user/$old.service" ]; then systemctl --user disable --now "$old.service" || true; fi
   done
   systemctl --user enable --now righthand-node.service

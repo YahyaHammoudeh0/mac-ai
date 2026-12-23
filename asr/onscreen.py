@@ -31,6 +31,7 @@ import speakers
 FILE = "who.jsonl"
 OTHERS = "Others"
 HOLDS_S = 5.0        # a line counts until the next one, but no longer than this: they come every three seconds
+MOST = 100           # people in one line: as many as Teams for Linux tells of
 MAX_LINES = 100_000  # a day of changes; more is not a meeting
 SAME = 0.7           # this much of a voice's named speech must carry one name before the voice is taken to be that person
 SAME_S = 5.0         # and at least this many seconds of it,
@@ -84,12 +85,12 @@ def line(data) -> dict | None:
 
     def names(key: str) -> list[str]:
         v = data.get(key)
-        return list(dict.fromkeys(n for n in map(clean, v[:60]) if n)) if isinstance(v, list) else []
+        return list(dict.fromkeys(n for n in map(clean, v[:MOST]) if n)) if isinstance(v, list) else []
 
     talking = data.get("speaking")
     entry = {"at": round(float(data["at"]), 2), "speaking": names("speaking"), "here": names("here"),
              **{k: data.get(k) is True for k in ("blind", "guess", "others")},
-             "nameless": isinstance(talking, list) and any(not clean(n) for n in talking[:60])}
+             "nameless": isinstance(talking, list) and any(not clean(n) for n in talking[:MOST])}
     if entry["guess"] and len(entry["speaking"]) > 3:  # so many at once are not people talking but boxes on a slide
         entry.update(speaking=[], nameless=True)
     return entry

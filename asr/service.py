@@ -53,6 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not a
 import again  # noqa: E402
 import dictation  # noqa: E402
 import onscreen  # noqa: E402
+import remote  # noqa: E402
 import speakers  # noqa: E402
 import subtitles  # noqa: E402
 
@@ -1227,8 +1228,19 @@ def audio_dir() -> Path:
     return MEETINGS_DIR / ".audio"
 
 
+GONE_S = 240  # a recorder that is not heard of for so long has gone; it keeps five minutes of sound for an outage
+
+
 def remote_start(app: str, device: str) -> dict:
     global live
+    device = re.sub(r"[^a-z0-9]", "", device.lower()) or "remote"
+    before = live.session.name if live and live.state()["active"] else ""
+    if before.endswith(f"-{device}") and time.time() - remote_last.get(before, time.time()) > 20:
+        remote_stop(before)  # the same device begins afresh (it was restarted): its last call is over
+        for _ in range(50):
+            if not live.state()["active"]:
+                break
+            time.sleep(0.1)
     with live_lock:
         if live and live.state()["active"]:
             if len(live.segs) == 0 and time.time() - live.started > 60:
@@ -1236,7 +1248,6 @@ def remote_start(app: str, device: str) -> dict:
                 live.stop()
             else:
                 return {"error": "another meeting is already being recorded", "session": live.session.name}
-        device = re.sub(r"[^a-z0-9]", "", device.lower()) or "remote"
         d = audio_dir() / f"{datetime.now():%Y%m%d-%H%M%S}-{device}"
         d.mkdir(parents=True, exist_ok=True)
         (d / "meta.json").write_text(json.dumps({"app": app or "Meeting", "bundle": "", "started": time.time(), "device": device}))
@@ -1262,8 +1273,8 @@ def remote_watchdog() -> None:
     while True:
         time.sleep(20)
         for name, at in list(remote_last.items()):
-            if time.time() - at > 90:
-                log(f"{name}: no audio for 90 s, ending the remote meeting")
+            if time.time() - at > GONE_S:
+                log(f"{name}: no audio for {GONE_S} s, ending the remote meeting")
                 remote_stop(name)
 
 
@@ -1362,8 +1373,8 @@ class Handler(BaseHTTPRequestHandler):
             d = audio_dir() / name
             if not SESSION_RE.match(name) or track not in ("mic", "system") or not (d / "recording").exists():
                 return self._json(409, {"error": "no such meeting in progress"})
-            with open(d / f"{track}.pcm", "ab") as f:
-                f.write(body[: len(body) - len(body) % 2])
+            start = q.get("from", [""])[0]
+            remote.take(d, track, body, int(start) if start.isdigit() else None)
             remote_last[name] = time.time()
             return self._json(200, {"ok": True})
 
