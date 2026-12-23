@@ -59,6 +59,8 @@ struct Patience {
     mutating func failed(at now: Double) { tries += 1; notBefore = now + min(pow(2, Double(tries)), 30) }
     mutating func worked() { tries = 0; notBefore = 0 }
     func ready(at now: Double) -> Bool { now >= notBefore }
+    /// How long a device may take until its first sound comes: longer with every try.
+    var grace: Double { min(4 * pow(2, Double(tries)), 30) }
 }
 
 /// Tells when the Mac's chosen microphone or loudspeaker is another one.
@@ -167,8 +169,9 @@ final class Mic {
     /// Every two seconds: is what is wanted still coming? For whatever nobody tells of (sleep, a device that hangs).
     func check() {
         guard wanted else { return }
-        let now = SoundFile.now
-        if running, !engine.isRunning || now - max(since, q.sync { heard }) > 4 {
+        let now = SoundFile.now, last = q.sync { heard }
+        if running, last > since { patience.worked() }
+        if running, !engine.isRunning || now - max(since, last) > patience.grace {
             log("microphone: silent, starting it again")
             stale = true; halt(); patience.failed(at: now)
         }
@@ -196,7 +199,7 @@ final class Mic {
                 if let file = self.meeting, let d = self.meetDown.convert(buf) { file.write(d, start: start) }
             }
         }
-        do { try engine.start(); running = true; since = SoundFile.now; patience.worked() }
+        do { try engine.start(); running = true; since = SoundFile.now }
         catch {
             log("mic start failed: \(error)")
             input.removeTap(onBus: 0); stale = true; patience.failed(at: SoundFile.now)
@@ -270,6 +273,7 @@ final class SystemAudio {
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var on = false, up = false, patience = Patience()
+    private var said: Bool?, tell: (Bool) -> Void = { _ in }    // what was told last, and who is told
     private var format: AVAudioFormat?, formatWatch: AudioObjectPropertyListenerBlock?
     private let down = Downsampler()
     private let q = DispatchQueue(label: "righthand.tap", qos: .userInitiated)
@@ -277,16 +281,14 @@ final class SystemAudio {
     private var heard = 0.0                         // when the last piece came since the tap was made; 0: none yet
     private var watch: DeviceWatch?, soon: DispatchWorkItem?, looking = false  // on the main queue
 
-    /// `then`, on the main queue: whether it hears. It goes on trying either way.
+    /// `then`, on the main queue: whether it hears; told again whenever that changes. It goes on trying either way.
     func start(_ f: SoundFile, then: @escaping (Bool) -> Void = { _ in }) {
         q.sync { file = f }
         // The tap keeps time by the device it was made for, so it goes with that one.
         watch = DeviceWatch([kAudioHardwarePropertyDefaultSystemOutputDevice, kAudioHardwarePropertyDefaultOutputDevice]) { [weak self] in self?.another() }
         work.async {
-            self.on = true
+            self.on = true; self.tell = then
             self.again()
-            let ok = self.up
-            DispatchQueue.main.async { then(ok) }
         }
     }
 
@@ -321,7 +323,7 @@ final class SystemAudio {
         watch = nil; soon?.cancel()
         let done = DispatchSemaphore(value: 0)
         work.async {
-            self.on = false
+            self.on = false; self.tell = { _ in }
             self.teardown()
             done.signal()
         }
@@ -333,8 +335,10 @@ final class SystemAudio {
 
     private func again() {
         teardown()
-        if HearsMac.may == .no { patience.failed(at: SoundFile.now); return }
-        if build() { patience.worked() } else { teardown(); patience.failed(at: SoundFile.now) }
+        // (After a No to macOS's question a tap can be made all the same, and only gives silence.)
+        if HearsMac.may != .no, build(), HearsMac.may != .no { patience.worked() } else { teardown(); patience.failed(at: SoundFile.now) }
+        let ok = up, tell = tell
+        if said != ok { said = ok; DispatchQueue.main.async { tell(ok) } }
     }
 
     private func build() -> Bool {

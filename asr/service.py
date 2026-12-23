@@ -296,11 +296,12 @@ DICTATE, LIVE, BATCH = 0, 3, 8  # priorities
 
 # ---------------------------------------------------------------------------------------------- LLM
 
-def llm(messages: list[dict], max_tokens: int = 1500, timeout: int = 900, temperature: float = 0.3) -> str:
+def llm(messages: list[dict], max_tokens: int = 1500, timeout: int = 900, temperature: float = 0.3, wait: bool = True) -> str:
+    """wait: where the model has no room in memory just now, its front door may wait for it (llm/proxy.py)."""
     body = json.dumps({"model": "local", "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
                        "chat_template_kwargs": {"enable_thinking": False}, "stream": True}).encode()
-    req = urllib.request.Request(LLM_URL, data=body, headers={"Content-Type": "application/json"})
-    text, other = "", b""
+    req = urllib.request.Request(LLM_URL, data=body, headers={"Content-Type": "application/json", **({} if wait else {"X-Righthand-Wait": "0"})})
+    text, other, ended = "", b"", False
     try:
         r = urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -313,12 +314,17 @@ def llm(messages: list[dict], max_tokens: int = 1500, timeout: int = 900, temper
         for raw in r:
             if not raw.startswith(b"data:"):
                 other += raw if len(other) < 5_000_000 else b""
-            elif raw[5:].strip() != b"[DONE]":
+            elif raw[5:].strip() == b"[DONE]":
+                ended = True
+            else:
                 got = json.loads(raw[5:])
                 if got.get("error"):
                     raise RuntimeError(f"the model stopped: {str(got['error'])[:200]}")
                 for choice in got.get("choices") or []:
                     text += (choice.get("delta") or {}).get("content") or ""
+                    ended = ended or bool(choice.get("finish_reason"))
+    if text and not ended:
+        raise RuntimeError("the model stopped in the middle of its answer")
     if not text and other.strip().startswith(b"{"):  # a server that answers in one piece whatever it is asked
         text = json.loads(other)["choices"][0]["message"]["content"] or ""
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
@@ -383,7 +389,7 @@ def clean_dictation(text: str) -> str:
                 "tone and language (Arabic stays Arabic, mixed stays mixed). Never answer or add anything. "
                 "Output only the cleaned text.")},
             {"role": "user", "content": text},
-        ], max_tokens=max(64, len(text.split()) * 3), timeout=60) or text
+        ], max_tokens=max(64, len(text.split()) * 3), timeout=60, wait=False) or text
     except Exception as e:  # noqa: BLE001
         log(f"dictation cleanup skipped: {e}")
         return text
@@ -564,6 +570,10 @@ class Track:
         size -= size % 2
         if size <= self.offset:
             return
+        if size - self.offset > 60 * 2 * RATE:  # minutes at once: the silence before the first sound, or what a laptop had kept
+            self.base = size // 2 - 30 * RATE   # captions are of now, and dictation waits for the same recogniser
+            self.offset = self.base * 2
+            self.buf = self.buf[:0]
         with open(self.path, "rb") as f:
             f.seek(self.offset)
             raw = f.read(size - self.offset)
@@ -1135,8 +1145,10 @@ def missing_summaries(now: float) -> list[str]:
         try:
             d = json.loads(f.read_text())
             tries, since = int(d.get("summary_tries") or 0), now - float(d.get("summary_at") or d.get("at") or 0)
-            if (not d.get("note") or tries >= len(SUMMARY_AGAIN_S) or not SUMMARY_AGAIN_S[tries] <= since < 3 * 86400
-                    or f.parent.name in desk.waiting or "_Summary unavailable" not in Path(d["note"]).read_text(errors="replace")):
+            if not d.get("note") or tries >= len(SUMMARY_AGAIN_S) or not SUMMARY_AGAIN_S[tries] <= since < 3 * 86400 or f.parent.name in desk.waiting:
+                continue
+            note = again.note_of(f.parent)  # he may have given it another name, or thrown it away
+            if note is None or "_Summary unavailable" not in note.read_text(errors="replace"):
                 continue
             again._put_json(f, {**d, "summary_tries": tries + 1, "summary_at": now})
             desk.ask([f.parent.name])
@@ -1191,19 +1203,33 @@ def requeue_pending() -> None:
             jobs.put(s)
 
 
-ABANDONED_S = 120  # sound is written several times a second for as long as a call is recorded, also when nobody talks
+ABANDONED_S = 15 * 60  # sound is written several times a second for as long as a call is recorded, also when nobody talks;
+#                        a laptop that has lost its network brings what it kept, up to five minutes, when it is back
+silent_before: set[str] = set()
 
 
 def abandoned() -> None:
-    """Recordings that ended without a word: the app was killed, or the Mac lost its power. They are written up too."""
+    """Recordings that ended without a word: the app was killed, or the Mac lost its power. They are written up too. One
+    has to be silent for two looks in a row: on a Mac that has just woken up, all are, until their app goes on."""
+    global live
+    silent = set()
     for mark in audio_dir().glob("*/recording"):
         s = mark.parent
-        if (s / "meta.json").exists() and not (s / "done.json").exists() and s.name not in remote_last \
-                and s != getattr(live, "session", None) and s.name != current_job["name"] and s not in list(jobs.queue) \
-                and again.sound_age(s) > 15 * 60:
-            log(f"{s.name}: its recording ended without a word, written up now")
-            mark.unlink(missing_ok=True)
-            jobs.put(s)
+        if not (s / "meta.json").exists() or (s / "done.json").exists() or s.name in remote_last \
+                or s.name == current_job["name"] or s in list(jobs.queue) or again.sound_age(s) < ABANDONED_S:
+            continue
+        silent.add(s.name)
+        if s.name not in silent_before:
+            continue
+        log(f"{s.name}: its recording ended without a word, written up now")
+        with live_lock:
+            if live and live.session == s:
+                live.stop()
+                live = None
+        mark.unlink(missing_ok=True)
+        jobs.put(s)
+    silent_before.clear()
+    silent_before.update(silent)
 
 
 # ---------------------------------------------------------------------------------------------- HTTP
@@ -1215,6 +1241,7 @@ def abandoned() -> None:
 
 DIACRITICS_RE = re.compile(r"[\u064B-\u0652\u0670\u0640]")  # Arabic marks: they make "delete one character" unreliable
 FREEZE_AFTER_S = 12.0   # freeze the earlier part once this much unfrozen audio has built up
+PIECE_S = 60.0          # and never give the recogniser more than this at once
 
 
 class Dictation:
@@ -1241,16 +1268,19 @@ class Dictation:
         if pcm:
             self.buf = np.concatenate([self.buf, np.frombuffer(pcm[: len(pcm) - len(pcm) % 2], dtype="<i2").astype(np.float32) / 32768.0])
         active = self.buf[self.offset:]
-        if not final and len(active) / RATE > FREEZE_AFTER_S:
-            # Cut at the last pause that leaves a couple of seconds of fresh audio after it.
-            spans = worker.speech(active, DICTATE)
+        while len(active) / RATE > (PIECE_S if final else FREEZE_AFTER_S):
+            # Cut at the last pause that leaves a couple of seconds of fresh audio after it. Never more than a minute in
+            # one go: the recogniser ends after so many words, and what came after them was lost.
+            long, part = len(active) / RATE, active[:int(PIECE_S * RATE)]
+            spans = worker.speech(part, DICTATE)
             cut = next((e for (s0, e), (s1, _) in reversed(list(zip(spans, spans[1:])))
-                        if s1 - e >= 0.35 and e >= 4.0 and len(active) / RATE - s1 >= 1.0), None)
-            if cut is not None:
-                n = int((cut + 0.15) * RATE)
-                self.frozen = self.tidy(f"{self.frozen} {worker.transcribe(active[:n], DICTATE)}")
-                self.offset += n
-                active = self.buf[self.offset:]
+                        if s1 - e >= 0.35 and e >= 4.0 and len(part) / RATE - s1 >= 1.0), None)
+            if cut is None and long <= PIECE_S:
+                break
+            n = int((cut + 0.15) * RATE) if cut is not None else len(part)
+            self.frozen = self.tidy(f"{self.frozen} {worker.transcribe(active[:n], DICTATE)}")
+            self.offset += n
+            active = self.buf[self.offset:]
         text = worker.transcribe(active, DICTATE) if len(active) >= RATE * 0.4 else ""
         return self.tidy(f"{self.frozen} {text}")
 
@@ -1422,7 +1452,9 @@ class Handler(BaseHTTPRequestHandler):
             if not worker.ready:
                 return self._json(503, {"error": "models loading"})
             t0 = time.time()
-            text = worker.transcribe(load_audio(io.BytesIO(body)), DICTATE)
+            d = Dictation()
+            d.buf = load_audio(io.BytesIO(body))
+            text = d.feed(b"", True)
             out = dictation.answer(text, parse_qs(url.query), clean=clean_dictation, names=ASR_TERMS)
             return self._json(200, {**out, "ms": round((time.time() - t0) * 1000)})
 
@@ -1510,6 +1542,8 @@ class Handler(BaseHTTPRequestHandler):
             if not d.is_dir():
                 return self._json(400, {"error": "dir not found"})
             if url.path == "/meeting/start":
+                if not (d / "recording").exists():
+                    return self._json(409, {"error": "this recording has ended"})
                 with live_lock:
                     if live and live.session == d and live.state()["active"]:
                         live.read_meta()  # told again: its app has a better name now, or was not sure that this was heard

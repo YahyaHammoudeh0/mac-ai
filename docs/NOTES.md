@@ -164,6 +164,11 @@ Answers come from a command line tool the owner installed and signed in to, run 
 - **When the model does not answer** (`tests/test_refused.py`): `core.NoAnswer` carries the reason to the island. A refusal is an
   `OSError` in Python, as is a closed connection, and was taken for Esc. The front door (`llm/proxy.py`) tries a request that does not fit in memory
   again for 45 s. A note without a summary is written up again by itself after 5 min, 15 min, 1, 4 and 16 hours.
+- **His own lines and the echo of the others** (`asr/echo.py`, `filter_echo_segments` in `asr/batch_mlx.py`, 2026-12-23): sentences were
+  compared letter by letter, so two English ones of like length counted as the same, and his was left out. In a made-up English call with headphones 3
+  of his 5 lines were gone; in six real, mostly Arabic ones 0 to 5% of his words, and about 6% in one with loudspeakers. An echo is now what is
+  heard while its original is and has its words in their order; letters only count where the two are heard together all the time. A faint leak
+  out of headphones is an echo too. `again.WITH` went up to 3, so the Meetings window offers to write the old notes again. `tests/test_echo.py`.
 - **The external-drive trap** (found 2026-12-22, macOS 27.0.1): while a macOS question "X would like to access files on a removable volume" waits on screen, every program that launchd starts from an external drive hangs in `open()` until it is answered, whoever X is. Righthand's own app caused it: Settings > Model ran `scripts/model.py` straight from Righthand's folder, macOS asked, nobody was at the Mac, and the restarted services hung. So **the app never opens anything in Righthand's folder**: the assistant service, which has that permission, reads the choice (`GET /model`), and applying one is a launchd job of its own (`app.righthand.settings`) with the services' Python, whose words the app follows in `~/Library/Application Support/Righthand/settings.log`. Checked in the permission service's log: opening Settings used to make one such request, now none.
 
 ## What takes up the disks

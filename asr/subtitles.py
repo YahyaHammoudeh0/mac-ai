@@ -173,7 +173,7 @@ class Translator:
              "{names}. Answer with the translation alone.")
     # The model server keeps its reading of every prompt on disk to be quicker with the next: 68 MB for a line, and after
     # a quarter of an hour of subtitles nothing else would be left in there. With this it keeps nothing of it.
-    HEADERS = {"Content-Type": "application/json", "X-oMLX-Cache-Store": "off"}
+    HEADERS = {"Content-Type": "application/json", "X-oMLX-Cache-Store": "off", "X-Righthand-Wait": "0"}
     NAMES = {"en": "names in English letters", "ar": "names of people and places in Arabic letters, and of products as they are"}
 
     def __init__(self, port: int = 8750) -> None:

@@ -9,6 +9,7 @@ import http.client
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -116,6 +117,21 @@ class Dictating(Served):
         self.assertEqual(self.send("e", 5, 9, final=True), (409, {"have": 0}))
         self.assertEqual(self.send("e", 0, 9, final=True), said(0, 9))
 
+    def test_a_long_one_is_heard_to_its_end(self):
+        """The recogniser ends after so many words: more than a minute at once is cut, at a pause or without one."""
+        most = []
+
+        def limited(audio, *a, **k):
+            most.append(len(audio) / speech.RATE)
+            return heard(audio)
+        long = sound(0, 299)  # half a minute, sent again in one piece, and six seconds in place of the minute
+        for pauses in ([], [(0, 2), (2.5, 4.2), (4.6, 6)]):
+            with mock.patch.object(speech.worker, "transcribe", limited), mock.patch.object(speech, "PIECE_S", 6.0), \
+                    mock.patch.object(speech.worker, "speech", lambda audio, *a, p=pauses, **k: p):
+                status, got = self.post(f"/dictate/stream?id=long{len(pauses)}&from=0&final=1", long)
+            self.assertEqual((status, len(set(got["text"].split()))), (200, 300))
+            self.assertLessEqual(max(most), 6.0)
+
     def test_an_older_app(self):
         for first, last in ((0, 4), (5, 9)):
             got = self.post("/dictate/stream?id=f&final=0", sound(first, last))
@@ -124,6 +140,8 @@ class Dictating(Served):
 
 class Calls(Served):
     def setUp(self):
+        shutil.rmtree(HOME / "Meetings", ignore_errors=True)
+        speech.silent_before.clear()
         self.addCleanup(self.over)
         self.jobs = []
         p = mock.patch.object(speech, "jobs", mock.Mock(put=self.jobs.append, queue=self.jobs))
@@ -149,11 +167,12 @@ class Calls(Served):
 
     def test_a_call_in_progress_is_not_written_up(self):
         now, ended = self.call("now"), self.call("ended", recording=False)
-        lost = self.call("lost", ago=600)
+        lost, offline = self.call("lost", ago=1000), self.call("offline", ago=280)
         speech.requeue_pending()
         self.assertIn(ended, self.jobs)
         self.assertIn(lost, self.jobs, "its recorder is gone")
         self.assertNotIn(now, self.jobs)
+        self.assertNotIn(offline, self.jobs, "a laptop without network for some minutes")
 
     def test_nor_when_it_was_queued_all_the_same(self):
         import queue
@@ -198,15 +217,97 @@ class Calls(Served):
 
     def test_a_recording_that_ended_without_a_word(self):
         gone, now, other = self.call("gone", ago=3600), self.call("going", ago=1), self.call("remote", ago=3600)
-        followed = self.call("followed", ago=3600)  # the Mac slept in the middle of it, and its app still has it
-        speech.live = mock.Mock(session=followed)
+        slept = self.call("slept", ago=3600)  # the Mac slept in the middle of it, and its app goes on
         with mock.patch.dict(speech.remote_last, {other.name: time.time()}):
             speech.abandoned()
-            speech.abandoned()
-        self.assertEqual(self.jobs.count(gone), 1)
+            self.assertEqual(self.jobs, [], "at the first look")
+            with open(slept / "mic.pcm", "ab") as f:
+                f.write(b"\0" * 3200)
+            for _ in range(3):
+                speech.abandoned()
+        self.assertEqual(self.jobs, [gone])
         self.assertFalse((gone / "recording").exists())
-        for d in (now, other, followed):
-            self.assertNotIn(d, self.jobs)
+
+    def test_the_app_was_killed_while_this_service_followed_its_call(self):
+        """Nothing else would ever end it, and for as long as a call seems to be on, much else waits."""
+        d = self.call("killed", ago=3600)
+        speech.live = follows = mock.Mock(session=d)
+        speech.abandoned()
+        self.assertIs(speech.live, follows)
+        speech.abandoned()
+        follows.stop.assert_called_once()
+        self.assertIsNone(speech.live)
+        self.assertEqual(self.jobs, [d])
+
+    def test_a_call_that_has_ended_is_not_begun_again(self):
+        d = self.call("over", recording=False)
+        self.assertEqual(self.post("/meeting/start", {"dir": str(d)})[0], 409)
+        self.assertIsNone(speech.live)
+
+    def test_minutes_of_silence_at_once(self):
+        """What the Mac plays begins forty minutes into the call: the captions go on from there."""
+        d = self.call("quiet", seconds=3)
+        t = speech.Track(d / "system.pcm", "Others")
+        t.read_new()
+        with open(d / "system.pcm", "ab") as f:
+            f.write(b"\0" * (40 * 60 * 32000) + sound(0, 9))
+        t.read_new()
+        self.assertEqual(len(t.buf), 30 * speech.RATE)
+        self.assertEqual(t.base, (3 + 40 * 60 + 1 - 30) * speech.RATE)
+        self.assertEqual(heard(t.buf), said(0, 9))
+
+    def test_a_note_with_another_name(self):
+        d = self.call("renamed", recording=False)
+        note = HOME / "Meetings" / "Another name.md"
+        note.write_text(f"# A call\n\nToday · Brave · 1 min · audio: `{d}`\n\n_Summary unavailable (no memory)_\n\n---\n\n## Transcript\n")
+        (d / "done.json").write_text(json.dumps({"note": str(HOME / "Meetings" / "First name.md"), "at": time.time() - 400}))
+        LOG.clear()
+        with mock.patch.object(speech.desk, "ask", lambda names: None):
+            self.assertEqual(speech.missing_summaries(time.time()), [d.name])
+            note.unlink()
+            self.assertEqual(speech.missing_summaries(time.time() + 1000), [])
+        self.assertEqual(LOG, [])
+
+
+class Asking(unittest.TestCase):
+    """The model, asked for notes."""
+    def answer(self, body):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(self.headers.get("X-Righthand-Wait"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        p = mock.patch.object(speech, "LLM_URL", f"http://127.0.0.1:{srv.server_port}/v1/chat/completions")
+        p.start()
+        self.addCleanup(p.stop)
+        return seen
+
+    def test_half_a_summary_is_none(self):
+        part = b'data: {"choices": [{"delta": {"content": "TITLE: Prices\\nThey agreed that the kitchen"}}]}\n\n'
+        self.answer(part)
+        with self.assertRaisesRegex(RuntimeError, "in the middle"):
+            speech.summarize("...", "Zoom")
+        for end in (b"data: [DONE]\n\n", b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n'):
+            self.answer(part + end)
+            self.assertEqual(speech.summarize("...", "Zoom")[0], "Prices")
+
+    def test_a_dictation_does_not_wait_for_memory(self):
+        seen = self.answer(b'data: {"choices": [{"delta": {"content": "Clean text."}}]}\n\ndata: [DONE]\n\n')
+        self.assertEqual(speech.clean_dictation("um this is what he said"), "Clean text.")
+        speech.llm([{"role": "user", "content": "x"}])
+        self.assertEqual(seen, ["0", None])
 
 
 if __name__ == "__main__":

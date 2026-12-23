@@ -62,7 +62,8 @@ func log(_ s: String) {}
         // patience: 2, 4, 8 ... 30 s, and at once again when it has worked
         var p = Patience()
         check(p.ready(at: 0), "not ready at first")
-        p.failed(at: 10); check(!p.ready(at: 11.9) && p.ready(at: 12), "after one failure")
+        check(p.grace == 4, "a device's first sound")
+        p.failed(at: 10); check(p.grace == 8 && !p.ready(at: 11.9) && p.ready(at: 12), "after one failure")
         for _ in 0..<9 { p.failed(at: 100) }
         check(!p.ready(at: 129) && p.ready(at: 130), "after many")
         p.worked(); check(p.ready(at: 100), "after it has worked")

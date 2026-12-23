@@ -358,7 +358,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // dictation
     var liveID: String?            // streaming dictation session, while the key is held and until the final text lands
     var liveSent = 0               // audio bytes the speech service has
-    var liveFails = 0              // pieces in a row that did not arrive
     var liveTyped = ""             // what has been typed into the app so far
     var liveLast: [String] = []    // the previous transcript, word by word
     var liveBusy = false
@@ -479,7 +478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Scriptable control (Shortcuts, Raycast, shell): post these distributed notifications.
         let dnc = DistributedNotificationCenter.default()
         dnc.addObserver(forName: .init("app.righthand.startMeeting"), object: nil, queue: .main) { [weak self] _ in
-            if self?.meeting == nil { self?.startManual() }
+            if self?.meeting == nil, self?.soundCheck == nil { self?.startManual() }
         }
         dnc.addObserver(forName: .init("app.righthand.stopMeeting"), object: nil, queue: .main) { [weak self] _ in self?.stopMeeting() }
         dnc.addObserver(forName: .init("app.righthand.soundCheck"), object: nil, queue: .main) { [weak self] _ in
@@ -637,7 +636,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// He speaks again while the last dictation still waits for the speech service. Its text does not go into the app any
+    /// more, where he is writing something new by now, but it is kept.
+    private func finishAside() {
+        guard liveID != nil, let pcm = liveFinal else { return }
+        let ended = releasedAt, query = "clean=0\(writer.query)"
+        liveFinal = nil
+        func send() {
+            var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate?\(query)")!)
+            req.httpMethod = "POST"; req.timeoutInterval = 60
+            req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+            req.httpBody = wavData(pcm)
+            URLSession.shared.dataTask(with: req) { data, _, _ in
+                let text = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String
+                DispatchQueue.main.async {
+                    if let text { self.keep(text); log("dictation: the one before was finished aside, \(text.count) characters (Copy a Recent Dictation)") }
+                    else if Date().timeIntervalSince(ended) < 120 { DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: send) }
+                    else { log("dictation: the one before was lost, the speech service does not answer") }
+                }
+            }.resume()
+        }
+        send()
+    }
+
     func option(down: Bool) {
+        if down, !optionDown { finishAside() }
         if down && !optionDown, Date().timeIntervalSince(lastTap) < 0.45 || island.assistantKey || assistant.phase == .working {
             // Tap then press again (or press while the assistant is open): this press is for the assistant.
             // Released quickly it just opens the assistant for typing; held, it is a spoken question.
@@ -666,7 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             optionDown = true; comboUsed = false; pressAt = Date(); watchKey(pressAt)
             mic.startDictation(); setIcon()
             liveID = Pref.liveDictation ? UUID().uuidString : nil
-            liveSent = 0; liveFails = 0; liveTyped = ""; liveLast = []; liveBusy = false; liveFrozen = false; liveFinal = nil
+            liveSent = 0; liveTyped = ""; liveLast = []; liveBusy = false; liveFrozen = false; liveFinal = nil
             liveApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
             writer.begin(NSWorkspace.shared.frontmostApplication)
             log("dictation started in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\(liveID == nil ? "" : " (live)")")
@@ -686,7 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             hud.show(.transcribing)
             if liveID != nil {
-                liveFinal = pcm; liveFails = 0; releasedAt = Date()
+                liveFinal = pcm; releasedAt = Date()
                 if !liveBusy { liveTick() }
             } else {
                 transcribeAndPaste(pcm)
@@ -723,11 +746,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard self.liveID == id else { return }  // a newer dictation has started
                 self.liveBusy = false
-                if code == 200, answer?["text"] is String { self.liveSent = upTo; self.liveFails = 0 }
-                else if !final || self.liveFails < 12 && Date().timeIntervalSince(self.releasedAt) < 40 {
+                if code == 200, answer?["text"] is String { self.liveSent = upTo }
+                else if !final || Date().timeIntervalSince(self.releasedAt) < 40 {
                     // Not there, still loading its models, or started again and without what it had been sent: then it says
                     // how much it has, and gets the rest once more. What was typed so far stays until it knows all of it.
-                    self.liveFails += 1
                     let has = code == 409 ? answer?["have"] as? Int : nil
                     if let has { self.liveSent = max(0, min(has, upTo)); log("dictation: sending it again from \(self.liveSent / 32000) s") }
                     self.liveBusy = true  // or letting go of the key would begin a second row of these
@@ -838,7 +860,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !users.isEmpty {
             if activeSince == nil { activeSince = now }
             lastActive = now
-            if meeting == nil, Pref.autoRecord, now.timeIntervalSince(activeSince!) >= 4 {
+            if meeting == nil, soundCheck == nil, Pref.autoRecord, now.timeIntervalSince(activeSince!) >= 4 {
                 let u = users[0]
                 startMeeting(app: u.name, bundle: u.bundle, auto: true)
             }

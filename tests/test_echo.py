@@ -133,6 +133,17 @@ class Notes(unittest.TestCase):
         self.assertLess(info["echo_ratio"], batch_mlx.NO_ECHO)
         self.assertTrue(spans, "not even written down")
 
+    def test_what_leaks_out_of_headphones_goes(self):
+        """So faint that it was taken for silence, and the line for his; and still understood by the recogniser."""
+        turns = [("tom", TALK[1][1], 1.0, 5.0), ("me", TALK[2][1], 7.0, 5.0), ("tom", TALK[3][1], 12.5, 5.0)]
+        for leak in (0.012, 0.03):
+            self.assertEqual(self.kept(*self.call(turns, speakers=leak), ratio=leak), [TALK[2][1]], leak)
+
+    def test_short_words_over_the_others_stay(self):
+        for mine in ("Yes.", "I agree.", "The delivery price is wrong.", "Until the second of January, yes."):
+            turns = [("tom", TALK[1][1] + " " + TALK[3][1], 1.0, 10.0), ("me", mine, 4.0, 1.2)]
+            self.assertEqual(self.kept(*self.call(turns, mine=0.03), ratio=0.01), [mine])
+
     def test_without_the_sound(self):
         me, others, _, _ = self.call(self.turns())
         self.assertEqual(self.kept(me, others, None, None, ratio=0.0), [t for w, t in TALK if w == "me"])

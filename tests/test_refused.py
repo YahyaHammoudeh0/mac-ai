@@ -170,9 +170,9 @@ class NoRoom(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         return m, srv.server_port
 
-    def ask(self, port):
+    def ask(self, port, **more):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        c.request("POST", "/v1/chat/completions", json.dumps({"model": "local", "messages": []}), {"Content-Type": "application/json"})
+        c.request("POST", "/v1/chat/completions", json.dumps({"model": "local", "messages": []}), {"Content-Type": "application/json", **more})
         r = c.getresponse()
         return r.status, r.read()
 
@@ -189,6 +189,11 @@ class NoRoom(unittest.TestCase):
         self.assertEqual((status, said["omlx_code"]), (400, "prefill_memory_exceeded"))
         self.assertIn("not enough free memory", said["message"])
         self.assertGreater(m.asked, 1)
+
+    def test_who_cannot_wait_is_told_at_once(self):
+        m, port = self.door(NO_ROOM, wait=60)
+        self.assertEqual(self.ask(port, **{"X-Righthand-Wait": "0"})[0], 400)
+        self.assertEqual(m.asked, 1)
 
     def test_other_refusals_pass_at_once(self):
         for other in ((400, b'{"error": {"message": "bad request"}}'), (200, b'data: {"choices": [{"delta": {"content": "\\"omlx_code\\": \\"prefill_memory_exceeded\\""}}]}\n\n')):
@@ -242,7 +247,9 @@ class WithoutSummary(unittest.TestCase):
         session("tried", 5000, summary_tries=1, summary_at=now - 400)
         (root / "odd").mkdir()
         (root / "odd" / "done.json").write_text("{")
-        again = mock.Mock(Failed=RuntimeError, _put_json=lambda f, d: f.write_text(json.dumps(d)))
+        def note_of(session):
+            return next((n for n in [HOME / "Meetings" / f"{session.name}.md"] if n.exists()), None)
+        again = mock.Mock(Failed=RuntimeError, _put_json=lambda f, d: f.write_text(json.dumps(d)), note_of=note_of)
         desk = mock.Mock(waiting=[], ask=lambda names: asked.extend(names))
         env = part_of_speech_service("SUMMARY_AGAIN_S =", "def summaries_later", {
             "json": json, "Path": Path, "audio_dir": lambda: root, "again": again, "desk": desk, "log": LOG.append})
@@ -259,7 +266,7 @@ class WithoutSummary(unittest.TestCase):
         (root / "one" / "done.json").write_text(json.dumps({"note": str(note), "at": t0}))
         env = part_of_speech_service("SUMMARY_AGAIN_S =", "def summaries_later", {
             "json": json, "Path": Path, "audio_dir": lambda: root, "log": LOG.append, "desk": mock.Mock(waiting=[], ask=asked.append),
-            "again": mock.Mock(Failed=RuntimeError, _put_json=lambda f, d: f.write_text(json.dumps(d)))})
+            "again": mock.Mock(Failed=RuntimeError, _put_json=lambda f, d: f.write_text(json.dumps(d)), note_of=lambda s: note)})
         for minutes in range(0, 3 * 1440, 2):
             env["missing_summaries"](t0 + minutes * 60)
         self.assertEqual(len(asked), 5)

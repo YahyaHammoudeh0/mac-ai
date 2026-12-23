@@ -530,6 +530,7 @@ class Handler(BaseHTTPRequestHandler):
         """Passes the request to the model server; while that has no room for it in memory, again and again for a while.
         The answer comes with its first piece, already read: a refusal is known by it, before anything was sent back."""
         t0, tries = time.monotonic(), 0
+        patience = 0.0 if self.headers.get("X-Righthand-Wait") == "0" else MEMORY_WAIT_S  # a dictation is wanted now, or as it was heard
         while True:
             conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=900)
             conn.request(self.command, self.path, body=body, headers=headers)
@@ -541,13 +542,13 @@ class Handler(BaseHTTPRequestHandler):
                     log(f"room in memory again after {time.monotonic() - t0:.0f} s")
                 return conn, resp, first
             conn.close()
-            if time.monotonic() - t0 >= MEMORY_WAIT_S:
+            if time.monotonic() - t0 >= patience:
                 log(f"no room in memory for {time.monotonic() - t0:.0f} s: refused")
                 raise NoRoom
             if not tries:
                 log("no room in memory for a request: waiting for it")
             tries += 1
-            time.sleep(min(1.5, MEMORY_WAIT_S))
+            time.sleep(min(1.5, patience))
             if self._hung_up():
                 raise BrokenPipeError
 

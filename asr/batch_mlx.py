@@ -526,7 +526,7 @@ def heard_meanwhile(me: np.ndarray, others: np.ndarray, start: float, end: float
     theirs = _rms_frames(others[from_ * HOP_SAMPLES:b * HOP_SAMPLES]) > 0.008
     if not len(mine) or not theirs.any():
         return 0.0
-    loud = np.flatnonzero(mine > max(0.004, 0.25 * float(np.percentile(mine, 90))))
+    loud = np.flatnonzero(mine > max(0.0008, 0.25 * float(np.percentile(mine, 90))))
     if not len(loud):
         return 0.0
     return float(np.mean([bool(theirs[max(0, k + a - from_ - late):k + a - from_ + 1].any()) for k in loud]))
@@ -554,10 +554,13 @@ def filter_echo_segments(
         if not near or together < SAME_TIME:
             kept.append(m)
             continue
-        if sound and echo_ratio >= NO_ECHO:  # no louder than the echo is: also one that was understood as something else
+        if sound:
             mic_r, sys_r = _segment_rms(mic_audio, start, end), _segment_rms(sys_audio, start, end)
-            if sys_r > 0.02 and mic_r < max(echo_ratio * 1.6, 0.58) * sys_r:
+            if echo_ratio < NO_ECHO and mic_r > 0.15 * sys_r:  # with headphones: far louder than what leaks out of them
+                kept.append(m)
                 continue
+            if echo_ratio >= NO_ECHO and sys_r > 0.02 and mic_r < max(echo_ratio * 1.6, 0.58) * sys_r:
+                continue  # no louder than the echo is: also one that was understood as something else
         if not repeats(m["text"], [o["text"] for o in near], together):
             kept.append(m)
     return kept, len(me_segs) - len(kept)

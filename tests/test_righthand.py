@@ -257,6 +257,10 @@ class FileMentions(unittest.TestCase):
         self.assertEqual((env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"], env["CLAUDE_CODE_DISABLE_ATTACHMENTS"]), ("1", "1"))
 
 
+# the updater asks the speech service whether a call is being recorded: not the one of the Mac these tests run on
+NO_CALL = (REPO / "scripts" / "update.py").read_text().replace("http://127.0.0.1:8752/status", "http://127.0.0.1:9/status")
+
+
 class Updating(unittest.TestCase):
     """scripts/update.py on a made-up Righthand with a made-up GitHub."""
     def setUp(self):
@@ -265,7 +269,7 @@ class Updating(unittest.TestCase):
                     "GIT_COMMITTER_EMAIL": "t@t", "GIT_ALLOW_PROTOCOL": "file"}
         self.theirs, self.mine = self.dir / "theirs", self.dir / "mine"
         (self.theirs / "scripts").mkdir(parents=True)
-        (self.theirs / "scripts" / "update.py").write_text((REPO / "scripts" / "update.py").read_text())
+        (self.theirs / "scripts" / "update.py").write_text(NO_CALL)
         (self.theirs / "install.sh").write_text("#!/bin/zsh\nprint '==> Building'\ntouch installed\n")
         self.git(self.theirs, "init", "-q", "-b", "main")
         self.commit("first")
@@ -295,6 +299,30 @@ class Updating(unittest.TestCase):
         self.assertEqual((code, said[-1].get("done")), (0, True), said)
         self.assertTrue((self.mine / "installed").exists())
         self.assertEqual((self.mine / "file").read_text(), "something better")
+
+    def test_not_during_a_call(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Speech(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"live": "20261223-100000"}')
+        srv = HTTPServer(("127.0.0.1", 0), Speech)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.commit("something better")
+        old, mine = self.git(self.mine, "rev-parse", "HEAD"), self.mine / "scripts" / "update.py"
+        mine.write_text(mine.read_text().replace("127.0.0.1:9/", f"127.0.0.1:{srv.server_port}/"))
+        self.git(self.mine, "update-index", "--assume-unchanged", "scripts/update.py")
+        code, said = self.run_it("apply")
+        self.assertNotEqual(code, 0, said)
+        self.assertIn("recorded", json.dumps(said))
+        self.assertEqual(self.git(self.mine, "rev-parse", "HEAD"), old)
 
     def test_a_changed_copy_is_left_alone(self):
         self.commit("something better")
@@ -346,8 +374,7 @@ class Releases(Updating):
         super().setUp()
         import functools
         import http.server
-        for f in ("release.py", "update.py"):
-            (self.theirs / "scripts" / f).write_text((REPO / "scripts" / f).read_text())
+        (self.theirs / "scripts" / "release.py").write_text((REPO / "scripts" / "release.py").read_text())
         self.maker = self.dir / "maker"   # the home folder of whoever puts out versions
         self.maker.mkdir()
         self.out = self.maker / "Library" / "Application Support" / "Righthand" / "release"
