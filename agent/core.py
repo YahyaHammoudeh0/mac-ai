@@ -548,7 +548,8 @@ def offered(groups: list[str] | None, actions: bool, only: list[str] | None = No
     services, never for the model."""
     ok = [t for t in TOOLS.values() if t.group != "internal" and (groups is None or t.group in groups)
           and (only is None or t.name in only) and (actions or not t.action)
-          and not (t.group == "find" and getattr(_run_state, "remote", False))]  # his texts are searched from this Mac only
+          and not ((t.group == "find" or t.name.startswith("storage_")) and getattr(_run_state, "remote", False))]
+    # (his texts are searched, and his disks measured and cleared, from this Mac only)
     # Other devices' tools come and go with those devices. Listed last, their coming and going leaves the model
     # server's reading of everything before them (instructions, this Mac's tools) reusable.
     remote = {name for d in NODES.values() for name in d["tools"]}

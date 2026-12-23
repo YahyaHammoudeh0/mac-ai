@@ -313,6 +313,12 @@ Further, by hand:
   built-in ones: Notes, Reminders, Calendar, browser tabs, Finder, Mail drafts, music).
 - **Your own tools**: a Python file in `~/.config/righthand/tools/`.
 - **Other devices**: a Linux laptop or an Android phone can offer its own tools to Righthand over Tailscale.
+- **Ask Righthand on a Linux laptop**: on GNOME, setting the laptop up as a device of yours also gives it a small window
+  behind **Super+R** (or the next free shortcut; the installer says which). Type a question and your Mac answers; go on
+  asking, and press Esc to put it away. While a call is recorded it shows the suggestions, and it has your open to-dos to
+  tick. If the Mac does not answer, your question is kept and asked when it does. It asks for your yes before a step that
+  sends, posts, pays or deletes. Unlike the island, it is an ordinary window: sharing your whole screen shows it. To take it
+  away: `python3 ~/.local/share/righthand-node/ask_linux.py --remove`.
 
 How it all works, what was measured and what was tried and dropped: [docs/NOTES.md](docs/NOTES.md).
 

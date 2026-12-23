@@ -237,6 +237,12 @@ class Storage(unittest.TestCase):
             self.assertIn("Cleared 1 folder", ask("", True))
             self.assertFalse(a.exists())
 
+    def test_not_offered_to_his_other_devices(self):
+        names = lambda: {t.name for t in core.offered(None, True) if t.name.startswith("storage_")}  # noqa: E731
+        self.assertEqual(names(), {"storage_look", "storage_clear", "storage_trash"})
+        with mock.patch.object(core._run_state, "remote", True, create=True):
+            self.assertEqual(names(), set())
+
     def test_names_in_other_letters_are_seen_to_be_in_use(self):
         mock.patch.stopall()
         for name in ("M\u00fcller", "\u0645\u0634\u0631\u0648\u0639"):

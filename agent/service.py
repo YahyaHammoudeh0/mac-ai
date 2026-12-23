@@ -64,7 +64,7 @@ SPEECH_URL = os.environ.get("RIGHTHAND_SPEECH_URL", "http://127.0.0.1:8752")
 LLM_HOST, LLM_PORT = "127.0.0.1", int(os.environ.get("RIGHTHAND_LLM_PORT", "8750"))
 HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-connection"}
 SPEECH_PATHS = {"live", "live/ask", "live/suggest", "remote/start", "remote/audio", "remote/who", "remote/stop", "remote/note", "dictate/stream"}
-NODE_FILES = ["core.py", "service.py", "recorder_linux.py"] + sorted(f"tools/{f.name}" for f in (HERE / "tools").glob("*.py"))
+NODE_FILES = ["core.py", "service.py", "recorder_linux.py", "ask_linux.py"] + sorted(f"tools/{f.name}" for f in (HERE / "tools").glob("*.py"))
 _tailnet_login: list[str] = []
 _tailnet_names: set[str] = set()
 LOCAL_NAMES = {"127.0.0.1", "localhost", "::1"}
@@ -220,6 +220,31 @@ EOF
   if [ -f "$HOME/.config/systemd/user/righthand-recorder.service" ] && [ "${RIGHTHAND_RECORDER:-1}" = 1 ]; then
     systemctl --user enable --now righthand-recorder.service
     systemctl --user restart righthand-recorder.service
+  fi
+  # Ask Righthand: a small window behind a keyboard shortcut (needs GTK 4 and libadwaita, which come with GNOME).
+  if [ "${RIGHTHAND_ASK:-1}" = 1 ] && /usr/bin/python3 -c 'import gi; gi.require_version("Adw", "1")' 2>/dev/null; then
+    cat > "$HOME/.config/systemd/user/righthand-ask.service" <<EOF
+[Unit]
+Description=Ask Righthand (keeps its window ready; the Righthand hub answers)
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=app.righthand.Ask
+Environment=RIGHTHAND_HUB=$HUB RIGHTHAND_NODE_NAME=$NAME GSK_RENDERER=cairo
+ExecStart=/usr/bin/python3 -I $DIR/ask_linux.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+    systemctl --user daemon-reload
+    systemctl --user enable righthand-ask.service
+    systemctl --user restart righthand-ask.service || echo "Ask Righthand starts the next time you log in to the desktop."
+    /usr/bin/python3 -I "$DIR/ask_linux.py" --install || true
   fi
 fi
 sleep 2
