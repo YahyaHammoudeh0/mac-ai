@@ -212,6 +212,9 @@ class Storage(unittest.TestCase):
         def ask(confirm, allow):
             said.clear()
             h = service.Handler.__new__(service.Handler)
+            h.connection, theirs = service.socket.socketpair()  # somebody is listening
+            self.addCleanup(theirs.close)
+            self.addCleanup(h.connection.close)
             h.wfile, h.send_response, h.send_header, h.end_headers = Out(), lambda *a: None, lambda *a: None, lambda: None
             done = service.threading.Event()
 

@@ -71,6 +71,7 @@ final class SettingsModel: ObservableObject {
     @Published var llmUp = false
     @Published var llmDetail = "Checking…"
     @Published var micOK = false
+    @Published var soundOK = false
     @Published var axOK = false
     @Published var screenOK = false
     @Published var openAtLogin = LoginAgent.enabled
@@ -244,6 +245,7 @@ final class SettingsModel: ObservableObject {
         refreshConnections()
         ignored = Pref.ignored
         micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        soundOK = HearsMac.may == .yes
         axOK = AXIsProcessTrusted()
         screenOK = CGPreflightScreenCaptureAccess()
         URLSession.shared.dataTask(with: SPEECH.appendingPathComponent("status")) { data, resp, _ in
@@ -336,9 +338,10 @@ struct SettingsView: View {
         Section("Permissions") {
             permission("Microphone", ok: m.micOK, pane: "Privacy_Microphone")
             permission("Accessibility", ok: m.axOK, pane: "Privacy_Accessibility", note: "Needed for dictation and for Ask Righthand to click and type.")
-            permission("Screen & System Audio Recording", ok: m.screenOK, pane: "Privacy_ScreenCapture",
-                       note: "Needed to see the screen, and to hear the other side of calls.")
-            if !(m.micOK && m.axOK && m.screenOK) {
+            permission("Screen Recording", ok: m.screenOK, pane: "Privacy_ScreenCapture", note: "Needed to see the screen.")
+            permission("System Audio Recording", ok: m.soundOK, pane: "Privacy_ScreenCapture",
+                       note: "Needed to hear the other side of calls. In the list it is further down, under System Audio Recording Only.")
+            if !(m.micOK && m.axOK && m.screenOK && m.soundOK) {
                 LabeledContent("Righthand cannot do everything yet") { Button("Set Up…") { onSetup() } }
             }
         }

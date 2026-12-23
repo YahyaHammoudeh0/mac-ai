@@ -16,6 +16,6 @@
   <key>NSMicrophoneUsageDescription</key><string>Righthand transcribes your dictation and your side of calls locally on this Mac.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Righthand records call audio so it can transcribe meetings locally on this Mac, and hears what the Mac plays while you have subtitles on.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Righthand reads your calendar when you ask about your day, and to show you before a meeting who it is with. It changes nothing in it.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Righthand uses this app when you ask it to: to read or change things in it for you, and to name Google Meet or Teams calls from the browser tab title.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Righthand uses this app when you ask it to: to read or change things in it for you.</string>
 </dict>
 </plist>

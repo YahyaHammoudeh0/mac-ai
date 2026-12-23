@@ -888,11 +888,18 @@ class Handler(BaseHTTPRequestHandler):
         except BridgeError as e:
             log(f"error while answering: {e}")
             try:
-                chunk({"content": f"\n(The model could not answer: {e})"})
-                chunk({}, "stop")
-                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.write(b"data: " + json.dumps({"error": {"message": str(e), "type": "claude_bridge_error"}}).encode() + b"\n\n")
             except OSError:
                 pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Somebody hanging up in the middle is no fault; anything else is, and goes to the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 if __name__ == "__main__":
@@ -903,4 +910,4 @@ if __name__ == "__main__":
     log(f"listening on 127.0.0.1:{PORT}, model {MODEL or 'the tool default'}, effort {EFFORT}, through {VIA} at {BIN}: "
         + (f"signed in ({info.get('how')}, {info.get('plan') or 'plan unknown'})" if info.get("loggedIn") else "NOT signed in"))
     threading.Thread(target=reaper, daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    Server(("127.0.0.1", PORT), Handler).serve_forever()

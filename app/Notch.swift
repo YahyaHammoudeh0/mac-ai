@@ -296,6 +296,13 @@ final class NotchIsland: NSObject {
         panel.makeKey()
     }
 
+    /// A question for him comes up while he is typing elsewhere: shown, without taking the keyboard from him.
+    func showCard() {
+        guard model.mode == .assistant else { return openAssistant() }
+        assistant.acting = false
+        panel.orderFrontRegardless()
+    }
+
     var onClose: (() -> Void)?
 
     func closeAssistant() {

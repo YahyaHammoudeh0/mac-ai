@@ -23,8 +23,10 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -255,6 +257,12 @@ def resolve_model(requested) -> str:
 KEEPWARM_S = float(os.environ.get("RIGHTHAND_LLM_KEEPWARM_S", "4"))  # 0 disables
 OMLX_KEEPWARM_S = float(os.environ.get("RIGHTHAND_OMLX_KEEPWARM_S", "60"))  # oMLX has its own native GPU keep-warm
 EXTRA_IDLE_S = float(os.environ.get("RIGHTHAND_LLM_EXTRA_IDLE_S", "600"))  # swap back to the default model after this
+# The model server refuses a request that would not fit in the memory other programs leave it, and how much that is
+# changes from second to second. Such a request is tried again for this long before the refusal is passed on.
+MEMORY_WAIT_S = float(os.environ.get("RIGHTHAND_LLM_MEMORY_WAIT_S", "45"))
+NO_ROOM = re.compile(rb'"omlx_code":\s*"prefill_memory_(exceeded|aborted)"')
+NO_ROOM_SAID = ("There is not enough free memory for the model on this Mac right now. Close something large (a virtual machine, "
+                "a browser with many tabs) and try again.")
 SPEECH_LIVE_URL = os.environ.get("RIGHTHAND_SPEECH_LIVE_URL", "http://127.0.0.1:8752/live")
 
 
@@ -381,6 +389,10 @@ def from_this_mac(headers) -> bool:
     return not headers.get("Origin") and name in ("127.0.0.1", "localhost", "::1")
 
 
+class NoRoom(Exception):
+    """The model server has refused a request for want of memory, for as long as is waited for it."""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -505,6 +517,40 @@ class Handler(BaseHTTPRequestHandler):
             with backend.lock:
                 backend.active -= 1
 
+    def _hung_up(self) -> bool:
+        """Whether the program that asked has gone meanwhile."""
+        try:
+            return not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
+    def _send_on(self, body: bytes | None, headers: dict) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse, bytes]:
+        """Passes the request to the model server; while that has no room for it in memory, again and again for a while.
+        The answer comes with its first piece, already read: a refusal is known by it, before anything was sent back."""
+        t0, tries = time.monotonic(), 0
+        while True:
+            conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=900)
+            conn.request(self.command, self.path, body=body, headers=headers)
+            resp = conn.getresponse()
+            first = resp.read() if resp.status == 400 else resp.read1(65536)
+            refused = (resp.status == 400 or first.startswith(b"data:")) and NO_ROOM.search(first)
+            if not refused:
+                if tries:
+                    log(f"room in memory again after {time.monotonic() - t0:.0f} s")
+                return conn, resp, first
+            conn.close()
+            if time.monotonic() - t0 >= MEMORY_WAIT_S:
+                log(f"no room in memory for {time.monotonic() - t0:.0f} s: refused")
+                raise NoRoom
+            if not tries:
+                log("no room in memory for a request: waiting for it")
+            tries += 1
+            time.sleep(min(1.5, MEMORY_WAIT_S))
+            if self._hung_up():
+                raise BrokenPipeError
+
     def _proxy(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
@@ -514,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
             backend.active += 1
             backend.last_used = time.monotonic()
             backend.unloaded = False
-        held = None  # the backend model this request holds loaded until it finishes
+        held, begun = None, False  # the backend model this request holds loaded until it finishes; whether an answer went out
         try:
             try:
                 backend.ensure()
@@ -536,7 +582,6 @@ class Handler(BaseHTTPRequestHandler):
                                                                  "loaded; the other model is available again when it ends"}})
                 swap.acquire(target)
                 held = target
-            conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=900)
             # Local programs' headers pass through as before. A remote request's key is ours, not the backend's.
             remote = bool(self.headers.get("X-Forwarded-For") or self.headers.get("Tailscale-User-Login"))
             drop = HOP_HEADERS | {"host", "content-length"} | ({"authorization"} if remote else set())
@@ -544,30 +589,48 @@ class Handler(BaseHTTPRequestHandler):
                        if k.lower() not in drop and not k.lower().startswith(("x-forwarded-", "tailscale-"))}
             if body is not None:
                 headers["Content-Length"] = str(len(body))
-            conn.request(self.command, self.path, body=body, headers=headers)
-            resp = conn.getresponse()
+            try:
+                conn, resp, chunk = self._send_on(body, headers)
+            except NoRoom:  # still a 400 with the server's own code: a program that knows it can tell it from others
+                return self._json(400, {"error": {"message": NO_ROOM_SAID, "type": "invalid_request_error",
+                                                  "code": "prefill_memory_exceeded", "omlx_code": "prefill_memory_exceeded"}})
+            begun = True
             self.send_response(resp.status)
             for k, v in resp.getheaders():
                 if k.lower() not in HOP_HEADERS | {"content-length"}:
                     self.send_header(k, v)
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
-            while True:
-                chunk = resp.read1(65536)
-                if not chunk:
-                    break
+            while chunk:
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                 self.wfile.flush()
+                chunk = resp.read1(65536)
             self.wfile.write(b"0\r\n\r\n")
             conn.close()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (OSError, http.client.HTTPException) as e:
+            if isinstance(e, BrokenPipeError) or begun:
+                self.close_connection = True  # cut off, so that half an answer is not taken for a whole one
+            else:
+                log(f"the model server did not answer: {type(e).__name__}: {e}")
+                try:
+                    self._json(502, {"error": {"message": "the model on this Mac stopped; it is starting again"}})
+                except OSError:
+                    self.close_connection = True
         finally:
             if held:
                 swap.release(held)
             with backend.lock:
                 backend.active -= 1
                 backend.last_used = time.monotonic()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Somebody hanging up in the middle is no fault; anything else is, and goes to the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 def main() -> None:
@@ -578,7 +641,7 @@ def main() -> None:
         threading.Thread(target=backend.reaper, daemon=True).start()
         if KEEP_LOADED and KEEPWARM_S > 0:
             threading.Thread(target=keepwarm, daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv = Server(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
 
     def shutdown(*_):

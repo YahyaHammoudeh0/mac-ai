@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import array
-import difflib
 import json
 import os
 import re
@@ -42,6 +41,9 @@ from typing import Any
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+from echo import normalize_text, repeats  # noqa: E402
 
 # Local-only: never let HuggingFace Hub try to hit the network.
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -59,9 +61,6 @@ HOP_SAMPLES = int(HOP_S * RATE)
 FOREIGN_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0e00-\u0e7f\u0900-\u097f]"
 )
-ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
-NON_WORD_RE = re.compile(r"[^\w\u0600-\u06FF]+", re.UNICODE)
-
 # Substrings that are unmistakable Whisper subtitle-training hallucinations.
 HALLUCINATION_SUBSTRINGS = (
     "نانسي قنقر",
@@ -115,15 +114,6 @@ SUSPECT_SHORT_HALLUCINATIONS = frozenset(
         "goodbye",
     }
 )
-
-
-def normalize_text(text: str) -> str:
-    """Normalize Arabic + English text for similarity & hallucination matching."""
-    t = ARABIC_DIACRITICS_RE.sub("", (text or "").lower())
-    # Normalize common Arabic orthographic variants (alef, teh marbuta, alef maksura)
-    t = t.translate(str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"}))
-    t = NON_WORD_RE.sub(" ", t)
-    return " ".join(t.split())
 
 
 def load_audio_mono16k(path: str | Path) -> np.ndarray:
@@ -258,7 +248,9 @@ def detect_speech_spans(
         above_noise = (d_rms[:n] > max(0.005, d_floor * 2.5)) & (
             rms[:n] > max(0.007, r_floor * 1.5)
         )
-        echo_ceil = max(echo_ratio * 1.4, 0.55) * s_dil
+        # With headphones nothing of the call reaches the microphone: then a quiet voice that speaks at the same time as
+        # the others is a voice, and only what is far below them is left out.
+        echo_ceil = (max(echo_ratio * 1.4, 0.55) if echo_ratio >= NO_ECHO else 0.1) * s_dil
         not_echo = (s_dil <= 0.012) | (rms[:n] > echo_ceil)
         active = above_noise & not_echo
 
@@ -520,6 +512,26 @@ def _segment_rms(audio: np.ndarray | None, start: float, end: float) -> float:
     return float(np.sqrt(np.mean(audio[s0:e0] ** 2)))
 
 
+NO_ECHO = 0.05     # loudness of the microphone while the others talk, against theirs: below this they are not in it
+SAME_TIME = 0.5    # an echo comes while its original is heard: at least so much of it
+LATE_S = 0.6       # and at most so much later (a loudspeaker over Bluetooth)
+
+
+def heard_meanwhile(me: np.ndarray, others: np.ndarray, start: float, end: float) -> float:
+    """Of the time in which the microphone hears something between start and end, the part in which the others were
+    heard too, or a moment before."""
+    a, b = int(max(0.0, start) / HOP_S), int(end / HOP_S) + 1
+    mine, late = _rms_frames(me[a * HOP_SAMPLES:b * HOP_SAMPLES]), int(LATE_S / HOP_S)
+    from_ = max(0, a - late)
+    theirs = _rms_frames(others[from_ * HOP_SAMPLES:b * HOP_SAMPLES]) > 0.008
+    if not len(mine) or not theirs.any():
+        return 0.0
+    loud = np.flatnonzero(mine > max(0.004, 0.25 * float(np.percentile(mine, 90))))
+    if not len(loud):
+        return 0.0
+    return float(np.mean([bool(theirs[max(0, k + a - from_ - late):k + a - from_ + 1].any()) for k in loud]))
+
+
 def filter_echo_segments(
     me_segs: list[dict[str, Any]],
     others_segs: list[dict[str, Any]],
@@ -527,59 +539,28 @@ def filter_echo_segments(
     sys_audio: np.ndarray | None = None,
     echo_ratio: float = 0.0,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Layer-2 post-Whisper echo filter for `Me` segments overlapping `Others`."""
+    """Leaves out of his own lines what the microphone picked up from the loudspeakers. An echo is heard while its
+    original is; what he says in a pause of the others stays, whatever its words. (Without the sound only the words are
+    compared.)"""
     if not me_segs or not others_segs:
         return me_segs, 0
 
     kept: list[dict[str, Any]] = []
-    dropped = 0
-    energy_ratio_thresh = max(echo_ratio * 1.6, 0.58)
-
+    sound = mic_audio is not None and sys_audio is not None
     for m in me_segs:
-        m_start, m_end = float(m["start"]), float(m["end"])
-        overlapping = [
-            o
-            for o in others_segs
-            if float(o["end"]) >= m_start - 2.0 and float(o["start"]) <= m_end + 2.0
-        ]
-        if not overlapping:
+        start, end = float(m["start"]), float(m["end"])
+        near = [o for o in others_segs if float(o["end"]) >= start - 2.0 and float(o["start"]) <= end + 2.0]
+        together = heard_meanwhile(mic_audio, sys_audio, start, end) if sound else SAME_TIME
+        if not near or together < SAME_TIME:
             kept.append(m)
             continue
-
-        # Check 1: Energy dominance during the segment (catches muffled echo even if worded differently)
-        if mic_audio is not None and sys_audio is not None:
-            mic_r = _segment_rms(mic_audio, m_start, m_end)
-            sys_r = _segment_rms(sys_audio, m_start, m_end)
-            if sys_r > 0.02 and mic_r < energy_ratio_thresh * sys_r:
-                dropped += 1
+        if sound and echo_ratio >= NO_ECHO:  # no louder than the echo is: also one that was understood as something else
+            mic_r, sys_r = _segment_rms(mic_audio, start, end), _segment_rms(sys_audio, start, end)
+            if sys_r > 0.02 and mic_r < max(echo_ratio * 1.6, 0.58) * sys_r:
                 continue
-
-        # Check 2: Text similarity / word containment against overlapping Others segments
-        a = normalize_text(m["text"])
-        a_words = set(a.split())
-        combined_b = " ".join(normalize_text(o["text"]) for o in overlapping)
-        is_dup = False
-        for cand in [normalize_text(o["text"]) for o in overlapping] + [combined_b]:
-            if not cand or not a:
-                continue
-            if difflib.SequenceMatcher(None, a, cand).ratio() > 0.45:
-                is_dup = True
-                break
-            if len(a) >= 10 and a in cand:
-                is_dup = True
-                break
-            if len(a_words) >= 2:
-                b_words = set(cand.split())
-                if b_words and (len(a_words & b_words) / len(a_words)) >= 0.55:
-                    is_dup = True
-                    break
-
-        if is_dup:
-            dropped += 1
-            continue
-        kept.append(m)
-
-    return kept, dropped
+        if not repeats(m["text"], [o["text"] for o in near], together):
+            kept.append(m)
+    return kept, len(me_segs) - len(kept)
 
 
 def word_times(model, chunk: np.ndarray, segments: list[dict[str, Any]], language: str | None) -> list[list]:

@@ -20,9 +20,30 @@ final class Overlay {
     private var watch: Timer?
     private var clickMonitor: Any?
 
-    private func ensure() -> CALayer? {
-        if let root { return root }
-        guard let screen = NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main else { return nil }
+    private var home = CGRect.null    // the display it covers, in points from the top-left of the main one
+    private var screens: NSObjectProtocol?
+
+    init() {
+        // Another arrangement of screens: the window is made anew where it is needed next.
+        screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.drop() }
+    }
+
+    private func drop() {
+        clearWork?.cancel(); removeNotes()
+        panel?.orderOut(nil); panel = nil; root = nil; home = .null
+    }
+
+    /// The layer to draw on, on the display that has this point. Marks on another display go when it moves there.
+    private func ensure(for p: CGPoint?) -> CALayer? {
+        if let root, p == nil || home.contains(p!) { return root }
+        func bounds(_ s: NSScreen) -> CGRect {
+            (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { CGDisplayBounds($0.uint32Value) } ?? .null
+        }
+        guard let screen = NSScreen.screens.first(where: { s in p.map { bounds(s).contains($0) } ?? false })
+                ?? NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.main else { return root }
+        if root != nil, bounds(screen) == home { return root }  // a point beside every screen
+        drop()
+        home = bounds(screen)
         let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -42,10 +63,13 @@ final class Overlay {
 
     private var accent: CGColor { NSColor.systemOrange.cgColor }
 
+    private func here(_ p: CGPoint) -> CGPoint { home.isNull ? p : CGPoint(x: p.x - home.minX, y: p.y - home.minY) }
+
     /// A ring that spreads and fades where Righthand clicked. `at` is in screen points from the top-left.
-    func ripple(at p: CGPoint) {
+    func ripple(at global: CGPoint) {
         DispatchQueue.main.async {
-            guard let root = self.ensure() else { return }
+            guard let root = self.ensure(for: global) else { return }
+            let p = self.here(global)
             let ring = CAShapeLayer()
             ring.path = CGPath(ellipseIn: CGRect(x: -14, y: -14, width: 28, height: 28), transform: nil)
             ring.position = p
@@ -67,8 +91,8 @@ final class Overlay {
     func trail(_ points: [CGPoint]) {
         guard points.count > 1 else { return }
         DispatchQueue.main.async {
-            guard let root = self.ensure() else { return }
-            let line = self.stroke(points, width: 2, alpha: 0.55)
+            guard let root = self.ensure(for: points[0]) else { return }
+            let line = self.stroke(points.map(self.here), width: 2, alpha: 0.55)
             root.addSublayer(line)
             let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 1; fade.toValue = 0; fade.duration = 0.9
             line.opacity = 0
@@ -149,11 +173,12 @@ final class Overlay {
     /// Things pointed out for him. Positions are in screen points from the top-left. Kinds:
     ///   ring {x, y, r?, text?}   stroke {points: [[x, y], ...]}   note {x, y, text}
     ///   box {x, y, w, h, text?} or {x1, y1, x2, y2, text?}   arrow {x1, y1, x2, y2, text?}
-    func show(_ items: [[String: Any]], seconds: Double, clearFirst: Bool) {
+    func show(_ given: [[String: Any]], seconds: Double, clearFirst: Bool) {
         DispatchQueue.main.async {
-            guard let root = self.ensure() else { return }
-            if clearFirst { self.removeNotes() }
             func num(_ v: Any?) -> CGFloat? { (v as? NSNumber).map { CGFloat($0.doubleValue) } }
+            guard let root = self.ensure(for: Self.first(given)) else { return }
+            if clearFirst { self.removeNotes() }
+            let items = given.map(self.moved)
             for item in items.prefix(24) {
                 switch item["kind"] as? String ?? "" {
                 case "ring":
@@ -275,6 +300,29 @@ final class Overlay {
         }
     }
 
+    /// Where the first of these is, to know which display they are on.
+    private static func first(_ items: [[String: Any]]) -> CGPoint? {
+        for i in items {
+            for (x, y) in [("x", "y"), ("x1", "y1")] {
+                if let x = (i[x] as? NSNumber)?.doubleValue, let y = (i[y] as? NSNumber)?.doubleValue { return CGPoint(x: x, y: y) }
+            }
+            if let p = (i["points"] as? [[NSNumber]])?.first, p.count == 2 { return CGPoint(x: p[0].doubleValue, y: p[1].doubleValue) }
+        }
+        return nil
+    }
+
+    /// The same thing in points of the display it is drawn on.
+    private func moved(_ item: [String: Any]) -> [String: Any] {
+        guard !home.isNull, home.origin != .zero else { return item }
+        var i = item
+        for k in ["x", "x1", "x2"] { if let v = i[k] as? NSNumber { i[k] = NSNumber(value: v.doubleValue - Double(home.minX)) } }
+        for k in ["y", "y1", "y2"] { if let v = i[k] as? NSNumber { i[k] = NSNumber(value: v.doubleValue - Double(home.minY)) } }
+        if let p = i["points"] as? [[NSNumber]] {
+            i["points"] = p.map { $0.count == 2 ? [NSNumber(value: $0[0].doubleValue - Double(home.minX)), NSNumber(value: $0[1].doubleValue - Double(home.minY))] : $0 }
+        }
+        return i
+    }
+
     private func removeNotes() {
         for l in notes { l.removeFromSuperlayer() }
         notes.removeAll(); spots.removeAll(); taken.removeAll(); placed.removeAll()
@@ -296,7 +344,7 @@ final class Overlay {
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
                 guard let self, e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG,
-                      let p = e.cgEvent?.location else { return }   // top-left origin, like the marks
+                      let p = (e.cgEvent?.location).map(self.here) else { return }   // top-left origin, like the marks
                 for (i, s) in self.spots.enumerated().reversed() where hypot(p.x - s.at.x, p.y - s.at.y) <= s.reach {
                     for l in s.layers { l.removeFromSuperlayer(); self.notes.removeAll { $0 === l } }
                     self.spots.remove(at: i)

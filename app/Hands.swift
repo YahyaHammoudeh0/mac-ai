@@ -2,8 +2,9 @@
 // under Righthand's own permissions (Accessibility for input, Screen Recording for screenshots), which macOS ties to
 // this signed app and keeps across restarts. The agent (agent/tools/gui.py) calls it on 127.0.0.1:8756.
 //
-//   GET  /status                      -> {"accessibility": bool, "screen": bool}
-//   POST /screenshot {"width": 1024}  -> JPEG of the main display, without Righthand's own windows
+//   GET  /status                      -> {"accessibility": bool, "screen": bool, "sound": bool, "microphone": bool}
+//   POST /screenshot {"width": 1024}  -> JPEG of the display with the window in front, without Righthand's own windows
+//   POST /look                        -> {"x","y","w","h","displays"}: that display, in points
 //   POST /input {"actions": [...]}    -> {"ok": true, "done": n}
 //        {"do":"click","x":0-1000,"y":0-1000,"double"?,"right"?}   {"do":"type","text":"..."}
 //        {"do":"key","keys":"cmd+shift+t"}   {"do":"scroll","direction":"down","amount":5,"x"?,"y"?}   {"do":"wait","seconds":1}
@@ -22,6 +23,7 @@
 // read), so neither a web page nor another user's process can drive the Mac through it.
 
 import AppKit
+import AVFoundation
 import Network
 import ScreenCaptureKit
 import Vision
@@ -56,6 +58,8 @@ final class Hands {
     private var userAt = 0.0
     /// Called for his own (not Righthand's) mouse and keyboard activity.
     func noteUser() { userLock.lock(); userAt = Date().timeIntervalSince1970; userLock.unlock() }
+    /// He was typing or clicking a moment ago.
+    var userActive: Bool { sinceUser < 2 }
     private var sinceUser: Double { userLock.lock(); defer { userLock.unlock() }; return Date().timeIntervalSince1970 - userAt }
 
     private func yieldToUser() throws {
@@ -170,7 +174,8 @@ final class Hands {
             let app = NSWorkspace.shared.frontmostApplication
             json(c, 200, ["app": app?.localizedName ?? "", "text": captureContext(of: app).visible])
         case ("GET", "/status"):
-            json(c, 200, ["accessibility": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess()])
+            json(c, 200, ["accessibility": AXIsProcessTrusted(), "screen": CGPreflightScreenCaptureAccess(), "sound": HearsMac.may == .yes,
+                          "microphone": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized])
         case ("POST", "/calendar"):  // today and tomorrow; with "ask" macOS may ask him whether that is allowed (Before.swift)
             DispatchQueue.main.async { Diary.shared.answer(ask: args["ask"] as? Bool == true) { self.json(c, $0, $1) } }
         case ("POST", "/screenshot"):
@@ -237,12 +242,16 @@ final class Hands {
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("POST", "/menu"):
             do { try menu(app: args["app"] as? String ?? "", path: args["path"] as? String ?? "", inFull: args["in_full"] as? String ?? "",
-                          guest: args["guest"] as? String ?? ""); json(c, 200, ["ok": true]) }
+                          who: Who(args)); json(c, 200, ["ok": true]) }
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("GET", "/dialog"):  // a macOS permission or password dialog on screen, in front or not
             json(c, 200, systemDialog())
+        case ("POST", "/look"):  // which display positions are on from here on, in points
+            choose()
+            let b = display
+            json(c, 200, ["x": b.minX, "y": b.minY, "w": b.width, "h": b.height, "displays": Self.displays().count])
         case ("POST", "/annotate"):
-            let b = CGDisplayBounds(CGMainDisplayID())
+            let b = display
             func pt(_ x: Any?, _ y: Any?) -> (Double, Double)? {
                 guard let x = (x as? NSNumber)?.doubleValue, let y = (y as? NSNumber)?.doubleValue else { return nil }
                 return (b.minX + x / 1000 * b.width, b.minY + y / 1000 * b.height)
@@ -261,19 +270,58 @@ final class Hands {
             else { overlay.show(items, seconds: (args["seconds"] as? NSNumber)?.doubleValue ?? 8, clearFirst: args["clear"] as? Bool == true) }
             json(c, 200, ["ok": true, "shown": items.count])
         case ("POST", "/yield"):  // before a step that does not go through here (opening an app, a click inside a page)
-            do { try yieldToUser(); try stillWelcome(args["guest"] as? String ?? ""); json(c, 200, ["ok": true]) }
+            do { try yieldToUser(); try stillWelcome(Who(args)); json(c, 200, ["ok": true]) }
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
         case ("POST", "/guest"):  // another agent asks to see or work this Mac: he decides (Guests.swift)
             Guests.shared.handle(args) { self.json(c, 200, $0) }
         case ("POST", "/input"):
             do {
-                let n = try input(args["actions"] as? [[String: Any]] ?? [], guest: args["guest"] as? String ?? "")
+                let n = try input(args["actions"] as? [[String: Any]] ?? [], who: Who(args))
                 json(c, 200, ["ok": true, "done": n])
             } catch let e as HandsError { json(c, e.code, ["error": e.message])
             } catch { json(c, 500, ["error": "\(error)"]) }
         default:
             json(c, 404, ["error": "not found"])
         }
+    }
+
+    // MARK: which display
+
+    /// Positions are 0-1000 across one display: the one with the window that is being worked in, as it was last looked at.
+    /// (It was always the one with the menu bar, so on a second screen Righthand saw and clicked what is on the first.)
+    private let displayLock = NSLock()
+    private var chosen = CGMainDisplayID()
+    private var display: CGRect { displayLock.lock(); defer { displayLock.unlock() }; return CGDisplayBounds(CGDisplayIsActive(chosen) != 0 ? chosen : CGMainDisplayID()) }
+
+    static func displays() -> [(id: CGDirectDisplayID, bounds: CGRect)] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &n) == .success else { return [] }
+        return ids.prefix(Int(n)).map { ($0, CGDisplayBounds($0)) }
+    }
+
+    private func frame(of window: AXUIElement) -> CGRect? {
+        guard let p = attr(window, kAXPositionAttribute), let s = attr(window, kAXSizeAttribute),
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var pos = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &pos); AXValueGetValue(s as! AXValue, .cgSize, &size)
+        return CGRect(origin: pos, size: size)
+    }
+
+    /// Looks where the window is (without one: the app in front's), and keeps to that display from here on.
+    @discardableResult private func choose(_ window: AXUIElement? = nil) -> CGDirectDisplayID {
+        let all = Self.displays()
+        var id = CGMainDisplayID()
+        if all.count > 1 {
+            var w = window
+            if w == nil, let app = NSWorkspace.shared.frontmostApplication {
+                let root = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(root, 0.3)
+                if let f = attr(root, kAXFocusedWindowAttribute) { w = (f as! AXUIElement) }
+            }
+            if let w, let f = frame(of: w), let on = displayHolding(f, among: all) { id = on }
+        }
+        displayLock.lock(); chosen = id; displayLock.unlock()
+        return id
     }
 
     // MARK: eyes
@@ -288,7 +336,8 @@ final class Hands {
                              + "Screen & System Audio Recording, turn on Righthand, then quit and reopen Righthand.")
         }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
+        let on = choose()
+        guard let display = content.displays.first(where: { $0.displayID == on }) ?? content.displays.first else {
             throw HandsError(code: 500, message: "no display found")
         }
         let mine = content.windows.filter { $0.owningApplication?.processID == getpid() }
@@ -300,12 +349,9 @@ final class Hands {
         if window, let app = NSWorkspace.shared.frontmostApplication {
             let root = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(root, 0.3)
-            if let win = attr(root, kAXFocusedWindowAttribute), let p = attr(win as! AXUIElement, kAXPositionAttribute),
-               let s = attr(win as! AXUIElement, kAXSizeAttribute) {
-                var pos = CGPoint.zero, size = CGSize.zero
-                AXValueGetValue(p as! AXValue, .cgPoint, &pos); AXValueGetValue(s as! AXValue, .cgSize, &size)
+            if let win = attr(root, kAXFocusedWindowAttribute), let f = frame(of: win as! AXUIElement) {
                 let b = CGDisplayBounds(display.displayID)
-                let r = CGRect(x: pos.x - b.minX, y: pos.y - b.minY, width: size.width, height: size.height).intersection(full)
+                let r = f.offsetBy(dx: -b.minX, dy: -b.minY).intersection(full)
                 if r.width > 200, r.height > 150, r.width * r.height < full.width * full.height * 0.85 { rect = r.integral }
             }
         }
@@ -352,7 +398,7 @@ final class Hands {
         return ["texts": out, "app": NSWorkspace.shared.frontmostApplication?.localizedName ?? ""]
     }
 
-    private var size2x: CGFloat { CGFloat(CGDisplayPixelsWide(CGMainDisplayID())) * 2 }
+    private var size2x: CGFloat { display.width * 2 }
 
     // MARK: reading an app's controls, and its menus (Accessibility)
 
@@ -497,7 +543,8 @@ final class Hands {
             throw HandsError(code: 404, message: "\(app.localizedName ?? name) has no open window.")
         }
         let window = w as! AXUIElement
-        let screen = CGDisplayBounds(CGMainDisplayID())
+        choose(window)
+        let screen = display
         let roles: Set<String> = ["AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
                                   "AXLink", "AXComboBox", "AXSearchField", "AXSlider", "AXTab", "AXDisclosureTriangle", "AXIncrementor",
                                   "AXStaticText", "AXImage", "AXCell", "AXRow"]
@@ -577,10 +624,10 @@ final class Hands {
 
     /// `inFull`: an item that these words fit has to be named in full, not by its beginning: "Mov" for "Move to Trash" would
     /// get past the question that such a step brings up.
-    private func menu(app name: String, path: String, inFull: String = "", guest: String = "") throws {
+    private func menu(app name: String, path: String, inFull: String = "", who: Who = Who([:])) throws {
         try trusted()
         try yieldToUser()
-        try stillWelcome(guest)
+        try stillWelcome(who)
         let app = try running(name)
         let parts = path.split(separator: ">").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard !parts.isEmpty else { throw HandsError(code: 400, message: "path must look like 'File > New Note'") }
@@ -604,7 +651,7 @@ final class Hands {
                 if i > 0 { post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: true)); post(CGEvent(keyboardEventSource: source, virtualKey: 53, keyDown: false)) }
                 throw HandsError(code: 409, message: "nothing was chosen: that item is called '\(title)'. If it is what is wanted, write its name in full")
             }
-            try stillWelcome(guest)
+            try stillWelcome(who)
             if i == parts.count - 1, attr(item, kAXEnabledAttribute) as? Bool == false {
                 throw HandsError(code: 409, message: "'\(part)' is greyed out right now.")
             }
@@ -627,22 +674,30 @@ final class Hands {
         e.post(tap: .cghidEventTap)
     }
 
-    /// 0-1000 across the main display -> global points (top-left origin, as CGEvent wants).
+    /// 0-1000 across the display -> global points (top-left origin, as CGEvent wants).
     private func point(_ a: [String: Any]) throws -> CGPoint {
         guard let x = (a["x"] as? NSNumber)?.doubleValue, let y = (a["y"] as? NSNumber)?.doubleValue,
               (0...1000).contains(x), (0...1000).contains(y) else {
             throw HandsError(code: 400, message: "x and y must be numbers from 0 to 1000")
         }
-        let b = CGDisplayBounds(CGMainDisplayID())
+        let b = display
         return CGPoint(x: b.minX + x / 1000 * b.width, y: b.minY + y / 1000 * b.height)
     }
 
-    /// The step of another agent (Guests.swift): once he has pressed Esc, not one more letter of it.
-    private func stillWelcome(_ guest: String) throws {
-        if !guest.isEmpty, !Guests.isWelcome(guest) { throw HandsError(code: 409, message: "the person at the Mac stopped this") }
+    /// Whose step it is: another agent's (Guests.swift), or a request to Righthand itself (AssistantModel.run). Neither
+    /// is given for a script of his own, which nobody stops with Esc.
+    struct Who {
+        let guest: String, run: String
+        init(_ a: [String: Any]) { guest = a["guest"] as? String ?? ""; run = a["run"] as? String ?? "" }
+        var welcome: Bool { (guest.isEmpty || Guests.isWelcome(guest)) && (run.isEmpty || AssistantModel.isCurrent(run)) }
     }
 
-    private func input(_ actions: [[String: Any]], guest: String = "") throws -> Int {
+    /// Once he has pressed Esc, not one more letter of it.
+    private func stillWelcome(_ who: Who) throws {
+        if !who.welcome { throw HandsError(code: 409, message: "the person at the Mac stopped this") }
+    }
+
+    private func input(_ actions: [[String: Any]], who: Who) throws -> Int {
         guard AXIsProcessTrusted() else {
             throw HandsError(code: 403, message: "Righthand is not allowed to control the Mac. In System Settings > Privacy & Security > "
                              + "Accessibility, turn on Righthand.")
@@ -652,7 +707,7 @@ final class Hands {
         var done = 0
         for a in actions.prefix(12) {
             try yieldToUser()
-            try stillWelcome(guest)
+            try stillWelcome(who)
             switch (a["do"] as? String ?? "").lowercased() {
             case "click":
                 let p = try point(a)
@@ -718,7 +773,7 @@ final class Hands {
                     e?.flags = flags
                     post(e)
                     last = q
-                    if !guest.isEmpty, !Guests.isWelcome(guest) { break }  // the button comes up below
+                    if !who.welcome { break }  // the button comes up below
                     usleep(UInt32(seconds / Double(steps) * 1_000_000))
                 }
                 usleep(25_000)  // the app must see the pointer at rest at the end before the button comes up
@@ -727,8 +782,8 @@ final class Hands {
                 post(upEvent)
             case "type":
                 for ch in a["text"] as? String ?? "" {
-                    try stillWelcome(guest)
-                    if !guest.isEmpty { try yieldToUser() }  // or its letters land where he has just clicked
+                    try stillWelcome(who)
+                    try yieldToUser()  // or its letters land where he has just clicked
                     if ch == "\n" { key(36, []) } else {
                         let u = Array(String(ch).utf16)
                         for d in [true, false] {
@@ -742,7 +797,7 @@ final class Hands {
                 }
             case "key":
                 for chord in (a["keys"] as? String ?? "").lowercased().split(separator: " ") {
-                    try stillWelcome(guest)
+                    try stillWelcome(who)
                     var flags: CGEventFlags = []
                     var code: CGKeyCode?
                     for part in chord.split(separator: "+").map(String.init) {
@@ -761,8 +816,8 @@ final class Hands {
                 let (dy, dx): (Int32, Int32) = ["up": (n, 0), "down": (-n, 0), "left": (0, n), "right": (0, -n)][a["direction"] as? String ?? "down"] ?? (-n, 0)
                 post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0))
             case "wait":
-                usleep(UInt32(max(0.05, min((a["seconds"] as? NSNumber)?.doubleValue ?? 1, 10)) * 1_000_000))
-                try stillWelcome(guest)
+                let until = Date().addingTimeInterval(max(0.05, min((a["seconds"] as? NSNumber)?.doubleValue ?? 1, 10)))
+                while Date() < until { usleep(UInt32(max(1000, min(until.timeIntervalSinceNow, 0.05) * 1_000_000))); try stillWelcome(who) }
             default:
                 throw HandsError(code: 400, message: "unknown action '\(a["do"] ?? "")' (after \(done) done)")
             }

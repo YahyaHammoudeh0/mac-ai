@@ -13,7 +13,7 @@ Install or update everything: `./install.sh` (it reads `~/.config/righthand/mach
 
 ## Using it
 
-- **Dictation**: hold Right Option and talk. With "Type as you speak" on (default, Settings), words are typed into the focused app while you hold the key (`/dictate/stream`; only words two consecutive transcripts agree on are typed, a changed tail is deleted and retyped, and the final transcript fixes the rest on release). Typing, clicking or switching apps mid-dictation stops Righthand editing the text. Off: the text is pasted in one piece on release. Silent self-test: hold the key, then `bin/righthand-post app.righthand.injectDictation <16 kHz mono s16le file>`. Menu: "Clean up dictation with AI" passes it through the LLM first (removes fillers, applies "no, I mean…").
+- **Dictation**: hold Right Option and talk. (macOS's own tables of held keys are no help in telling when it is let go: they forget it as soon as Righthand types a letter.) With "Type as you speak" on (default, Settings), words are typed into the focused app while you hold the key (`/dictate/stream`; only words two consecutive transcripts agree on are typed, a changed tail is deleted and retyped, and the final transcript fixes the rest on release). Typing, clicking or switching apps mid-dictation stops Righthand editing the text. Off: the text is pasted in one piece on release. Silent self-test: hold the key, then `bin/righthand-post app.righthand.injectDictation <16 kHz mono s16le file>`. Menu: "Clean up dictation with AI" passes it through the LLM first (removes fillers, applies "no, I mean…").
 - **Meetings**: start any call (Zoom, Teams, Meet/Teams in a browser, WhatsApp, FaceTime, Slack, Discord…). After 4 s of mic use Righthand starts recording and the menu-bar icon turns red; 15 s after the mic is released it stops. Notes land in `~/Documents/Meetings/<date time> <app> - <title>.md`: summary, decisions, action items, open questions, full transcript (Me, and Others or Speaker 1, 2 ...). Raw audio stays in `~/Documents/Meetings/.audio/<session>/` (≈115 MB per hour per track).
 - **Copilot bar** (`app/Bar.swift`): a wide bar under the camera during calls, hidden from screen sharing. Shows only the newest suggestions, the best one in large text (size in Settings), two more beside it (click one to enlarge), and the last thing the others said. Drag to move. Its buttons: ask, refresh, details (the older scrolling panel with history and the GitHub list), hide.
 - **Copilot details panel**: the full history; Suggestions (SAY / ASK / RAISE / CHECK / NOTE) refresh every ~45 s and right after someone asks a question. Type in the ask box ("what did they say about pricing?", "draft my reply").
@@ -78,7 +78,7 @@ A local take on OpenAI's Skydive: summon the assistant anywhere, it sees what yo
 
 ## Permissions
 
-Righthand needs Microphone, Accessibility (hotkey + paste) and System Audio Recording (call audio). If the models are on an external disk, the Python services need access to that volume. `app/build.sh` signs with a certificate that stays the same from build to build (see `scripts/signing.sh`), so permissions survive rebuilds. Without it the build falls back to ad-hoc signing, which macOS blocks until "Open Anyway".
+Righthand needs Microphone, Accessibility (hotkey + paste), Screen Recording and System Audio Recording (call audio). If the models are on an external disk, the Python services need access to that volume. `app/build.sh` signs with a certificate that stays the same from build to build (see `scripts/signing.sh`), so permissions survive rebuilds. Without it the build falls back to ad-hoc signing, which macOS blocks until "Open Anyway".
 
 ## What the agent knows about GitHub
 
@@ -148,6 +148,22 @@ Answers come from a command line tool the owner installed and signed in to, run 
 - **Setup window** (`app/Health.swift`): opens by itself at most once a day while a permission is missing, and from the menu. A running copy never learns that Accessibility was allowed in a way that makes its global key monitor work, nor that Screen Recording was; so for the first the app watches `AXIsProcessTrusted()`, for the second it asks a second copy of itself (`Righthand --check-screen`, which macOS counts as the same app), and then it starts itself again through launchd. During a recording it waits for the end of the call.
 - **Health**: every 15 s each service is asked for its status; three misses in a row make it trouble (orange dot, a line in the menu with a restart, the same in Settings > General). A restart gets 45 s before it counts again. Tried with a service frozen by `kill -STOP`: noticed after 35 s.
 - **`righthand doctor`** (`scripts/doctor.py`): the same and more from Terminal. It prints nothing private, so its output can go into a bug report.
+- **Hearing the Mac is a permission of its own** (`HearsMac` in `app/Sound.swift`, found 2026-12-23): "System Audio Recording
+  Only". Seeing the screen does not include it, nothing public tells whether it was given, and it went with the change of name
+  on 2026-12-21 without anybody noticing. Whoever makes a tap without it waits until macOS's question is answered: that was the
+  app's main thread, at the beginning of a call. Now it is looked up (`TCCAccessPreflight`, which never asks), shown in the setup
+  window, Settings and `righthand doctor`, and taps are made on a queue of their own.
+- **Sound that goes on** (`app/Sound.swift`): a tap and an audio engine belong to the devices they were made for and simply stop
+  when those change (AirPods put in, taken out, run empty; their rate changes once their microphone is on). Both are made
+  again then, and also when nothing has come for some seconds. `SoundClock` fills what is missing with silence, so the two
+  tracks of a call stay in step. `bin/righthand-post app.righthand.soundCheck` tries it for 8 s and keeps nothing (`app.log`).
+- **A service that is started again in the middle** of a call or a dictation: the app sends each piece of a dictation with
+  its place (`from`), the speech service answers 409 with what it has when something is missing, and gets it once more. During a call the app
+  asks every 10 s whether the service still follows it and tells it again. A folder's own time says nothing about whether
+  sound is still written to it (`again.sound_age`). `tests/test_restart.py`.
+- **When the model does not answer** (`tests/test_refused.py`): `core.NoAnswer` carries the reason to the island. A refusal is an
+  `OSError` in Python, as is a closed connection, and was taken for Esc. The front door (`llm/proxy.py`) tries a request that does not fit in memory
+  again for 45 s. A note without a summary is written up again by itself after 5 min, 15 min, 1, 4 and 16 hours.
 - **The external-drive trap** (found 2026-12-22, macOS 27.0.1): while a macOS question "X would like to access files on a removable volume" waits on screen, every program that launchd starts from an external drive hangs in `open()` until it is answered, whoever X is. Righthand's own app caused it: Settings > Model ran `scripts/model.py` straight from Righthand's folder, macOS asked, nobody was at the Mac, and the restarted services hung. So **the app never opens anything in Righthand's folder**: the assistant service, which has that permission, reads the choice (`GET /model`), and applying one is a launchd job of its own (`app.righthand.settings`) with the services' Python, whose words the app follows in `~/Library/Application Support/Righthand/settings.log`. Checked in the permission service's log: opening Settings used to make one such request, now none.
 
 ## What takes up the disks

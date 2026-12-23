@@ -41,6 +41,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -114,6 +115,34 @@ ABOUT_MEMORY = re.compile(r"\b(remember|forget|memor\w*|keep in mind|don'?t forg
 ABOUT_WORDS = re.compile(r"\b(learn|teach|add)\b.{0,30}\b(words?|names?|terms?)\b|\b(dictat\w*|spell(ed|ing)?)\b|(تعل[ّ]?م|احفظ|ضيف|أضف).{0,20}(كلم[ةه]|اسم)", re.I)
 
 
+LOGS = Path.home() / "Library" / "Logs" / "righthand"
+NOISE = b"MallocStackLogging: can't turn off"  # macOS says this for every program started from a service: most of the log
+
+
+def short_logs(folder: Path, most: int = 4_000_000, keep: int = 1_000_000) -> None:
+    """Righthand's logs hold what was asked, and nothing else ever makes them shorter. One that has grown past `most`
+    keeps its end. The services go on writing to it meanwhile: they only ever add at the end, and so does this."""
+    for f in folder.glob("*.log"):
+        try:
+            if f.stat().st_size <= most:
+                continue
+            with open(f, "rb") as r:
+                r.seek(-keep, os.SEEK_END)
+                lines = r.read().split(b"\n")[1:]
+            os.truncate(f, 0)
+            with open(f, "ab") as w:
+                w.write(b"\n".join(x for x in lines if NOISE not in x))
+        except OSError as e:
+            core.log(f"{f.name}: not made shorter ({e})")
+
+
+def keep_logs_short() -> None:
+    while True:
+        short_logs(LOGS)
+        time.sleep(86400)
+
+
+FOR_SPEECH = {"github_refresh"}  # internal, only reads, and asked for by the speech service as a call begins (asr/service.py)
 SEEN_FIRST = {"storage_clear", "storage_trash"}  # he sees what goes, also where he has switched the questions off, and nobody else gets to do it
 
 
@@ -451,6 +480,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except ValueError:
             return self._json(400, {"error": "bad json"})
+        core._run_state.island = ""  # which of the island's requests it is; a connection may serve several one after the other
         core._run_state.remote = self._remote_ip() is not None  # for tools that are for this Mac only (agent/find.py)
         try:
             if path == "/tool":
@@ -458,7 +488,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(403, {"error": "what Righthand remembers is changed on the Mac itself"})
                 if body.get("name") in SEEN_FIRST:  # it would refuse by itself, as nobody has said yes
                     return self._json(403, {"error": "clearing is done from the notch, where he sees what goes"})
-                if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "internal":  # parts of others, without their checks
+                if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "internal" and not (
+                        body.get("name") in FOR_SPEECH and self._remote_ip() is None):  # parts of others, without their checks
                     return self._json(403, {"error": "this is not a tool to be called by itself"})
                 if getattr(core.TOOLS.get(str(body.get("name", ""))), "group", "") == "gui":  # the screen: only as a guest, whom he has let in
                     if self._remote_ip() is not None:
@@ -501,6 +532,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not body.get("stream"):
                     return self._json(200, core.run(str(body["prompt"]), **kw, confirm=None if mode is False else
                                                       lambda name, args: refuse_risky(name, args, str(body["prompt"]))))
+                core._run_state.island = str(body.get("run") or "")
                 mode = "all" if mode is True else mode if mode in ("all", "risky") else "" if mode is False else "refuse"
                 return self._stream(str(body["prompt"]), kw, confirm=mode, notice=notice)
             if path == "/todos":
@@ -640,6 +672,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._json(502, {"error": f"local LLM unavailable: {e}"})
 
+    def _hung_up(self) -> bool:
+        """Whether whoever asked has gone: Esc ends the island's request."""
+        try:
+            return not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
     def _stream(self, prompt: str, kw: dict, confirm: str = "", notice: str | None = None) -> None:
         """One JSON object per line: {"delta"}, {"tool","args"} events, then {"done": result} (or {"error"}).
         With confirm, an action tool first sends {"confirm": {"id","tool","args","summary"}} and waits for
@@ -653,8 +694,13 @@ class Handler(BaseHTTPRequestHandler):
 
         def emit(obj: dict) -> None:
             data = json.dumps(obj, ensure_ascii=False).encode() + b"\n"
-            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
-            self.wfile.flush()
+            if self._hung_up():  # the first write after that would still succeed, and the step it announces be done
+                raise core.HungUp
+            try:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+                self.wfile.flush()
+            except OSError as e:
+                raise core.HungUp from e
 
         def ask(name: str, args: dict) -> bool:
             # a step that sends, posts, pays for or deletes something is shown to him first, whatever the mode
@@ -684,21 +730,30 @@ class Handler(BaseHTTPRequestHandler):
             if notice:
                 emit({"notice": notice})
             emit({"done": core.run(prompt, on_event=emit, confirm=ask, **kw)})
-        except OSError:  # he stopped the run (Esc Esc) or closed the island
+        except core.HungUp:  # he stopped the run (Esc Esc) or closed the island
             core.log("ask: ended without an answer (stopped, the island closed, or a new request took its place)")
             self.close_connection = True
             return
         except Exception as e:  # noqa: BLE001
-            core.log(f"/ask stream failed:\n{traceback.format_exc()}")
+            core.log(f"ask: {e}" if isinstance(e, core.NoAnswer) else f"/ask stream failed:\n{traceback.format_exc()}")
             try:
-                emit({"error": str(e)})
-            except OSError:
+                emit({"error": str(e) or type(e).__name__})
+            except core.HungUp:
                 self.close_connection = True
                 return
         try:
             self.wfile.write(b"0\r\n\r\n")
         except OSError:
             self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Somebody hanging up in the middle is no fault; anything else is, and goes to the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 LOOK: dict = {"path": None, "at": 0.0}
@@ -744,9 +799,11 @@ def main() -> None:
     core.load_tools()
     if HUB:
         threading.Thread(target=node_watch, daemon=True).start()
+        if core.PLATFORM == "darwin":
+            threading.Thread(target=keep_logs_short, daemon=True).start()
         import routines
         routines.start()  # the clock for reminders and routines
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    srv = Server((HOST, PORT), Handler)
     srv.daemon_threads = True
     core.log(f"righthand agent ({core.ROLE}, {core.PLATFORM}) on {HOST}:{PORT}")
     srv.serve_forever()

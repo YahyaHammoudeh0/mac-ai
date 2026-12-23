@@ -29,8 +29,8 @@ final class PlayedSound {
     private(set) var silentSince = Date()           // not one sound since: nothing plays, or macOS lets nothing through
     var running: Bool { tap != nil }
 
-    func start() -> Bool {
-        guard tap == nil else { return true }
+    func start(failed: @escaping () -> Void) {
+        guard tap == nil else { return }
         let p = Pipe(), t = SystemAudio()
         p.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
@@ -41,10 +41,12 @@ final class PlayedSound {
             if self.got.count > Self.most { self.got = Data(self.got.suffix(Self.most)) }
             if d.contains(where: { $0 != 0 }) { self.silentSince = Date() }
         }
-        guard t.start(p.fileHandleForWriting) else { return false }
         silentSince = Date()
         tap = t; pipe = p
-        return true
+        t.start(SoundFile(p.fileHandleForWriting, fills: false)) { [weak self] ok in
+            guard !ok, let self, self.tap === t else { return }
+            self.stop(); failed()
+        }
     }
 
     /// What has come since it was last asked.
@@ -372,11 +374,11 @@ final class Subtitles: NSObject {
         model.turn()
         let call = inCall()
         if !call, !sound.running, Date().timeIntervalSince(triedAt) < 5 { return }   // it did not start a moment ago: not five times a second
-        if call { sound.stop() } else if !sound.running, { triedAt = Date(); return !sound.start() }() {
-            model.tell("Righthand cannot hear what this Mac plays. Allow it in System Settings, Privacy & Security, Screen & System Audio Recording.")
-            return
+        if call { sound.stop() } else if !sound.running {
+            triedAt = Date()
+            sound.start { [weak self] in self?.model.tell("Righthand cannot hear what this Mac plays. Allow it in System Settings, Privacy & Security, Screen & System Audio Recording.") }
         }
-        if !call, Date().timeIntervalSince(sound.silentSince) > 8, !CGPreflightScreenCaptureAccess(), model.rows.isEmpty {
+        if !call, Date().timeIntervalSince(sound.silentSince) > 8, HearsMac.may != .yes, model.rows.isEmpty {
             model.tell("Righthand hears nothing. If something is playing, allow Righthand in System Settings, Privacy & Security, Screen & System Audio Recording.")
         }
         guard !asking else { return }                 // the service is slow: the sound waits here, half a minute at most

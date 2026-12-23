@@ -99,7 +99,8 @@ def main() -> int:
                 can = json.load(r)
         except (OSError, ValueError):
             can = {}
-        for key, name in (("accessibility", "Accessibility"), ("screen", "Screen Recording")):
+        for key, name in (("microphone", "Microphone"), ("accessibility", "Accessibility"), ("screen", "Screen Recording"),
+                          ("sound", "System Audio Recording (the other side of calls)")):
             if key in can:
                 say(bool(can[key]), f"allowed: {name}", do="menu bar icon > Finish Setting Up")
 

@@ -83,177 +83,6 @@ func postJSON(_ path: String, _ body: [String: Any], timeout: TimeInterval = 10,
     }.resume()
 }
 
-// MARK: - Audio conversion
-
-/// Converts any PCM buffer to 16 kHz mono Int16 and hands the bytes to a sink.
-final class Downsampler {
-    let out = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
-    private var converter: AVAudioConverter?
-    private var inFormat: AVAudioFormat?
-
-    func convert(_ buf: AVAudioPCMBuffer) -> Data? {
-        if converter == nil || inFormat != buf.format {
-            converter = AVAudioConverter(from: buf.format, to: out)
-            converter?.downmix = true
-            inFormat = buf.format
-        }
-        guard let converter, buf.frameLength > 0 else { return nil }
-        let cap = AVAudioFrameCount(Double(buf.frameLength) * 16000 / buf.format.sampleRate) + 64
-        guard let o = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: cap) else { return nil }
-        var fed = false
-        var err: NSError?
-        converter.convert(to: o, error: &err) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true; status.pointee = .haveData; return buf
-        }
-        if err != nil || o.frameLength == 0 { return nil }
-        return Data(bytes: o.int16ChannelData![0], count: Int(o.frameLength) * 2)
-    }
-}
-
-func wavData(_ pcm: Data, rate: Int = 16000) -> Data {
-    var d = Data()
-    func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
-    func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
-    d.append("RIFF".data(using: .ascii)!); u32(UInt32(36 + pcm.count)); d.append("WAVE".data(using: .ascii)!)
-    d.append("fmt ".data(using: .ascii)!); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
-    d.append("data".data(using: .ascii)!); u32(UInt32(pcm.count)); d.append(pcm)
-    return d
-}
-
-// MARK: - Microphone (shared by dictation and meetings)
-
-final class Mic {
-    private let engine = AVAudioEngine()
-    private let q = DispatchQueue(label: "righthand.mic")
-    private let dictDown = Downsampler()
-    private let meetDown = Downsampler()
-    private var running = false
-    private(set) var dictating = false
-    private var dictBuf = Data()
-    var meetingSink: FileHandle?
-
-    private func ensure() {
-        guard !running else { return }
-        let input = engine.inputNode
-        let fmt = input.outputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buf, _ in
-            guard let self else { return }
-            self.q.async {
-                if self.dictating, !self.injecting, let d = self.dictDown.convert(buf) { self.dictBuf.append(d) }
-                if let sink = self.meetingSink, let d = self.meetDown.convert(buf) { try? sink.write(contentsOf: d) }
-            }
-        }
-        do { try engine.start(); running = true } catch { log("mic start failed: \(error)") }
-    }
-
-    private func stopIfIdle() {
-        q.async {
-            guard !self.dictating, self.meetingSink == nil else { return }
-            DispatchQueue.main.async {
-                guard self.running, !self.dictating, self.meetingSink == nil else { return }
-                self.engine.inputNode.removeTap(onBus: 0); self.engine.stop(); self.running = false
-            }
-        }
-    }
-
-    func startDictation() { q.sync { dictBuf = Data(); dictating = true }; ensure() }
-    /// Self-test: play a 16 kHz mono 16-bit recording into the current dictation in real time, in place of the
-    /// microphone, so dictation can be tested without making a sound (`bin/righthand-post app.righthand.injectDictation <file>`).
-    private var injecting = false
-    func inject(_ pcm: Data) {
-        q.sync { injecting = true; dictBuf = Data() }
-        DispatchQueue.global().async {
-            var at = 0
-            while at < pcm.count, self.q.sync(execute: { self.dictating }) {
-                let end = min(at + 3200, pcm.count)  // 0.1 s
-                self.q.sync { self.dictBuf.append(pcm.subdata(in: at..<end)) }
-                at = end
-                usleep(100_000)
-            }
-            self.q.sync { self.injecting = false }
-        }
-    }
-
-    /// Everything recorded so far in the current dictation (the key is still held).
-    func dictationSnapshot() -> Data { q.sync { dictBuf } }
-    func stopDictation() -> Data { let d = q.sync { () -> Data in dictating = false; return dictBuf }; stopIfIdle(); return d }
-    func startMeeting(_ h: FileHandle) { q.sync { meetingSink = h }; ensure() }
-    func stopMeeting() { q.sync { try? meetingSink?.close(); meetingSink = nil }; stopIfIdle() }
-}
-
-// MARK: - System audio (Core Audio process tap)
-
-final class SystemAudio {
-    private var tapID = AudioObjectID(kAudioObjectUnknown)
-    private var aggID = AudioObjectID(kAudioObjectUnknown)
-    private var procID: AudioDeviceIOProcID?
-    private let down = Downsampler()
-    private let q = DispatchQueue(label: "righthand.tap", qos: .userInitiated)
-    private var sink: FileHandle?
-
-    func start(_ h: FileHandle) -> Bool {
-        sink = h
-        let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-        desc.uuid = UUID(); desc.isPrivate = true; desc.muteBehavior = .unmuted; desc.name = "Righthand meeting tap"
-        var st = AudioHardwareCreateProcessTap(desc, &tapID)
-        guard st == noErr else { log("tap create failed: \(st)"); return false }
-
-        guard let outUID = defaultOutputUID() else { log("no output device"); stop(); return false }
-        let agg: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Righthand-Tap",
-            kAudioAggregateDeviceUIDKey: UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: outUID,
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outUID]],
-            kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
-        ]
-        st = AudioHardwareCreateAggregateDevice(agg as CFDictionary, &aggID)
-        guard st == noErr else { log("aggregate create failed: \(st)"); stop(); return false }
-
-        var asbd = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        st = AudioObjectGetPropertyData(tapID, &addr, 0, nil, &size, &asbd)
-        guard st == noErr, let fmt = AVAudioFormat(streamDescription: &asbd) else { log("tap format failed: \(st)"); stop(); return false }
-
-        st = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, q) { [weak self] _, inData, _, _, _ in
-            guard let self, let sink = self.sink,
-                  let buf = AVAudioPCMBuffer(pcmFormat: fmt, bufferListNoCopy: inData, deallocator: nil),
-                  let d = self.down.convert(buf) else { return }
-            try? sink.write(contentsOf: d)
-        }
-        guard st == noErr, let procID else { log("ioproc failed: \(st)"); stop(); return false }
-        st = AudioDeviceStart(aggID, procID)
-        guard st == noErr else { log("tap start failed: \(st)"); stop(); return false }
-        return true
-    }
-
-    func stop() {
-        if aggID != kAudioObjectUnknown {
-            if let procID { AudioDeviceStop(aggID, procID); AudioDeviceDestroyIOProcID(aggID, procID) }
-            AudioHardwareDestroyAggregateDevice(aggID)
-        }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
-        procID = nil; aggID = AudioObjectID(kAudioObjectUnknown); tapID = AudioObjectID(kAudioObjectUnknown)
-        q.sync { try? sink?.close(); sink = nil }
-    }
-
-    private func defaultOutputUID() -> String? {
-        var dev = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &dev) == noErr else { return nil }
-        var uid: Unmanaged<CFString>?
-        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        addr.mSelector = kAudioDevicePropertyDeviceUID
-        guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &uid) == noErr, let uid else { return nil }
-        return uid.takeRetainedValue() as String
-    }
-}
-
 // MARK: - Who is using the microphone
 
 struct MicUser { let pid: pid_t; let bundle: String; var name: String }
@@ -326,24 +155,30 @@ func appName(pid: pid_t, bundle: String) -> String {
     return name.isEmpty ? "Meeting" : name
 }
 
-/// For browser calls, name the meeting service from the front tab title when the browser allows it.
-func browserMeetingName(_ app: String) -> String {
-    let scriptable = ["Brave": "Brave Browser", "Chrome": "Google Chrome", "Arc": "Arc"]
-    guard let target = scriptable[app] else { return app }
-    let src = "tell application \"\(target)\" to get title of active tab of front window"
-    var err: NSDictionary?
-    guard let title = NSAppleScript(source: src)?.executeAndReturnError(&err).stringValue else { return app }
-    for (needle, label) in [("Meet", "Google Meet"), ("Teams", "Teams"), ("Zoom", "Zoom"), ("Whereby", "Whereby"), ("Jitsi", "Jitsi")] where title.contains(needle) {
-        return label
+/// For a call in a browser: which service it is, by the titles of the browser's windows. Asked of Accessibility, which is
+/// allowed anyway (AppleScript would bring up a question of macOS's as the call begins, and hold everything up until it is
+/// answered), and never on the main thread: a busy browser may take its time.
+func callService(_ bundle: String) -> String? {
+    guard let owner = CallWindow.owner(of: bundle), owner.browser else { return nil }
+    for app in NSRunningApplication.runningApplications(withBundleIdentifier: owner.bundle) {
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(el, 1)
+        var v: AnyObject?
+        guard AXUIElementCopyAttributeValue(el, kAXWindowsAttribute as CFString, &v) == .success, let windows = v as? [AXUIElement] else { continue }
+        for w in windows.prefix(30) {
+            var title: AnyObject?
+            guard AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &title) == .success, let s = title as? String else { continue }
+            if let name = serviceNamed(in: s) { return name }
+        }
     }
-    return app
+    return nil
 }
 
 // MARK: - Meeting session
 
 final class Meeting {
     let dir: URL
-    let app: String
+    private(set) var app: String
     let bundle: String
     let auto: Bool
     let started = Date()
@@ -351,6 +186,7 @@ final class Meeting {
     private let sys = SystemAudio()
     private var window: CallWindow?
     private(set) var hasSystemAudio = false
+    private var looks = 0, ended = false
 
     init?(app: String, bundle: String, auto: Bool, mic: Mic) {
         self.app = app; self.bundle = bundle; self.auto = auto; self.mic = mic
@@ -359,24 +195,72 @@ final class Meeting {
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let meta: [String: Any] = ["app": app, "bundle": bundle, "started": started.timeIntervalSince1970]
-            try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"))
+            try writeMeta()
             fm.createFile(atPath: dir.appendingPathComponent("recording").path, contents: nil)
             for n in ["mic.pcm", "system.pcm"] { fm.createFile(atPath: dir.appendingPathComponent(n).path, contents: nil) }
             let micH = try FileHandle(forWritingTo: dir.appendingPathComponent("mic.pcm"))
             let sysH = try FileHandle(forWritingTo: dir.appendingPathComponent("system.pcm"))
-            mic.startMeeting(micH)
-            hasSystemAudio = sys.start(sysH)
+            let now = SoundFile.now  // one beginning for both
+            mic.startMeeting(SoundFile(micH, now: now))
+            hasSystemAudio = HearsMac.may == .yes
+            sys.start(SoundFile(sysH, now: now)) { [weak self] ok in self?.hears(ok) }
         } catch {
             log("meeting start failed: \(error)"); return nil
         }
         postJSON("meeting/start", ["dir": dir.path])
-        if hasSystemAudio, Pref.callNames { window = CallWindow(bundle: bundle, folder: dir) }
+        watchWindow()
         log("meeting started: \(app) -> \(dir.path) (system audio: \(hasSystemAudio), names from its window: \(window != nil))")
+        for after in [0.0, 6, 25] {  // the page may only take its name once the call has begun
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + after) { [weak self] in
+                guard let self, self.app == app, let name = callService(bundle) else { return }
+                DispatchQueue.main.async { self.rename(name) }
+            }
+        }
+    }
+
+    private func watchWindow() {
+        if hasSystemAudio, Pref.callNames, window == nil { window = CallWindow(bundle: bundle, folder: dir) }
+    }
+
+    /// The other side of the call can be heard, or cannot: known a moment after the beginning, or once he has answered macOS.
+    private func hears(_ ok: Bool) {
+        guard !ended, ok != hasSystemAudio else { return }
+        log("meeting: the other side is \(ok ? "heard now" : "not heard")")
+        hasSystemAudio = ok
+        watchWindow()
+    }
+
+    private func writeMeta() throws {
+        let meta: [String: Any] = ["app": app, "bundle": bundle, "started": started.timeIntervalSince1970]
+        try JSONSerialization.data(withJSONObject: meta).write(to: dir.appendingPathComponent("meta.json"), options: .atomic)
+    }
+
+    private func rename(_ name: String) {
+        guard !ended, name != app else { return }
+        app = name
+        try? writeMeta()
+        postJSON("meeting/start", ["dir": dir.path])  // it follows this one already, and only reads the name again
+    }
+
+    /// Every two seconds: is the sound still coming, and does the speech service still follow this call? One that has been
+    /// started again in the meantime knows nothing of it.
+    func check() {
+        mic.check(); sys.check()
+        looks += 1
+        guard looks % 5 == 0 else { return }
+        URLSession.shared.dataTask(with: SPEECH.appendingPathComponent("live")) { data, _, _ in
+            guard let data, let s = try? JSONDecoder().decode(LiveState.self, from: data), !s.active else { return }
+            DispatchQueue.main.async {
+                guard !self.ended else { return }
+                log("meeting: the speech service does not follow it, telling it again")
+                postJSON("meeting/start", ["dir": self.dir.path])
+            }
+        }.resume()
     }
 
     /// discardIfSolo: let the speech service throw the recording away if nobody else was ever heard.
     func stop(discardIfSolo: Bool = false) {
+        ended = true
         window?.stop(); window = nil
         mic.stopMeeting()
         sys.stop()
@@ -446,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var status: NSStatusItem!
     let mic = Mic()
     var meeting: Meeting?
+    var soundCheck: SoundCheck?
     var panel: CopilotPanel?      // details: everything so far and the GitHub list
     var bar: CopilotBar?          // the main copilot view: a bar under the camera
     var revealed = true           // false while an automatic recording has not yet heard anyone else
@@ -472,7 +357,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // dictation
     var liveID: String?            // streaming dictation session, while the key is held and until the final text lands
-    var liveSent = 0               // audio bytes already sent
+    var liveSent = 0               // audio bytes the speech service has
+    var liveFails = 0              // pieces in a row that did not arrive
     var liveTyped = ""             // what has been typed into the app so far
     var liveLast: [String] = []    // the previous transcript, word by word
     var liveBusy = false
@@ -483,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var writer = DictationWriter(hud: hud, typist: typist)  // the app's style, and what is typed and taken back (Dictation.swift)
     var optionDown = false
     var comboUsed = false
-    var pressAt = Date()
+    var pressAt = Date(), releasedAt = Date()
 
     // meeting detection
     var activeSince: Date?
@@ -540,6 +426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == SYNTH_TAG { return }  // our own typing
             if e.type == .keyDown, self.optionDown { self.comboUsed = true }
             self.liveFrozen = true  // the user typed or clicked: stop editing their text
+            if e.type == .keyDown, !e.modifierFlags.contains(.option) { self.keyIsUp("a key was typed without it") }
+        }
+
+        for (center, name) in [(NSWorkspace.shared.notificationCenter as NotificationCenter, NSWorkspace.screensDidSleepNotification),
+                               (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification),
+                               (DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"))] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.keyIsUp("the screen is off or locked") }
         }
 
         assistant.onInsert = { [weak self] text in self?.island.insert(text) { self?.paste($0) } }
@@ -548,7 +441,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         assistant.onAct = { [weak self] in self?.island.yieldKey() }
         hands.onInput = { [weak self] in self?.island.yieldKey() ?? false }  // typing must land in his app, not in the island
         hands.onPause = { [weak self] paused in self?.assistant.paused = paused }
-        assistant.onReview = { [weak self] in self?.island.openAssistant() }
+        assistant.onReview = { [weak self] in  // while he types, the keyboard stays where it is: he clicks, or goes to the card himself
+            guard let self else { return }
+            if self.hands.userActive { self.island.showCard() } else { NSApp.activate(ignoringOtherApps: true); self.island.openAssistant() }
+        }
         // His own mouse and keyboard activity (never Righthand's): while it lasts, Righthand's hands wait.
         var lastMouse = NSEvent.mouseLocation
         NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel]) { [weak self] e in
@@ -586,6 +482,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self?.meeting == nil { self?.startManual() }
         }
         dnc.addObserver(forName: .init("app.righthand.stopMeeting"), object: nil, queue: .main) { [weak self] _ in self?.stopMeeting() }
+        dnc.addObserver(forName: .init("app.righthand.soundCheck"), object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.meeting == nil, !self.optionDown, self.soundCheck == nil else { return log("sound check: not now") }
+            self.soundCheck = SoundCheck(mic: self.mic)
+            self.soundCheck?.run { [weak self] in self?.soundCheck = nil }
+        }
         dnc.addObserver(forName: .init("app.righthand.togglePanel"), object: nil, queue: .main) { [weak self] _ in self?.togglePanel() }
         dnc.addObserver(forName: .init("app.righthand.summon"), object: nil, queue: .main) { [weak self] _ in self?.island.toggleAssistant() }
         dnc.addObserver(forName: .init("app.righthand.ask"), object: nil, queue: .main) { [weak self] n in
@@ -719,11 +620,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if optionDown { comboUsed = true }
             return
         }
-        let down = e.modifierFlags.contains(.option)
+        option(down: isRightOptionDown(e.modifierFlags.rawValue))
+    }
+
+    /// The key came up and Righthand was not told: the screen was locked or went to sleep, or somebody types without it.
+    /// (macOS's own tables of what is held are no help: they forget the key as soon as Righthand types a letter.)
+    private func keyIsUp(_ why: String) {
+        guard optionDown else { return }
+        log("dictation: the key is taken to be up (\(why))")
+        option(down: false)
+    }
+
+    private func watchKey(_ press: Date) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15 * 60) { [weak self] in
+            if let self, self.pressAt == press { self.keyIsUp("held for a quarter of an hour") }
+        }
+    }
+
+    func option(down: Bool) {
         if down && !optionDown, Date().timeIntervalSince(lastTap) < 0.45 || island.assistantKey || assistant.phase == .working {
             // Tap then press again (or press while the assistant is open): this press is for the assistant.
             // Released quickly it just opens the assistant for typing; held, it is a spoken question.
-            optionDown = true; assistantPress = true; comboUsed = false; pressAt = Date()
+            optionDown = true; assistantPress = true; comboUsed = false; pressAt = Date(); watchKey(pressAt)
             lastTap = .distantPast; liveID = nil; hud.hide()
             mic.startDictation(); setIcon()
             island.openAssistant()
@@ -745,10 +663,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if down && !optionDown {
-            optionDown = true; comboUsed = false; pressAt = Date()
+            optionDown = true; comboUsed = false; pressAt = Date(); watchKey(pressAt)
             mic.startDictation(); setIcon()
             liveID = Pref.liveDictation ? UUID().uuidString : nil
-            liveSent = 0; liveTyped = ""; liveLast = []; liveBusy = false; liveFrozen = false; liveFinal = nil
+            liveSent = 0; liveFails = 0; liveTyped = ""; liveLast = []; liveBusy = false; liveFrozen = false; liveFinal = nil
             liveApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
             writer.begin(NSWorkspace.shared.frontmostApplication)
             log("dictation started in \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")\(liveID == nil ? "" : " (live)")")
@@ -768,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             hud.show(.transcribing)
             if liveID != nil {
-                liveFinal = pcm
+                liveFinal = pcm; liveFails = 0; releasedAt = Date()
                 if !liveBusy { liveTick() }
             } else {
                 transcribeAndPaste(pcm)
@@ -792,17 +710,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         let chunk = liveSent < all.count ? all.subdata(in: liveSent..<all.count) : Data()
-        liveSent = all.count; liveBusy = true
+        let upTo = all.count, from = min(liveSent, upTo)
+        liveBusy = true
         let final = finalPCM != nil
-        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate/stream?id=\(id)&final=\(final ? 1 : 0)&clean=\(Pref.cleanDictation ? 1 : 0)\(writer.query)")!)
+        var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate/stream?id=\(id)&from=\(from)&final=\(final ? 1 : 0)&clean=\(Pref.cleanDictation ? 1 : 0)\(writer.query)")!)
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.httpBody = chunk
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
             let answer = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             DispatchQueue.main.async {
                 guard self.liveID == id else { return }  // a newer dictation has started
                 self.liveBusy = false
+                if code == 200, answer?["text"] is String { self.liveSent = upTo; self.liveFails = 0 }
+                else if !final || self.liveFails < 12 && Date().timeIntervalSince(self.releasedAt) < 40 {
+                    // Not there, still loading its models, or started again and without what it had been sent: then it says
+                    // how much it has, and gets the rest once more. What was typed so far stays until it knows all of it.
+                    self.liveFails += 1
+                    let has = code == 409 ? answer?["have"] as? Int : nil
+                    if let has { self.liveSent = max(0, min(has, upTo)); log("dictation: sending it again from \(self.liveSent / 32000) s") }
+                    self.liveBusy = true  // or letting go of the key would begin a second row of these
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (has == nil ? 1 : 0)) {
+                        if self.liveID == id { self.liveBusy = false; self.liveTick() }
+                    }
+                    return
+                }
                 var text = self.writer.read(answer)
                 // Nothing at all after words were typed is a slip of the recogniser, not a wish to have them deleted.
                 if final, text == "", !self.liveTyped.isEmpty, (answer?["taken"] as? Int ?? 0) == 0 { text = nil }
@@ -898,6 +831,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: meetings
 
     func detect() {
+        if let meeting { meeting.check() } else if optionDown { mic.check() }
         let users = micUsers().filter { !Pref.ignored.contains($0.bundle) }
         currentUsers = users
         let now = Date()
@@ -915,8 +849,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func startMeeting(app: String, bundle: String, auto: Bool) {
-        let name = browserMeetingName(app)
-        guard let m = Meeting(app: name, bundle: bundle, auto: auto, mic: mic) else { return }
+        guard let m = Meeting(app: app, bundle: bundle, auto: auto, mic: mic) else { return }
         meeting = m
         meetings.quiet()  // an old meeting that is being listened to would be heard in the new one
         setIcon()
@@ -935,7 +868,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func announce(_ m: Meeting) {
         notify("Recording \(m.app)", m.hasSystemAudio ? "Transcribing locally. Copilot is on." :
-               "Mic only: allow Righthand under System Settings > Privacy > Screen & System Audio Recording.")
+               "Only your side is heard. Righthand's menu > Finish Setting Up lets it hear the others.")
         if Pref.showCopilot { showPanel() }
         before.callStarted(live, began: m.started)
     }

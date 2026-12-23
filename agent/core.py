@@ -8,10 +8,12 @@ something on the Mac and are only offered when the caller passes actions=True.
 from __future__ import annotations
 
 import base64
+import http.client
 import importlib.util
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -265,7 +267,43 @@ def call_tool(name: str, args: dict, limit: int | None = MAX_RESULT_CHARS) -> st
     return out if limit is None or len(out) <= limit else out[:limit] + "\n…(truncated)"
 
 
+class NoAnswer(RuntimeError):
+    """The model did not answer; the message says why, in words for him. reached: its server was there and said so."""
+
+    def __init__(self, why: str, reached: bool = True) -> None:
+        super().__init__(why)
+        self.reached = reached
+
+
+class HungUp(Exception):
+    """Whoever asked no longer listens: he stopped the run, or closed the island. Raised by on_event, and no OSError
+    on purpose: a model that refuses or cannot be reached is one, and until 2026-12-23 was taken for him stopping."""
+
+
+def said_by(e: urllib.error.HTTPError) -> str:
+    """What a model's server gave as its reason for refusing, in its own words where it has any."""
+    try:
+        got = json.loads(e.read(20_000)).get("error")
+        got = got.get("message") if isinstance(got, dict) else got
+    except (OSError, ValueError, AttributeError):
+        got = ""
+    return f"The model did not answer: {str(got or f'error {e.code}').strip()[:300]}"
+
+
 def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temperature: float = 0.2, timeout: int = 300,
+         on_delta: Callable[[str], None] | None = None) -> dict:
+    """One LLM turn, as _chat; what keeps the model from answering comes out as NoAnswer."""
+    try:
+        return _chat(messages, tools, max_tokens, temperature, timeout, on_delta)
+    except urllib.error.HTTPError as e:
+        raise NoAnswer(said_by(e)) from e
+    except socket.timeout as e:  # TimeoutError by another name before Python 3.10
+        raise NoAnswer("The model took too long to answer.") from e
+    except (OSError, http.client.HTTPException) as e:
+        raise NoAnswer("The model could not be reached. It may be starting: try again in a moment.", reached=False) from e
+
+
+def _chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temperature: float = 0.2, timeout: int = 300,
          on_delta: Callable[[str], None] | None = None) -> dict:
     """One LLM turn. With on_delta the reply is streamed and each piece of text is passed on as it is generated."""
     body = {"model": "local", "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
@@ -280,16 +318,24 @@ def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temper
     with urllib.request.urlopen(req, timeout=timeout) as r:
         if not on_delta:
             return json.load(r)["choices"][0]["message"]
-        content, calls, first, usage = "", [], None, {}
+        content, calls, first, usage, ended = "", [], None, {}, False
         for raw in r:
             line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:") or line == "data: [DONE]":
+            if not line.startswith("data:"):
+                continue
+            if line[5:].strip() == "[DONE]":
+                ended = True
                 continue
             try:
                 obj = json.loads(line[5:])
+                if obj.get("error"):  # it stopped in the middle, and says why
+                    why = obj["error"].get("message") if isinstance(obj["error"], dict) else obj["error"]
+                    raise NoAnswer(f"The model stopped answering: {str(why).strip()[:300]}")
                 usage = obj.get("usage") or usage
-                delta = (obj["choices"] or [{}])[0].get("delta") or {}
-            except (ValueError, KeyError, IndexError):
+                choice = (obj["choices"] or [{}])[0]
+                ended = ended or bool(choice.get("finish_reason"))
+                delta = choice.get("delta") or {}
+            except (ValueError, KeyError, IndexError, AttributeError):
                 continue
             if first is None and (delta.get("content") or delta.get("tool_calls")):
                 first = time.time() - t0
@@ -297,6 +343,8 @@ def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temper
                 content += delta["content"]
                 on_delta(delta["content"])
             calls += delta.get("tool_calls") or []
+        if not ended:
+            raise NoAnswer("The model stopped in the middle of its answer.")
         cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         STATS.update(ttft=round((first or 0) * 1000), prompt=usage.get("prompt_tokens"), cached=cached, out=usage.get("completion_tokens"))
         return {"content": content, "tool_calls": calls}

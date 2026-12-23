@@ -52,6 +52,7 @@ import soundfile as sf
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
 import again  # noqa: E402
 import dictation  # noqa: E402
+import echo  # noqa: E402
 import onscreen  # noqa: E402
 import remote  # noqa: E402
 import speakers  # noqa: E402
@@ -300,7 +301,15 @@ def llm(messages: list[dict], max_tokens: int = 1500, timeout: int = 900, temper
                        "chat_template_kwargs": {"enable_thinking": False}, "stream": True}).encode()
     req = urllib.request.Request(LLM_URL, data=body, headers={"Content-Type": "application/json"})
     text, other = "", b""
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # word by word: ended in the middle (again.py), the model stops too
+    try:
+        r = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        try:
+            said = json.loads(e.read(20_000))["error"]["message"]
+        except (OSError, ValueError, KeyError, TypeError):
+            said = f"error {e.code}"
+        raise RuntimeError(f"the model did not answer: {str(said)[:300]}") from e
+    with r:  # word by word: ended in the middle (again.py), the model stops too
         for raw in r:
             if not raw.startswith(b"data:"):
                 other += raw if len(other) < 5_000_000 else b""
@@ -421,14 +430,11 @@ def transcribe_track(audio: np.ndarray, who: str) -> list[Seg]:
 
 
 def is_echo(m: Seg, others: list[Seg]) -> bool:
-    """On speakers, the mic also hears the call: a mic segment that repeats overlapping system audio is echo."""
-    for o in others:
-        if o.end < m.start - 1.5 or o.start > m.end + 1.5:
-            continue
-        a, b = m.text.lower(), o.text.lower()
-        if difflib.SequenceMatcher(None, a, b).ratio() > 0.5 or (len(a) > 12 and a in b):
-            return True
-    return False
+    """On speakers, the mic also hears the call: a line of his that says what the others say in that very moment is echo.
+    What he says after them is his, also where it takes up their words."""
+    near = [o for o in others if o.end + 0.6 > m.start and o.start < m.end]
+    both = sum(max(0.0, min(m.end, o.end + 0.6) - max(m.start, o.start)) for o in near)
+    return bool(near) and echo.repeats(m.text, [o.text for o in near], both / max(0.1, m.end - m.start))
 
 
 LOANWORD_PROMPT = (
@@ -564,6 +570,17 @@ class Track:
         self.offset += len(raw)
         self.buf = np.concatenate([self.buf, np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0])
 
+    def join_late(self, last_s: int = 90) -> None:
+        """This service was started again in the middle of a call: go on from where it is now, or the captions would be
+        busy with the past for minutes. The notes are made from all of it in any case."""
+        try:
+            size = self.path.stat().st_size // 2
+        except OSError:
+            return
+        if size > 2 * last_s * RATE:
+            self.base = size - last_s * RATE
+            self.offset = self.base * 2
+
     def poll(self, final: bool = False) -> list[Seg]:
         self.read_new()
         dur = len(self.buf) / RATE
@@ -592,11 +609,9 @@ class Track:
 class Live:
     def __init__(self, session: Path) -> None:
         self.session = session
-        try:
-            self.meta = json.loads((session / "meta.json").read_text())
-        except (OSError, ValueError):
-            self.meta = {}
-        self.app = self.meta.get("app") or "Meeting"
+        self.meta: dict = {}
+        self.app = "Meeting"
+        self.read_meta()
         self.started = self.meta.get("started", time.time())
         self.tracks = [Track(session / "mic.pcm", "Me"), Track(session / "system.pcm", "Others")]
         self.window = onscreen.Now(session, OWNER)
@@ -614,8 +629,17 @@ class Live:
         self.stop_evt = threading.Event()
         self.lock = threading.Lock()
         self.suggest_lock = threading.Lock()
+        for t in self.tracks:
+            t.join_late()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+
+    def read_meta(self) -> None:
+        try:
+            self.meta = json.loads((self.session / "meta.json").read_text())
+        except (OSError, ValueError):
+            return
+        self.app = self.meta.get("app") or "Meeting"
 
     def transcript(self, max_chars: int = 14000) -> str:
         with self.lock:
@@ -855,6 +879,8 @@ def summarize(transcript: str, app: str, told_apart: bool = False) -> tuple[str,
         {"role": "system", "content": prompt.replace("__OWNER__", OWNER)},
         {"role": "user", "content": f"Meeting app: {app}\n\nTranscript:\n\n{body}"},
     ], max_tokens=2000, temperature=0.2)
+    if not out.strip():
+        raise RuntimeError("the model gave no answer")
     title = "Meeting"
     m = re.search(r"^\s*TITLE:\s*(.+)$", out, flags=re.M) or re.match(r"\s*# (.+)$", out, flags=re.M)  # some write it as a heading
     if m:
@@ -1047,7 +1073,8 @@ def process_meeting(session: Path) -> Path | None:
     try:
         title, notes = summarize(transcript, app, told_apart=bool(told_apart))
     except Exception as e:  # noqa: BLE001
-        notes = f"_Summary unavailable (local LLM error: {e}). Write it up again later: in the Meetings window, or with `bin/righthand-reprocess '{session}'`._"
+        notes = (f"_Summary unavailable ({e}). Righthand tries again by itself during the next day. To do it now: the Meetings "
+                 f"window, or `bin/righthand-reprocess '{session}'`._")
         log(f"{session.name}: summary failed: {e}")
 
     MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1069,10 +1096,14 @@ def job_loop() -> None:
         session = jobs.get()
         current_job["name"] = session.name
         try:
+            if (session / "recording").exists() and again.sound_age(session) < 10:
+                log(f"{session.name}: still being recorded, written up when it has ended")
+                continue
             process_meeting(session)
         except Exception:  # noqa: BLE001
             log(f"meeting {session} failed:\n{traceback.format_exc()}")
-        current_job["name"] = ""
+        finally:
+            current_job["name"] = ""
 
 
 def busy() -> str:
@@ -1091,6 +1122,36 @@ def first_time(session: Path) -> None:
 
 
 desk = again.Desk(lambda: audio_dir(), busy, first_time, log)
+
+
+SUMMARY_AGAIN_S = (300, 900, 3600, 4 * 3600, 16 * 3600)  # how long after the note, and after each try, the next one comes
+
+
+def missing_summaries(now: float) -> list[str]:
+    """Notes of the last days that have no summary, because the model did not answer when the call ended (no memory to
+    spare, its service down), and whose next try is due. They are put in the line of again.py, as if he had asked for it."""
+    due = []
+    for f in audio_dir().glob("*/done.json"):
+        try:
+            d = json.loads(f.read_text())
+            tries, since = int(d.get("summary_tries") or 0), now - float(d.get("summary_at") or d.get("at") or 0)
+            if (not d.get("note") or tries >= len(SUMMARY_AGAIN_S) or not SUMMARY_AGAIN_S[tries] <= since < 3 * 86400
+                    or f.parent.name in desk.waiting or "_Summary unavailable" not in Path(d["note"]).read_text(errors="replace")):
+                continue
+            again._put_json(f, {**d, "summary_tries": tries + 1, "summary_at": now})
+            desk.ask([f.parent.name])
+            due.append(f.parent.name)
+        except (OSError, ValueError, TypeError, again.Failed) as e:
+            log(f"{f.parent.name}: its summary was not tried again: {e}")
+    return due
+
+
+def summaries_later() -> None:
+    while True:
+        time.sleep(120)
+        abandoned()
+        for name in missing_summaries(time.time()):
+            log(f"{name}: has no summary, written up again")
 
 
 def drop_old_audio() -> None:
@@ -1125,8 +1186,23 @@ def requeue_pending() -> None:
         return
     for s in sorted(audio_root.iterdir()):
         if s.is_dir() and (s / "meta.json").exists() and not (s / "done.json").exists():
-            if (s / "recording").exists() and time.time() - s.stat().st_mtime < 120:
-                continue  # probably still being recorded
+            if (s / "recording").exists() and again.sound_age(s) < ABANDONED_S:
+                continue  # still being recorded: its app tells this service of it again (or abandoned() finds it later)
+            jobs.put(s)
+
+
+ABANDONED_S = 120  # sound is written several times a second for as long as a call is recorded, also when nobody talks
+
+
+def abandoned() -> None:
+    """Recordings that ended without a word: the app was killed, or the Mac lost its power. They are written up too."""
+    for mark in audio_dir().glob("*/recording"):
+        s = mark.parent
+        if (s / "meta.json").exists() and not (s / "done.json").exists() and s.name not in remote_last \
+                and s != getattr(live, "session", None) and s.name != current_job["name"] and s not in list(jobs.queue) \
+                and again.sound_age(s) > 15 * 60:
+            log(f"{s.name}: its recording ended without a word, written up now")
+            mark.unlink(missing_ok=True)
             jobs.put(s)
 
 
@@ -1143,10 +1219,17 @@ FREEZE_AFTER_S = 12.0   # freeze the earlier part once this much unfrozen audio 
 
 class Dictation:
     def __init__(self) -> None:
+        self.lock = threading.Lock()   # a piece that is sent again may come while the first of it is still worked on
+        self.got = 0                   # bytes of sound received
         self.buf = np.zeros(0, dtype=np.float32)
         self.offset = 0          # samples already frozen
         self.frozen = ""         # their final text
         self.touched = time.time()
+
+    def fit(self, pcm: bytes, start: int) -> bytes | None:
+        """What is new of a piece that begins at byte `start` of the recording. None: what comes before it is not here
+        (this service was started again in the middle, or an earlier piece was lost), and has to be sent first."""
+        return None if start > self.got else pcm[self.got - start:]
 
     @staticmethod
     def tidy(text: str) -> str:
@@ -1154,6 +1237,7 @@ class Dictation:
 
     def feed(self, pcm: bytes, final: bool) -> str:
         self.touched = time.time()
+        self.got += len(pcm)
         if pcm:
             self.buf = np.concatenate([self.buf, np.frombuffer(pcm[: len(pcm) - len(pcm) % 2], dtype="<i2").astype(np.float32) / 32768.0])
         active = self.buf[self.offset:]
@@ -1398,11 +1482,15 @@ class Handler(BaseHTTPRequestHandler):
             for old in [k for k, d in dictations.items() if time.time() - d.touched > 120]:
                 dictations.pop(old, None)
             t0 = time.time()
-            d = dictations.setdefault(sid, Dictation())
-            text = d.feed(body, final)
-            if final:
-                dictations.pop(sid, None)
-            out = dictation.answer(text, q, final, d, clean_dictation, ASR_TERMS)
+            d, start = dictations.setdefault(sid, Dictation()), q.get("from", [""])[0]
+            with d.lock:
+                new = d.fit(body, int(start)) if start.isdigit() else body
+                if new is None:
+                    return self._json(409, {"have": d.got})
+                text = d.feed(new, final)
+                if final:
+                    dictations.pop(sid, None)
+                out = dictation.answer(text, q, final, d, clean_dictation, ASR_TERMS)
             return self._json(200, {**out, "ms": round((time.time() - t0) * 1000)})
 
         data = json.loads(body or b"{}") if body else {}
@@ -1423,9 +1511,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "dir not found"})
             if url.path == "/meeting/start":
                 with live_lock:
-                    if live:
-                        live.stop()
-                    live = Live(d)
+                    if live and live.session == d and live.state()["active"]:
+                        live.read_meta()  # told again: its app has a better name now, or was not sure that this was heard
+                    else:
+                        if live:
+                            live.stop()
+                        live = Live(d)
                 return self._json(200, {"live": d.name})
             if url.path == "/meeting/stop":
                 threading.Thread(target=finish_meeting, args=(d, bool(data.get("discard_if_solo"))), daemon=True).start()
@@ -1446,6 +1537,15 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Somebody hanging up in the middle is no fault; anything else is, and goes to the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 def main() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if not HOTWORDS_FILE.exists():
@@ -1459,10 +1559,11 @@ def main() -> None:
     threading.Thread(target=job_loop, daemon=True).start()
     threading.Thread(target=remote_watchdog, daemon=True).start()
     threading.Thread(target=drop_old_audio, daemon=True).start()
+    threading.Thread(target=summaries_later, daemon=True).start()
     requeue_pending()
     desk.start()
     threading.Thread(target=dictation.ordinary, args=("",), daemon=True).start()  # the Mac's list of words, before it is needed
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv = Server(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"righthand speech service on 127.0.0.1:{PORT}")
     srv.serve_forever()

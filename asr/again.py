@@ -37,8 +37,9 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-WITH = 2            # what notes are written with today, kept in done.json. One more whenever they get better enough to
-                    # offer the old ones again. (A done.json that does not say is from before the others were told apart.)
+WITH = 3            # what notes are written with today, kept in done.json. One more whenever they get better enough to
+                    # offer the old ones again. (A done.json that does not say is from before the others were told apart;
+                    # 2 is from before 2026-12-23, when his own lines were often taken for an echo of theirs and left out.)
 SOUND = (".pcm", ".wav")
 BYTES_PER_S = 32000  # of one track
 TAKES = (10, 0.045)  # seconds it takes, and for each second of sound, on the Mac it was measured on (M3 Max)
@@ -575,15 +576,18 @@ def bring_back(session: Path) -> dict:
 
 # ------------------------------------------------------------------------------------------ the line of them, in the service
 
+def sound_age(session: Path) -> float:
+    """Seconds since sound was last written to a meeting. (Its folder's own time says nothing: it stays as it is while
+    the files in it grow.)"""
+    try:
+        return time.time() - max((f.stat().st_mtime for f in session.iterdir() if f.suffix in SOUND), default=0.0)
+    except OSError:
+        return time.time()
+
+
 def being_recorded(audio: Path) -> bool:
     """Whether sound is being written right now, whoever records it: also when this service has only just started."""
-    for mark in audio.glob("*/recording"):
-        try:
-            if any(time.time() - f.stat().st_mtime < 30 for f in mark.parent.iterdir() if f.suffix in SOUND):
-                return True
-        except OSError:
-            continue
-    return False
+    return any(sound_age(mark.parent) < 30 for mark in audio.glob("*/recording"))
 
 
 class Desk:

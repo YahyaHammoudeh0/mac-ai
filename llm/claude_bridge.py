@@ -385,10 +385,21 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if not payload.get("stream"):
                     self._json(502, {"error": {"message": f"Claude stopped answering: {e}"}})
+                else:
+                    self.wfile.write(b"data: " + json.dumps({"error": {"message": str(e), "type": "claude_bridge_error"}}).encode() + b"\n\n")
             except OSError:
                 pass
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """Somebody hanging up in the middle is no fault; anything else is, and goes to the log."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 if __name__ == "__main__":
     log(f"listening on 127.0.0.1:{PORT}, model {MODEL}, effort {EFFORT}, key {'found' if api_key() else 'MISSING'}")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    Server(("127.0.0.1", PORT), Handler).serve_forever()

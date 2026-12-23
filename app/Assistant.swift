@@ -14,6 +14,7 @@ struct PendingAction: Identifiable, Equatable {
     let tool: String
     let summary: String
     let args: [(String, String)]
+    let shown = Date()
     var risky = false   // it sends, posts, pays for or deletes something: shown to him even when he allows everything
     static func == (a: PendingAction, b: PendingAction) -> Bool { a.id == b.id }
 }
@@ -76,11 +77,19 @@ final class AssistantModel: ObservableObject {
     var onInsert: ((String) -> Void)?
     var onClose: (() -> Void)?
 
+    static let readFirst = 0.8             // so long after a card has come up, Allow does nothing yet
+    @Published private(set) var run = ""   // which request its hands may work for; "" once he has stopped it
+    static let runLock = NSLock()
+    nonisolated(unsafe) private static var current = ""
+    /// For the thread that moves the mouse (Hands.swift).
+    static func isCurrent(_ id: String) -> Bool { runLock.withLock { current == id } }
+    private func setRun(_ id: String) { run = id; Self.runLock.withLock { Self.current = id } }
+
     var busy: Bool { phase == .working || phase == .transcribing }
 
     /// A new session: read the screen of the app he is in.
     func begin() {
-        task?.cancel(); task = nil
+        task?.cancel(); task = nil; setRun("")
         question = ""; asked = ""; answer = ""; steps = []; pending = nil; phase = .idle; history = []; turns = 0; useContext = true
         allowAll = false; acting = false; failures = []; notice = nil
         conversation = Conversation(); recent = Pref.keepConversations ? Array(Conversations.all.prefix(3)) : []
@@ -108,6 +117,7 @@ final class AssistantModel: ObservableObject {
     /// knowing what it had been asked and how far it got.
     func interrupt() {
         guard phase == .working else { return }
+        setRun("")
         let did = steps.map { $0.label }.joined(separator: "; ")
         if pending != nil { decide(false) }
         task?.cancel(); task = nil
@@ -155,6 +165,8 @@ final class AssistantModel: ObservableObject {
         var body: [String: Any] = ["prompt": q, "stream": true, "actions": true, "confirm": confirm, "screen": true,
                                    "max_steps": 24, "max_tokens": 900, "history": history]
         if useContext, !context.isEmpty { body["context"] = context.promptBrief }
+        setRun(UUID().uuidString)
+        body["run"] = run  // its hands stop in the middle of a word once this is no longer the one (Hands.stillWelcome)
         if useContext { body["look"] = true }  // it starts with a screenshot of what he is looking at
         task = Task { [weak self] in await self?.stream(body) }
     }
@@ -182,7 +194,7 @@ final class AssistantModel: ObservableObject {
             let risky = c["risky"] as? Bool == true
             pending = PendingAction(id: id, tool: c["tool"] as? String ?? "", summary: c["summary"] as? String ?? "", args: args, risky: risky)
             if allowAll, !(risky && Pref.reviewRisky), c["always"] as? Bool != true { decide(true) }
-            else { acting = false; NSApp.activate(ignoringOtherApps: true); onReview?() }  // show the card, with the keyboard on it
+            else { acting = false; onReview?() }  // show the card, with the keyboard on it unless he is typing
         }
         if let done = obj["done"] as? [String: Any] {
             let a = (done["answer"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -222,6 +234,12 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    /// Allow on the card. A key or a click that was meant for what was there a moment ago says yes to nothing.
+    func allowed(all: Bool = false) {
+        guard let p = pending, Date().timeIntervalSince(p.shown) >= Self.readFirst else { return }
+        decide(true, all: all)
+    }
+
     func decide(_ allow: Bool, all: Bool = false) {
         guard let p = pending else { return }
         pending = nil
@@ -235,6 +253,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func stop() {
+        setRun("")
         if pending != nil { decide(false) }
         task?.cancel(); task = nil
         acting = false; allowAll = false; paused = false
@@ -404,10 +423,13 @@ struct AssistantView: View {
                 Spacer()
                 Button("Don't Allow") { m.decide(false) }.keyboardShortcut(.cancelAction)
                 if !p.risky {
-                    Button("Allow All") { m.decide(true, all: true) }
+                    Button("Allow All") { m.allowed(all: true) }
                         .help("Allow every action for this request. Press Esc to stop it at any time.")
                 }
-                Button("Allow") { m.decide(true) }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                // Return would be the end of a sentence he is writing just as this comes up: for what sends or deletes
+                // it takes ⌘Return, or a click.
+                Button("Allow") { m.allowed() }.keyboardShortcut(p.risky ? KeyboardShortcut(.return, modifiers: .command) : .defaultAction)
+                    .buttonStyle(.borderedProminent).help(p.risky ? "⌘Return" : "Return")
             }
             .controlSize(.regular)
         }

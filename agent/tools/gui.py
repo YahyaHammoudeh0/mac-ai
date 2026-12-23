@@ -38,7 +38,7 @@ PERM_HELP = ("macOS blocked the GUI action. Grant Accessibility and Screen Recor
              "Security) to Peekaboo and to the agent's Python, "
              "then retry. `peekaboo permissions` shows the current state.")
 SHOT_DIR = Path(tempfile.gettempdir()) / "righthand-screen"
-SCREEN = {"w": 0.0, "h": 0.0}  # size of the main display in points
+SCREEN = {"w": 0.0, "h": 0.0}  # size in points of the display that is worked on
 
 
 HANDS_URL = "http://127.0.0.1:8756"  # Righthand.app (app/Hands.swift): screenshots and input under the app's own permissions
@@ -76,7 +76,11 @@ GUEST = {"id": ""}  # another agent whose step this is (guests.py): the app stop
 
 
 def _guest() -> dict:
-    return {"guest": GUEST["id"]} if GUEST["id"] else {}
+    """Whose step it is, so that the app can stop it in the middle: another agent's, or which of his own requests."""
+    if GUEST["id"]:
+        return {"guest": GUEST["id"]}
+    run = getattr(core._run_state, "island", "")
+    return {"run": run} if run else {}
 
 
 def _yield() -> None:
@@ -195,6 +199,20 @@ DREW = {"n": 0}    # positions used on that drawing area since it was last looke
 PAGE_MAP: dict = {}  # (bundle, window and page size) -> (kx, ky, ox, oy): page position -> screen points
 
 
+DISPLAY = {"at": 0.0, "n": 1, "x": 0.0, "y": 0.0}  # the display positions are on (0-1000), and where it begins among all of them
+
+
+def _on_display(win: list) -> list:
+    """A page says where its window is among all displays. Positions here are on one of them: that of the window in front."""
+    if DISPLAY["n"] > 1 or time.time() - DISPLAY["at"] > 5:
+        try:
+            d = json.loads(_hands("/look", {}, timeout=5)[0])
+            DISPLAY.update(at=time.time(), n=int(d["displays"]), x=float(d["x"]), y=float(d["y"]))
+        except (HandsDown, RuntimeError, ValueError, KeyError):
+            DISPLAY.update(at=time.time(), n=1, x=0.0, y=0.0)
+    return [win[0] - DISPLAY["x"], win[1] - DISPLAY["y"], *win[2:]]
+
+
 def _page_map(bundle: str, view: list, win: list, probe: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
     """How positions inside the web page map to the screen. A browser does not say where a page sits inside its
     window (toolbars, sidebars and zoom all move it), so it is measured: the pointer is put on two spots inside
@@ -242,7 +260,7 @@ def _page_map(bundle: str, view: list, win: list, probe: tuple[float, float, flo
     return kx, ky, ox, oy
 
 
-SCREEN_PT = {"w": 1728.0, "h": 1117.0}  # the main display in points, as the page reports it
+SCREEN_PT = {"w": 1728.0, "h": 1117.0}  # the display in points, as the page reports it
 
 
 def _canvas_rect() -> tuple[float, float, float, float]:
@@ -681,6 +699,7 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
         text += "\nThe page starts: " + _short(d["text"], 330)
     RECT["canvas"] = bool(d.get("canvas"))
     if d.get("canvas"):
+        d["win"] = _on_display(d["win"])
         same = CANVAS.get("client") == d["canvas"] and CANVAS.get("win") == d["win"] and CANVAS.get("view") == d["view"]
         if not same:
             CANVAS.clear()
@@ -753,6 +772,7 @@ def _web_locate(bundle: str, target: str) -> tuple[float, float] | None:
     if not out:
         return None
     d = json.loads(out)
+    d["win"] = _on_display(d["win"])
     SCREEN_PT.update(w=float(d["screen"][0]), h=float(d["screen"][1]))
     l, t, r, b = d["rect"]
     iw, ih = d["view"]

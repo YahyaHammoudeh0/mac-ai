@@ -381,7 +381,7 @@ class Service(unittest.TestCase):
         cls.heard = ""
         cls.s.worker = SimpleNamespace(ready=True, transcribe=lambda *a: cls.heard)
         cls.s.load_audio = lambda src: b""
-        cls.s.Dictation.__init__ = lambda self: setattr(self, "touched", time.time())
+        cls.s.Dictation.__init__ = lambda self: self.__dict__.update(touched=time.time(), lock=threading.Lock(), got=0)
         cls.s.Dictation.feed = lambda self, pcm, final: cls.heard
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), cls.s.Handler)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()

@@ -353,6 +353,7 @@ final class DictationHUD {
         p.backgroundColor = .clear
         p.hasShadow = true
         p.level = .statusBar
+        p.sharingType = SHOW_IN_CAPTURE ? .readOnly : .none  // it shows words he has dictated
         p.ignoresMouseEvents = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let fx = vibrantHost(HUDView(m: model), material: .hudWindow) as! NSVisualEffectView

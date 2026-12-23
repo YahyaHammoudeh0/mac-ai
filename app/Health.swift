@@ -19,6 +19,7 @@ final class Health: ObservableObject {
     @Published var micOK = true
     @Published var typeOK = true      // Accessibility
     @Published var seeOK = true       // Screen Recording, as this running copy has it
+    @Published var soundOK = true     // what the Mac plays: the other side of calls
     @Published var restarting: Set<String> = []
     @Published var question = false   // a service is down while macOS waits for an answer to a question on screen
     /// Accessibility was allowed after this copy started: the key that summons Righthand is heard only by a new copy.
@@ -48,7 +49,7 @@ final class Health: ObservableObject {
 
     static func plist(_ label: String) -> String { NSHomeDirectory() + "/Library/LaunchAgents/\(label).plist" }
 
-    var ready: Bool { micOK && typeOK && seeOK }
+    var ready: Bool { micOK && typeOK && seeOK && soundOK }
     var fine: Bool { ready && troubles.isEmpty }
 
     func start() {
@@ -58,11 +59,12 @@ final class Health: ObservableObject {
     }
 
     func checkPermissions() {
-        let was = [micOK, typeOK, seeOK]
+        let was = [micOK, typeOK, seeOK, soundOK]
         micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         typeOK = AXIsProcessTrusted()
         seeOK = CGPreflightScreenCaptureAccess()
-        if was != [micOK, typeOK, seeOK] { onChange() }
+        soundOK = HearsMac.may == .yes
+        if was != [micOK, typeOK, seeOK, soundOK] { onChange() }
         if typeOK, !couldType { needsRestart = true }
         if needsRestart, !recording() { relaunch() }
     }
@@ -182,6 +184,8 @@ final class SetupModel: ObservableObject {
         case "hear":
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
             else { openPrivacyPane("Privacy_Microphone") }
+        case "sound":
+            if HearsMac.may == .unasked, !again { HearsMac.ask() } else { openPrivacyPane("Privacy_ScreenCapture") }
         case "type":
             // macOS puts Righthand in the list only when it asks this way; its window has a button to the list
             if again { openPrivacyPane("Privacy_Accessibility") }
@@ -214,7 +218,7 @@ struct SetupView: View {
             footer
         }
         .padding(24)
-        .frame(width: 540, height: 480, alignment: .topLeading)
+        .frame(width: 540, height: 560, alignment: .topLeading)
     }
 
     private var steps: some View {
@@ -222,7 +226,9 @@ struct SetupView: View {
             row("hear", "Microphone", "To hear you when you dictate, and to record calls.", "mic.fill", m.health.micOK, nil)
             row("type", "Accessibility", "To notice the Right Option key, and to type and click for you.", "keyboard.fill", m.health.typeOK,
                 "In the list that opens, turn on Righthand. If it is already on and this still waits, turn it off and on again.")
-            row("see", "Screen & System Audio Recording", "To see what you ask about, and to hear the other side of calls.", "eye.fill", m.health.seeOK,
+            row("sound", "System Audio Recording", "To hear the other side of calls, and what the Mac plays when you want subtitles.", "speaker.wave.2.fill", m.health.soundOK,
+                "In the list that opens, further down under System Audio Recording Only, turn on Righthand.")
+            row("see", "Screen Recording", "To see what you ask about, and who is talking in a call.", "eye.fill", m.health.seeOK,
                 "In the list that opens, turn on Righthand. If macOS offers to quit and reopen it, say yes; otherwise it starts again by itself.")
             if m.health.needsRestart {
                 HStack {

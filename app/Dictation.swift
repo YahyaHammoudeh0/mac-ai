@@ -179,12 +179,27 @@ final class DictationWriter {
             }
             pastes += 1
             let this = pastes
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            arrived(s) { [weak self] in
                 guard let self, this == self.pastes, let was = self.held else { return }
                 self.held = nil
                 if pb.changeCount == ours { pb.clearContents(); if !was.isEmpty { pb.writeObjects(was) } }   // else he copied something himself
             }
         }
+    }
+
+    /// Calls back once the field shows the end of what was pasted. An app that is busy reads the clipboard late, and
+    /// would paste what he had copied before; one that does not show its text gets three seconds.
+    private func arrived(_ s: String, then: @escaping () -> Void) {
+        let end = String(s.suffix(24)), pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, began = Date()
+        func look() {
+            watcher.asyncAfter(deadline: .now() + 0.2) {
+                let late = Date().timeIntervalSince(began) > 3
+                var seen = false
+                if !late, let pid, let f = TypedText.Field.focused(in: pid), case .ours = TypedText.look(for: end, of: end, before: f.before(end.utf16.count + 8)) { seen = true }
+                if seen || late { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: then) } else { look() }
+            }
+        }
+        look()
     }
 
     // MARK: a word put right by hand

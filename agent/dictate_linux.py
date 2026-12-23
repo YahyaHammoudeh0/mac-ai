@@ -237,7 +237,7 @@ class HubStream:
                 r = self.conn.getresponse()
                 data = r.read()
                 if r.status != 200:
-                    log(f"stream HTTP {r.status}: {data[:120]!r}")
+                    log(f"stream HTTP {r.status}")
                     return None
                 return str(json.loads(data).get("text") or "")
             except (OSError, http.client.HTTPException, ValueError) as e:
@@ -398,7 +398,7 @@ class StreamingSession:
                 t0 = time.monotonic()
                 text = self.hub.send(self.sid, chunk, final=False)
                 if text:
-                    log(f"tick ({len(chunk)//32}ms audio, {(time.monotonic()-t0)*1000:.0f}ms rtt): {text[:80]!r}")
+                    log(f"tick ({len(chunk)//32}ms audio, {(time.monotonic()-t0)*1000:.0f}ms rtt): {len(text)} characters")
                 if text is not None:
                     self._apply(text, final=False)
 
@@ -416,7 +416,7 @@ class StreamingSession:
             text = self.hub.send(self.sid, tail, final=True)
             if text is not None:
                 self._apply(text, final=True)
-                log(f"done ({len(all_pcm)/32000:.1f}s): {text[:80]!r}")
+                log(f"done ({len(all_pcm)/32000:.1f}s): {len(text)} characters")
         except Exception as e:  # noqa: BLE001
             log(f"session error: {e}")
         finally:

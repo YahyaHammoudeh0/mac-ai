@@ -102,7 +102,8 @@ again where macOS needs that. Righthand cannot work without them:
 |---|---|
 | Microphone | Dictation and meeting notes |
 | Accessibility | The dictation key; clicking and typing for you |
-| Screen & System Audio Recording | Seeing your screen when you ask; hearing the other side of calls and seeing who talks in a call's window; hearing what your Mac plays while subtitles are on |
+| Screen Recording | Seeing your screen when you ask; seeing who talks in a call's window |
+| System Audio Recording | Hearing the other side of calls; hearing what your Mac plays while subtitles are on. (System Settings lists it below Screen Recording, on the same page) |
 | Calendars | Asked once, when you first say "brief me" or switch on the card before calls. Only read |
 | "Righthand wants to control ..." | Asked once per app, the first time it works in that app |
 
@@ -262,7 +263,8 @@ list names it should spell right.
 - It is built not to answer macOS permission or password dialogs: it reads them to you and waits.
 - Its services listen only on your Mac and refuse requests that come from a web page. The one that moves the
   mouse and types also needs a secret only your account can read.
-- What you ask and what is on screen are written to `~/Library/Logs/righthand/`, readable only by you. The last 30
+- What you ask and what is on screen are written to `~/Library/Logs/righthand/`, readable only by you. A log that passes
+  4 MB is cut back to its newest megabyte. The last 30
   conversations are kept in `~/Library/Application Support/Righthand/`, also only for you.
 - What it remembers is a text file, `~/.config/righthand/memory.md`. It goes along with every question, so with a
   cloud model it is sent there too. It refuses passwords, codes and keys. If the model wants to remember or forget

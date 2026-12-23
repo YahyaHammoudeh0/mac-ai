@@ -628,16 +628,9 @@ def _instructions() -> str:
 
 
 def _why(e: Exception) -> str:
-    """What a model's server said when it refused, in its own words where it has any."""
-    if isinstance(e, urllib.error.HTTPError):
-        try:
-            said = json.loads(e.read(4000)).get("error")
-            said = said.get("message") if isinstance(said, dict) else said
-        except (OSError, ValueError, AttributeError):
-            said = ""
-        return f"The model did not answer: {str(said or f'error {e.code}').strip()[:200]}"
-    if isinstance(e, OSError):
-        return "The model could not be reached."
+    """Why a run came to nothing, in words for him."""
+    if isinstance(e, core.NoAnswer):
+        return str(e)[:260]
     core.log("routines: a run failed:\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__)))
     return "Something went wrong while it ran. Righthand's log has the details."
 
@@ -655,7 +648,7 @@ def _go(it: dict) -> None:
     except core.Stopped:
         call = True
     except Exception as e:  # noqa: BLE001
-        error, reached = _why(e), not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError)
+        error, reached = _why(e), not isinstance(e, core.NoAnswer) or e.reached
     now = _now()
     try:
         with _Change(must=False) as s:
