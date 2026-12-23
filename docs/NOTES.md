@@ -163,7 +163,9 @@ Answers come from a command line tool the owner installed and signed in to, run 
   sound is still written to it (`again.sound_age`). `tests/test_restart.py`.
 - **When the model does not answer** (`tests/test_refused.py`): `core.NoAnswer` carries the reason to the island. A refusal is an
   `OSError` in Python, as is a closed connection, and was taken for Esc. The front door (`llm/proxy.py`) tries a request that does not fit in memory
-  again for 45 s. A note without a summary is written up again by itself after 5 min, 15 min, 1, 4 and 16 hours.
+  again for 45 s. A streamed refusal comes after an empty opening piece, so that is held back for up to 8 s (seen in a real call: three
+  requests for suggestions refused). The model server also remembers the cache size it was once started with (`~/.omlx/settings.json`):
+  4 GB from a trial were still in use, so the size is now always given, 0 unless asked for. A note without a summary is written up again by itself after 5 min, 15 min, 1, 4 and 16 hours.
 - **His own lines and the echo of the others** (`asr/echo.py`, `filter_echo_segments` in `asr/batch_mlx.py`, 2026-12-23): sentences were
   compared letter by letter, so two English ones of like length counted as the same, and his was left out. In a made-up English call with headphones 3
   of his 5 lines were gone; in six real, mostly Arabic ones 0 to 5% of his words, and about 6% in one with loudspeakers. An echo is now what is

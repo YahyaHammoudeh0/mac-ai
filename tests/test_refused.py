@@ -45,6 +45,7 @@ def words(*said, end=True):
 
 FULL = (429, json.dumps({"error": {"message": "Your plan is used up until 15:00."}}).encode())
 NO_ROOM = (400, json.dumps({"error": {"message": "Prefill would require ~18 GB", "omlx_code": "prefill_memory_exceeded"}}).encode())
+OPENING = b'data: {"id": "c1", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]}\n\n'
 NO_ROOM_LATE = (200, b'data: {"type": "error", "error": {"message": "aborted", "omlx_code": "prefill_memory_aborted"}}\n\ndata: [DONE]\n\n')
 
 
@@ -63,9 +64,12 @@ class Model:
                 me.asked += 1
                 status, body = me.answers.pop(0) if len(me.answers) > 1 else me.answers[0]
                 self.send_response(status)
-                self.send_header("Content-Type", "text/event-stream" if body.startswith(b"data:") else "application/json")
+                self.send_header("Content-Type", "text/event-stream" if isinstance(body, list) or body.startswith(b"data:") else "application/json")
                 self.end_headers()
-                self.wfile.write(body)
+                for piece in (body if isinstance(body, list) else [body]):  # as it comes, piece by piece
+                    self.wfile.write(piece)
+                    self.wfile.flush()
+                    time.sleep(0.03 if isinstance(body, list) else 0)
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.srv.server_port
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -177,10 +181,30 @@ class NoRoom(unittest.TestCase):
         return r.status, r.read()
 
     def test_it_waits_for_room(self):
-        for refusal in (NO_ROOM, NO_ROOM_LATE):
-            m, port = self.door(refusal, refusal, (200, words("yes")))
-            self.assertEqual(self.ask(port), (200, words("yes")))
+        opened = (200, [OPENING, b": still here\n\n", OPENING[:40], OPENING[40:], NO_ROOM_LATE[1]])  # as it came in a real call
+        for refusal in (NO_ROOM, NO_ROOM_LATE, opened, (200, OPENING + NO_ROOM_LATE[1])):
+            m, port = self.door(refusal, refusal, (200, [OPENING, words("yes")]))
+            self.assertEqual(self.ask(port), (200, OPENING + words("yes")))
             self.assertEqual(m.asked, 3)
+
+    def test_what_has_begun_is_not_begun_again(self):
+        """Words have gone out already: then the refusal goes out as well."""
+        half = [OPENING, words("The first", end=False), NO_ROOM_LATE[1]]
+        m, port = self.door((200, half))
+        self.assertEqual(self.ask(port), (200, b"".join(half)))
+        self.assertEqual(m.asked, 1)
+
+    def test_a_long_reading_is_not_held_back(self):
+        """While the server reads a long prompt its caller sees that it is there."""
+        with mock.patch.object(proxy, "OPENING_S", 0.05):
+            m, port = self.door((200, [OPENING] * 8 + [words("yes")]))
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            t0 = time.monotonic()
+            c.request("POST", "/v1/chat/completions", json.dumps({"model": "local", "messages": []}))
+            r = c.getresponse()
+            self.assertTrue(r.read1(100).startswith(b"data:"))
+            self.assertLess(time.monotonic() - t0, 0.2)
+            self.assertTrue(r.read().endswith(words("yes")))
 
     def test_it_says_so_when_there_is_none(self):
         m, port = self.door(NO_ROOM, wait=0.1)

@@ -162,8 +162,9 @@ class Backend:
                         "--paged-ssd-cache-max-size", cache_limit(OMLX_CACHE_DIR),
                         # Keep recently used prompt states in RAM as well. Without it every request restores its
                         # saved state from the SSD first, which the island's rounds (each a quarter of a second)
-                        # pay for in full. RIGHTHAND_OMLX_HOT_CACHE=0 turns it off again.
-                        *((["--hot-cache-max-size", OMLX_HOT_CACHE, "--hot-cache-write-through"]) if OMLX_HOT_CACHE not in ("", "0") else []),
+                        # pay for in full. Off has to be said: the server remembers what it was once started with, and
+                        # so went on keeping 4 GB from a trial, which requests were then refused for (2026-12-23).
+                        "--hot-cache-max-size", OMLX_HOT_CACHE or "0", *(["--hot-cache-write-through"] if OMLX_HOT_CACHE not in ("", "0") else []),
                         "--log-level", os.environ.get("RIGHTHAND_OMLX_LOG_LEVEL", "warning"),
                     ]
                     log(f"starting oMLX backend ({self.model}): {' '.join(cmd)}")
@@ -261,6 +262,7 @@ EXTRA_IDLE_S = float(os.environ.get("RIGHTHAND_LLM_EXTRA_IDLE_S", "600"))  # swa
 # changes from second to second. Such a request is tried again for this long before the refusal is passed on.
 MEMORY_WAIT_S = float(os.environ.get("RIGHTHAND_LLM_MEMORY_WAIT_S", "45"))
 NO_ROOM = re.compile(rb'"omlx_code":\s*"prefill_memory_(exceeded|aborted)"')
+OPENING_S = 8  # so long the opening of an answer is held back, to see whether a refusal follows; then the caller gets it
 NO_ROOM_SAID = ("There is not enough free memory for the model on this Mac right now. Close something large (a virtual machine, "
                 "a browser with many tabs) and try again.")
 SPEECH_LIVE_URL = os.environ.get("RIGHTHAND_SPEECH_LIVE_URL", "http://127.0.0.1:8752/live")
@@ -387,6 +389,26 @@ def from_this_mac(headers) -> bool:
     host = (headers.get("Host") or "").strip().lower()
     name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if ":" in host else host
     return not headers.get("Origin") and name in ("127.0.0.1", "localhost", "::1")
+
+
+def only_opened(sofar: bytes) -> bool:
+    """Of a streamed answer: is there nothing in it yet, neither words nor a refusal? The model server opens it at once with
+    a piece that says nothing, and repeats that while it reads the prompt, so that nobody hangs up."""
+    *lines, rest = sofar.split(b"\n")  # the last one is not all there yet
+    for line in lines:
+        if not line.startswith(b"data:"):
+            continue  # a comment, or nothing
+        try:
+            got = json.loads(line[5:])
+        except ValueError:  # [DONE], or nothing known here
+            return False
+        if not isinstance(got, dict) or got.get("error") or got.get("usage"):
+            return False
+        for choice in got.get("choices") or []:
+            said = {k: v for k, v in (choice.get("delta") or {}).items() if k != "role" and v}
+            if said or choice.get("text") or choice.get("finish_reason"):
+                return False
+    return len(rest) < 100_000
 
 
 class NoRoom(Exception):
@@ -535,8 +557,14 @@ class Handler(BaseHTTPRequestHandler):
             conn = http.client.HTTPConnection("127.0.0.1", BACKEND_PORT, timeout=900)
             conn.request(self.command, self.path, body=body, headers=headers)
             resp = conn.getresponse()
-            first = resp.read() if resp.status == 400 else resp.read1(65536)
-            refused = (resp.status == 400 or first.startswith(b"data:")) and NO_ROOM.search(first)
+            first, began = resp.read() if resp.status == 400 else resp.read1(65536), time.monotonic()
+            if resp.status == 200 and "event-stream" in (resp.getheader("Content-Type") or ""):
+                while first and only_opened(first) and time.monotonic() - began < OPENING_S:
+                    more = resp.read1(65536)
+                    if not more:
+                        break
+                    first += more
+            refused = (resp.status == 400 or only_opened(first[:first.rfind(b"data:", 0, m.start())]) if (m := NO_ROOM.search(first)) else False)
             if not refused:
                 if tries:
                     log(f"room in memory again after {time.monotonic() - t0:.0f} s")
