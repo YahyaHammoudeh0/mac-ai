@@ -431,7 +431,9 @@ class Protocol(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", str(REPO / "agent" / "computer_mcp.py")], input=lines, capture_output=True, text=True, env=env, timeout=30)
         self.assertEqual(p.stderr, "")
         self.assertEqual(json.loads(p.stdout.splitlines()[1])["result"]["content"][0]["text"], "In front: Finder.")
-        self.assertEqual([(path, b["do"]) for path, b in seen], [("/guest", "look"), ("/guest", "done")])
+        asked = [b["do"] for path, b in seen if path == "/guest"]
+        # "done" comes once more when the program hangs up while a step is still going on: first to stop it, then to sign off
+        self.assertEqual((asked.count("look"), asked[-1], set(asked), len(asked) == len(seen)), (1, "done", {"look", "done"}, True))
         env["RIGHTHAND_AGENT_URL"] = "http://127.0.0.1:9"
         p = subprocess.run([sys.executable, "-I", str(REPO / "agent" / "computer_mcp.py")], input=lines, capture_output=True, text=True, env=env, timeout=30)
         out = json.loads(p.stdout.splitlines()[1])["result"]
