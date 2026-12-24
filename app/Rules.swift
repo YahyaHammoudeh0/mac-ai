@@ -28,3 +28,17 @@ func displayHolding(_ window: CGRect, among displays: [(id: CGDirectDisplayID, b
     }
     return best?.id
 }
+
+/// A settings file with this line in it, in the place of the one there was; with an empty value it is taken out. Every other
+/// line, comments included, stays as it is (as scripts/model.py does it).
+func settingLine(_ text: String, _ key: String, _ value: String) -> String {
+    var lines = text.components(separatedBy: "\n"), placed = value.isEmpty
+    if lines.last == "" { lines.removeLast() }
+    lines = lines.compactMap { line in
+        guard line.range(of: "^\\s*\(key)=", options: .regularExpression) != nil else { return line }
+        defer { placed = true }
+        return placed ? nil : "\(key)=\"\(value)\""
+    }
+    if !placed { lines.append("\(key)=\"\(value)\"") }
+    return lines.joined(separator: "\n") + "\n"
+}

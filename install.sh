@@ -9,7 +9,7 @@
 #   ./install.sh --assistant claude-code    a paid model for Ask Righthand: claude-code (your Claude subscription),
 #                                codex (your ChatGPT subscription) or anthropic-key (an API key, billed by use).
 #                                With --model 1 or 2 the rest stays on this Mac; with --model 3 it does everything.
-#   ./install.sh --assistant-model opus     which Claude: haiku, sonnet or opus
+#   ./install.sh --assistant-model opus     which Claude: haiku, sonnet or opus (always the newest), or exactly one: claude-opus-5-6
 #   ./install.sh --no-start      prepare everything but do not build the app or start the services
 #   ./install.sh --now           update even while a call is being recorded (it splits that meeting in two)
 #   ./install.sh --settings      apply machine.env as it stands: set up what its model needs and restart the
@@ -139,14 +139,15 @@ if [[ ! -f $ENVF || -n $RECONFIGURE ]]; then
     esac
     if [[ $via != codex ]]; then  # Codex uses the model your ChatGPT plan offers, unless --assistant-model names one
       if [[ -z $amodel ]]; then
-        print "  a) Claude Haiku 5.5    fastest and cheapest; did the everyday tasks it was tried on"
-        print "  b) Claude Sonnet 5.5   more able"
-        print "  c) Claude Opus 5.5     most able; what Righthand is used with on a subscription"
+        print "  a) Claude Haiku    cheapest; did the everyday tasks it was tried on"
+        print "  b) Claude Sonnet   more able"
+        print "  c) Claude Opus     most able; what Righthand is used with on a subscription"
+        print "     Always the newest of its kind. Settings > Model has all of them."
         if [[ $via == claude-code ]]; then ask "Claude model (a, b or c)" c; else ask "Claude model (a, b or c)" a; fi
         amodel=$REPLY
       fi
       case $amodel in
-        a|haiku) amodel=claude-haiku-5-5 ;; b|sonnet) amodel=claude-sonnet-5-5 ;; c|opus) amodel=claude-opus-5-5 ;;
+        a|haiku) amodel=haiku ;; b|sonnet) amodel=sonnet ;; c|opus) amodel=opus ;; fable) ;;
         claude-*) ;;
         *) rm -f $ENVF; die "choose haiku, sonnet or opus." ;;
       esac
@@ -199,7 +200,7 @@ if [[ ! -f $ENVF || -n $RECONFIGURE ]]; then
         # these speak their own protocols: a small adapter on this Mac (llm/) stands in between
         ask_assistant
         put RIGHTHAND_LLM_CLOUD_URL "http://127.0.0.1:8757/v1"
-        put RIGHTHAND_LLM_CLOUD_MODEL "${amodel:-plan-default}"
+        put RIGHTHAND_LLM_CLOUD_MODEL "as-chosen"
       else
         case $REPLY in
           b) url=https://ollama.com/v1 ;; c) url=https://api.openai.com/v1 ;; d) url=https://openrouter.ai/api/v1 ;;

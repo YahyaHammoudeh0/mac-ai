@@ -3,17 +3,21 @@
 The Settings window runs this (app/UI.swift); it works from Terminal too. Works with the Python 3.9 that comes with
 Apple's command line tools.
 
-    model.py status
+    model.py status [--look]
         one JSON object: the choice now, this Mac's memory, which models are downloaded, whether Claude Code and
-        Codex are installed and signed in, whether an Anthropic key is stored.
+        Codex are installed and signed in, whether an Anthropic key is stored, and which Claude and ChatGPT models there
+        are (llm/catalog.py; --look asks for new ones, if that was not done in the last ten minutes).
     model.py apply --local qwen4-35b|qwen3.5-9b|none|keep --assistant local|claude-code|codex|anthropic-key|keep
-                   [--claude-model haiku|sonnet|opus]
+                   [--claude-model opus|sonnet|haiku|fable|claude-opus-5-6|...] [--codex-model gpt-...|usual]
+        --claude-model  a kind of model (always the newest of it) or exactly one
         --local      the model on this Mac ("none": everything goes to the paid model chosen with --assistant)
         --assistant  what Ask Righthand uses ("local": the same model as everything else)
         "keep" leaves that half as it is, also when it was set up by hand in a way this script does not know.
-        Rewrites only its own lines in ~/.config/righthand/machine.env, then runs ./install.sh --settings, which sets
-        up what the choice needs (the model server, a download) and restarts the services. Progress is printed as
-        JSON lines. If anything fails, the settings go back to what they were.
+        Rewrites only its own lines in ~/.config/righthand/machine.env. Another Claude or ChatGPT model counts from the next
+        question on, and nothing is started again. For another way to a paid model only the services that take part in
+        it start again; for another model on this Mac ./install.sh --settings sets up what it needs (the model server, a
+        download) and restarts them all. Progress is printed as JSON lines. If anything fails, the settings go back to
+        what they were.
 
 There is no way to do this over the network: nothing listens for it. A person runs it, or presses Apply in Settings.
 """
@@ -42,10 +46,20 @@ DATA = HOME / "Library" / "Application Support" / "Righthand"
 # the same two as install.sh offers
 LOCAL = {"qwen4-35b": {"repo": "Jundot/Qwen4-35B-A3B-oQ3h-mtp", "name": "Qwen4 35B", "ram": 48, "gb": 31},
          "qwen3.5-9b": {"repo": "mlx-community/Qwen3.5-9B-4bit", "name": "Qwen3.5 9B", "ram": 16, "gb": 6}}
-CLAUDE = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
 PAID = ("claude-code", "codex", "anthropic-key")
 TOOL_DIRS = [HOME / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), HOME / ".claude" / "local",
              HOME / ".npm-global" / "bin", HOME / ".bun" / "bin", HOME / ".volta" / "bin"]
+
+
+def part(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+catalog = part("catalog", REPO / "llm" / "catalog.py")
+MODEL_ONLY = {"RIGHTHAND_ASSISTANT_MODEL", "RIGHTHAND_ASSISTANT_EFFORT"}  # read by the adapter for each question
 
 
 class Refused(Exception):
@@ -53,10 +67,7 @@ class Refused(Exception):
 
 
 def machine_env() -> dict:
-    spec = importlib.util.spec_from_file_location("services", Path(__file__).with_name("services.py"))
-    services = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(services)
-    return services.machine_env()
+    return part("services", Path(__file__).with_name("services.py")).machine_env()
 
 
 def emit(**what) -> None:
@@ -73,7 +84,7 @@ def adapter(env: dict) -> str:
 
 
 def current(env: dict) -> dict:
-    """-> {"local", "local_name", "assistant", "claude", "custom"}: the choice as the settings file has it."""
+    """-> {"local", "local_name", "assistant", "claude", "codex", "custom"}: the choice as the settings file has it."""
     via, cloud = env.get("RIGHTHAND_ASSISTANT_VIA", "").lower(), env.get("RIGHTHAND_LLM_CLOUD_URL", "")
     custom, name = "", ""
     if cloud:
@@ -95,8 +106,10 @@ def current(env: dict) -> dict:
         assistant = via if via in PAID and env["RIGHTHAND_ASSISTANT_URL"].startswith(adapter(env)) else "custom"
     else:
         assistant = "local"
-    claude = next((k for k, v in CLAUDE.items() if v == env.get("RIGHTHAND_ASSISTANT_MODEL", "")), "")
-    return {"local": local, "local_name": name, "assistant": assistant, "claude": claude, "custom": custom}
+    model = env.get("RIGHTHAND_ASSISTANT_MODEL", "")
+    claude = model if assistant in ("claude-code", "anthropic-key") else ""
+    return {"local": local, "local_name": name, "assistant": assistant, "claude": claude or ("opus" if assistant == "claude-code" else ""),
+            "codex": model if assistant == "codex" else "", "custom": custom}
 
 
 def model_dir(env: dict) -> Path:
@@ -160,12 +173,15 @@ def recording() -> bool:
         return False
 
 
-def status() -> dict:
+def status(look: bool = False) -> dict:
     env = machine_env()
     out = current(env)
     tools: dict = {}
-    jobs = [threading.Thread(target=lambda t=t, k=k: tools.__setitem__(t, signed_in(t, find_tool(t, env.get(k, "")), env)))
-            for t, k in (("claude", "RIGHTHAND_CLAUDE_CODE_BIN"), ("codex", "RIGHTHAND_CODEX_BIN"))]
+    paths = {t: find_tool(t, env.get(k, "")) for t, k in (("claude", "RIGHTHAND_CLAUDE_CODE_BIN"), ("codex", "RIGHTHAND_CODEX_BIN"))}
+    models: dict = {}
+    jobs = [threading.Thread(target=lambda t=t, p=p: tools.__setitem__(t, signed_in(t, p, env))) for t, p in paths.items()]
+    jobs.append(threading.Thread(target=lambda: models.update(
+        catalog.look(paths["claude"], paths["codex"], tool_env(env), older_than=600) if look else catalog.known())))
     for j in jobs:
         j.start()
     for j in jobs:
@@ -176,6 +192,8 @@ def status() -> dict:
         models={k: {"name": m["name"], "ram": m["ram"], "gb": m["gb"],
                     "downloaded": downloaded(model_dir(env) / m["repo"].split("/")[1])} for k, m in LOCAL.items()},
         tools=tools,
+        claude_models=[{k: m[k] for k in ("id", "name", "kind")} for m in models["claude"] if m["version"][0] >= 5],
+        codex_models=models["codex"], looked=round(models["at"]),
         key=KEY_FILE.exists() and KEY_FILE.stat().st_size > 0,
         recording=recording(),
         downloads_off=bool(env.get("RIGHTHAND_SKIP_DOWNLOADS")))
@@ -184,7 +202,14 @@ def status() -> dict:
 
 # ------------------------------------------------------------------------------------------ a new choice
 
-def changes(env: dict, local: str, assistant: str, claude: str) -> dict:
+def wished(claude: str, among: list) -> str:
+    """A Claude model as he may name it, checked: it goes into a command."""
+    if claude in {m["kind"] for m in among} | set(catalog.KINDS) or catalog.model(claude):
+        return claude
+    raise Refused(f"{claude!r} is not a Claude model: name a kind (opus, sonnet, haiku, fable) or a model like {among[0]['id']}.")
+
+
+def changes(env: dict, local: str, assistant: str, claude: str, codex: str = "") -> dict:
     """The lines to set (a value) or take out (None) for this choice. Raises Refused when it cannot work."""
     now = current(env)
     local = now["local"] if local == "keep" else local
@@ -219,11 +244,13 @@ def changes(env: dict, local: str, assistant: str, claude: str) -> dict:
             raise Refused(f"Something set up by hand already answers at {adapter(env)}, where Righthand's own adapter would listen. "
                           "Stop it and take RIGHTHAND_LLM_CLOUD_URL out of machine.env, or give the adapter another port (RIGHTHAND_ASSISTANT_PORT).")
         if assistant == "codex":
-            model = env.get("RIGHTHAND_ASSISTANT_MODEL", "")
-            model = None if model.startswith("claude-") or not model else model  # the plan's own default, unless one was named
+            old = env.get("RIGHTHAND_ASSISTANT_MODEL", "") if now["assistant"] == "codex" else ""
+            model = None if codex == "usual" else codex or old or None  # the plan's own default, unless one was named
+            if model and not catalog.codex_id(model):
+                raise Refused(f"{model!r} is not a model of ChatGPT.")
         else:
-            old = env.get("RIGHTHAND_ASSISTANT_MODEL", "")
-            model = CLAUDE.get(claude) or (old if old.startswith("claude-") else CLAUDE["opus" if assistant == "claude-code" else "haiku"])
+            old = env.get("RIGHTHAND_ASSISTANT_MODEL", "") if now["assistant"] in ("claude-code", "anthropic-key") else ""
+            model = wished(claude or old or ("opus" if assistant == "claude-code" else "haiku"), catalog.known()["claude"])
         out.update(RIGHTHAND_ASSISTANT_VIA=assistant, RIGHTHAND_ASSISTANT_MODEL=model)
         for tool, key, which in (("claude", "RIGHTHAND_CLAUDE_CODE_BIN", "claude-code"), ("codex", "RIGHTHAND_CODEX_BIN", "codex")):
             if assistant == which:
@@ -238,7 +265,8 @@ def changes(env: dict, local: str, assistant: str, claude: str) -> dict:
         if local == "none":  # it does everything: questions, dictation clean-up, meeting notes
             # (the lines for the model on this Mac stay: with a cloud address set they are not used, and they are
             # there again when he comes back to it)
-            out.update(RIGHTHAND_LLM_CLOUD_URL=adapter(env) + "/v1", RIGHTHAND_LLM_CLOUD_MODEL=model or "plan-default",
+            out.update(RIGHTHAND_LLM_CLOUD_URL=adapter(env) + "/v1", RIGHTHAND_LLM_CLOUD_MODEL="as-chosen",  # which one, the adapter knows
+                      
                        RIGHTHAND_ASSISTANT_URL=None)
         else:
             out.update(RIGHTHAND_ASSISTANT_URL=adapter(env) + "/v1/chat/completions")
@@ -309,6 +337,40 @@ def install(watch: Path = None, gb: int = 0) -> tuple:
     return proc.wait(), tail, state["restarting"]
 
 
+def labels(new: dict) -> list:
+    """The services to start again for these changes; None: more than that (install.sh)."""
+    if set(new) <= MODEL_ONLY:
+        return []
+    if any(not k.startswith("RIGHTHAND_ASSISTANT_") and k not in ("RIGHTHAND_CLAUDE_CODE_BIN", "RIGHTHAND_CODEX_BIN") for k in new):
+        return None
+    return ["app.righthand.assistant", "app.righthand.agent"]
+
+
+def start_again(which: list) -> None:
+    """Writes the launch agents anew and starts these services again. The model on this Mac stays loaded: starting that one
+    again took most of the time, and has nothing to do with it."""
+    domain = f"gui/{os.getuid()}"
+    said = subprocess.run([sys.executable, str(REPO / "scripts" / "services.py"), "write"], capture_output=True, text=True, check=True).stdout.split()
+
+    def one(label: str) -> None:
+        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, check=False)
+        until = time.time() + 20
+        while time.time() < until and subprocess.run(["launchctl", "print", f"{domain}/{label}"], capture_output=True, check=False).returncode == 0:
+            time.sleep(0.05)
+        if label not in said:
+            return  # nothing paid for any more
+        for _ in range(5):
+            p = subprocess.run(["launchctl", "bootstrap", domain, str(HOME / "Library" / "LaunchAgents" / f"{label}.plist")], capture_output=True, check=False)
+            if p.returncode == 0:
+                return
+            time.sleep(0.5)
+    jobs = [threading.Thread(target=one, args=(label,)) for label in which]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        j.join()
+
+
 def answering(env: dict, wait: float = 60) -> list:
     """Waits for the restarted services to answer. -> the names of those that still do not (none: all is well)."""
     ports = {"the model's front door": 8750, "the assistant": 8753}
@@ -326,16 +388,21 @@ def answering(env: dict, wait: float = 60) -> list:
                 down.append(name)
         if not down or time.time() > until:
             return down
-        time.sleep(1)
+        time.sleep(0.15)
 
 
-def apply(local: str, assistant: str, claude: str) -> int:
+def apply(local: str, assistant: str, claude: str, codex: str = "") -> int:
     if not ENV_FILE.exists():
         raise Refused("Righthand is not set up on this Mac yet: run ./install.sh in its folder first.")
     env = machine_env()
-    new = changes(env, local, assistant, claude)
+    new = changes(env, local, assistant, claude, codex)
     if not new:
         emit(done=True, changed=False)
+        return 0
+    which = labels(new)
+    if which == []:  # also during a call: nothing stops for it
+        rewrite(new)
+        emit(done=True, changed=True)
         return 0
     if recording():
         raise Refused("A call is being recorded. Changing the model restarts the assistant; do it after the call.")
@@ -344,8 +411,13 @@ def apply(local: str, assistant: str, claude: str) -> int:
     after = machine_env()
     watch = model_dir(after) / after["RIGHTHAND_LLM_LOCAL_MODEL"] if after.get("RIGHTHAND_LLM_HF_REPO") else None
     gb = next((m["gb"] for m in LOCAL.values() if m["repo"] == after.get("RIGHTHAND_LLM_HF_REPO")), 0)
-    emit(step="Applying", cancel=True)
-    code, tail, restarted = install(watch, gb)
+    if which is None:
+        emit(step="Applying", cancel=True)
+        code, tail, restarted = install(watch, gb)
+    else:
+        emit(step="Starting the assistant again", cancel=False)
+        code, tail, restarted = 0, [], True
+        start_again(which)
     down: list = []
     if code == 0:
         emit(step="Waiting for the services to answer", cancel=False)
@@ -356,7 +428,7 @@ def apply(local: str, assistant: str, claude: str) -> int:
     shutil.copy2(BACKUP, ENV_FILE)  # back to what worked
     if restarted:
         emit(step="Going back to the settings from before", cancel=False)
-        install()
+        install() if which is None else start_again(which)
     if down:
         why = f"With the new choice {' and '.join(down)} did not start (see ~/Library/Logs/righthand)."
     elif code in (-signal.SIGTERM, 143):
@@ -370,17 +442,19 @@ def apply(local: str, assistant: str, claude: str) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status")
+    s = sub.add_parser("status")
+    s.add_argument("--look", action="store_true")
     a = sub.add_parser("apply")
     a.add_argument("--local", default="keep", choices=[*LOCAL, "none", "keep"])
     a.add_argument("--assistant", default="keep", choices=["local", *PAID, "keep"])
-    a.add_argument("--claude-model", default="", choices=["", *CLAUDE])
+    a.add_argument("--claude-model", default="")
+    a.add_argument("--codex-model", default="")
     args = ap.parse_args()
     if args.cmd == "status":
-        print(json.dumps(status()))
+        print(json.dumps(status(args.look)))
         return 0
     try:
-        return apply(args.local, args.assistant, args.claude_model)
+        return apply(args.local, args.assistant, args.claude_model, args.codex_model)
     except Refused as e:
         emit(error=str(e))
         return 2

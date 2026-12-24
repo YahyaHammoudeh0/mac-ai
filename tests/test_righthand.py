@@ -755,14 +755,15 @@ class ModelChoice(unittest.TestCase):
 
     def test_claude_for_the_island_only(self):
         c = model.changes(dict(self.LOCAL), "keep", "claude-code", "opus")
-        self.assertEqual((c["RIGHTHAND_ASSISTANT_VIA"], c["RIGHTHAND_ASSISTANT_MODEL"]), ("claude-code", "claude-opus-5-5"))
+        self.assertEqual((c["RIGHTHAND_ASSISTANT_VIA"], c["RIGHTHAND_ASSISTANT_MODEL"]), ("claude-code", "opus"))
         self.assertNotIn("RIGHTHAND_LLM_CLOUD_URL", c)
 
     def test_nothing_chosen_changes_nothing(self):
         env = {**self.LOCAL, "RIGHTHAND_ASSISTANT_VIA": "claude-code", "RIGHTHAND_ASSISTANT_MODEL": "claude-opus-5-5",
                "RIGHTHAND_ASSISTANT_URL": "http://127.0.0.1:8757/v1/chat/completions"}
         self.assertEqual(model.changes(env, "keep", "keep", ""), {})
-        self.assertEqual(model.changes(env, "qwen4-35b", "claude-code", "opus"), {})
+        self.assertEqual(model.changes(env, "qwen4-35b", "claude-code", "claude-opus-5-5"), {})
+        self.assertEqual(model.changes(env, "qwen4-35b", "claude-code", "opus"), {"RIGHTHAND_ASSISTANT_MODEL": "opus"}, "from this one to always the newest")
 
     def test_back_to_this_mac(self):
         env = {**self.LOCAL, "RIGHTHAND_ASSISTANT_VIA": "codex", "RIGHTHAND_ASSISTANT_URL": "http://127.0.0.1:8757/v1/chat/completions"}
@@ -819,7 +820,10 @@ class Service(unittest.TestCase):
 
     def test_what_settings_reads(self):
         with mock.patch.object(service, "script", side_effect=lambda *a, **k: (200, {"asked": list(a)})):
-            self.assertEqual(self.ask("/model"), (200, {"asked": ["model.py", "status"]}))
+            service.MODEL_VIEW.clear()
+            with mock.patch.object(service, "SPEECH_URL", "http://127.0.0.1:9"):
+                self.assertEqual(self.ask("/model"), (200, {"asked": ["model.py", "status"], "recording": False}))
+            service.MODEL_VIEW.clear()
             self.assertEqual(self.ask("/update", {"look": True}), (200, {"asked": ["update.py", "check"]}))
             self.assertEqual(self.ask("/update", {}), (200, {"asked": ["update.py", "version"]}))
 

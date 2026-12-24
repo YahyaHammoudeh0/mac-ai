@@ -336,6 +336,29 @@ def script(name: str, *args: str, seconds: int = 35) -> tuple[int, dict]:
         return 502, {"error": "That could not be read. In Terminal, righthand doctor says more."}
 
 
+MODEL_VIEW: dict = {}
+
+
+def model_view(look: bool = False) -> tuple[int, dict]:
+    """What Settings > Model shows. Asking Claude Code and Codex whether they are signed in takes most of half a second, so
+    what they said last is shown at once; Settings then asks again with look, for what may have changed."""
+    try:
+        stamp = (core.CONFIG_DIR / "machine.env").stat().st_mtime_ns
+    except OSError:
+        stamp = 0
+    if look or MODEL_VIEW.get("stamp") != stamp:
+        code, got = script("model.py", "status", *(["--look"] if look else []))
+        if code != 200:
+            return code, got
+        MODEL_VIEW.update(stamp=stamp, got=got)
+    try:
+        with urllib.request.urlopen(f"{SPEECH_URL}/status", timeout=1) as r:
+            live = bool(json.load(r).get("live"))
+    except (OSError, ValueError):
+        live = False
+    return 200, {**MODEL_VIEW["got"], "recording": live}
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -446,8 +469,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/routines" and self._remote_ip() is None:
             import routines
             return self._json(200, routines.view())
-        if path == "/model" and self._remote_ip() is None:
-            return self._json(*script("model.py", "status"))
+        if path == "/model" and self._remote_ip() is None:  # ?look=1: also ask for new models, which takes a moment
+            return self._json(*model_view(look="look=1" in urlparse(self.path).query))
         if path == "/nodes":
             return self._json(200, [{"name": n, "label": d["label"], "online": d["online"], "tools": len(d["tools"])}
                                     for n, d in core.NODES.items()])
@@ -593,10 +616,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/confirm":
                 return self._json(200, {"ok": answer_confirm(str(body.get("id", "")), bool(body.get("allow")))})
             if path == "/prewarm":
-                return self._json(200, {"ms": core.prewarm(str(body.get("system") or ""), body.get("groups"),
-                                                           bool(body.get("actions")), body.get("tools"),
-                                                           screen=bool(body.get("screen")), device=self._device(),
-                                                           observation=look(max_age=0) if body.get("look") else None)})
+                def warm(seen: str | None = None) -> int:
+                    return core.prewarm(str(body.get("system") or ""), body.get("groups"), bool(body.get("actions")), body.get("tools"),
+                                        screen=bool(body.get("screen")), device=self._device(), observation=seen)
+                paid = bool(body.get("screen") and core.ASSISTANT_LLM_URL)  # a paid model is not shown the screen ahead of the question
+                ms = warm() if paid else 0
+                seen = look(max_age=0) if body.get("look") else None
+                return self._json(200, {"ms": ms if paid else warm(seen)})
             if path == "/nodes/register":
                 return self._register(body)
         except RuntimeError as e:  # said on purpose, for whoever asked
@@ -801,6 +827,7 @@ def main() -> None:
         threading.Thread(target=node_watch, daemon=True).start()
         if core.PLATFORM == "darwin":
             threading.Thread(target=keep_logs_short, daemon=True).start()
+            threading.Thread(target=model_view, daemon=True).start()  # so that Settings has it at once
         import routines
         routines.start()  # the clock for reminders and routines
     srv = Server((HOST, PORT), Handler)

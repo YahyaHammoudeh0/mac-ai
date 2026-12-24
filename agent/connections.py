@@ -245,7 +245,7 @@ def _assistant() -> dict:
             h = json.loads(r.read())
         out.update(up=True, model=str(h.get("model") or ""), key=bool(h.get("key", True)),
                    spent_usd=h.get("spent_usd"), requests=h.get("requests"), since=h.get("since"),
-                   via=str(h.get("via") or ""), plan=str(h.get("plan") or ""), tool=str(h.get("tool") or ""))  # via "subscription": his Claude plan, nothing billed
+                   first_ms=int(h.get("first_ms") or 0), via=str(h.get("via") or ""), plan=str(h.get("plan") or ""), tool=str(h.get("tool") or ""))  # via "subscription": his Claude plan, nothing billed
         if str(h.get("model") or "").startswith("claude-"):
             out["service"] = "Anthropic"
         elif h.get("tool") == "codex":

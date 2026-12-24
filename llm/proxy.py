@@ -379,6 +379,18 @@ def keepwarm() -> None:
             pass
 
 
+def cloud_name() -> str:
+    """The cloud model by its name. Righthand's own adapter knows which one is chosen at the moment (llm/catalog.py)."""
+    if CLOUD_MODEL not in ("as-chosen", "plan-default"):
+        return CLOUD_MODEL
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(CLOUD_URL.split(":")[2].split("/")[0]), timeout=0.6)
+        c.request("GET", "/health")
+        return str(json.loads(c.getresponse().read()).get("model") or CLOUD_MODEL)
+    except (OSError, ValueError, IndexError, http.client.HTTPException):
+        return CLOUD_MODEL
+
+
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, file=sys.stderr, flush=True)
 
@@ -448,8 +460,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self._remote_ok():
             return
         if CLOUD_URL and self.path in ("/health", "/status"):
-            return self._json(200, {"status": "ok", "backend": "running", "engine": "cloud", "model": CLOUD_MODEL,
-                                    "loaded": CLOUD_MODEL, "active": backend.active, "cloud": CLOUD_URL, "idle_s": 0})
+            name = cloud_name() if self.path == "/status" else CLOUD_MODEL
+            return self._json(200, {"status": "ok", "backend": "running", "engine": "cloud", "model": name,
+                                    "loaded": name, "active": backend.active, "cloud": CLOUD_URL, "idle_s": 0})
         if self.path == "/health":
             return self._json(200, {"status": "ok", "backend": backend.state, "engine": backend.engine})
         if self.path == "/status":

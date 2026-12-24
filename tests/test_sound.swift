@@ -85,6 +85,12 @@ func log(_ s: String) {}
         check(displayHolding(CGRect(x: -700, y: 100, width: 800, height: 600), among: two) == 7, "a window mostly on the second display")
         check(displayHolding(CGRect(x: 5000, y: 5000, width: 800, height: 600), among: two) == nil, "a window on neither")
 
+        let env = "# mine\nA=1\nRIGHTHAND_ASSISTANT_MODEL=claude-opus-5-5\nB='two words'\n"
+        check(settingLine(env, "RIGHTHAND_ASSISTANT_MODEL", "opus") == "# mine\nA=1\nRIGHTHAND_ASSISTANT_MODEL=\"opus\"\nB='two words'\n", "a line in the place of the old one")
+        check(settingLine(env, "RIGHTHAND_ASSISTANT_MODEL", "") == "# mine\nA=1\nB='two words'\n", "a line taken out")
+        check(settingLine("A=1", "C", "x") == "A=1\nC=\"x\"\n" && settingLine("C=1\nC=2\n", "C", "x") == "C=\"x\"\n", "a new line; and one that was there twice")
+        check(settingLine("RIGHTHAND_ASSISTANT_MODEL_OLD=1\n", "RIGHTHAND_ASSISTANT_MODEL", "") == "RIGHTHAND_ASSISTANT_MODEL_OLD=1\n", "a line that only begins like it")
+
         print(failed == 0 ? "OK" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

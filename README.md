@@ -53,12 +53,17 @@ your plan's limits. Righthand never sees your sign-in.
 
 | Subscription | Through | Measured on four everyday tasks |
 |---|---|---|
-| Claude Pro or Max | Claude Code | Opus 5.5: all four done, 2.6 to 4.2 s each; first words about 0.9 s after asking |
+| Claude Pro or Max | Claude Code | Opus 5.5: all four done, 2.6 to 4.2 s each; first words about 0.9 s after asking. Opus 5.6 (24 December): 20 of 20 made-up everyday requests right, 2.8 s each |
 | ChatGPT | Codex | Its default model (gpt-6-luna): all four done, 3.6 to 7.2 s each; first words 2.5 to 4.5 s after asking |
 | Gemini | Antigravity | Not built yet |
 
 The four tasks: a question about the screen, a sum done by clicking Calculator, moving around Finder, a question
 answered from a README.
+
+Settings > Model lists the models there are today, and "Newest Opus" (or Sonnet, Haiku, Fable) goes along with new ones
+by itself. Another model of the same company counts from your next question on; nothing restarts. For the list Righthand
+reads Anthropic's public page of models, and asks Claude Code, Codex and, with a key, Anthropic's API: when you open that
+page of Settings, and twice a day while the assistant runs on Claude or ChatGPT.
 
 Each company's terms decide whether your plan may be used this way. Anthropic's allow "ordinary, individual
 usage" of Claude Code on a plan. Whether your use is that is for you to judge, and none of this is something to

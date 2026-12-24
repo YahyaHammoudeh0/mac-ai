@@ -29,7 +29,8 @@ Whether your plan allows this use is between you and the company that sells it.
 What leaves the Mac is the same as with an API key: the question, what is on screen when he asks, pictures of the
 screen, and what the assistant's tools returned.
 
-Settings (environment): RIGHTHAND_ASSISTANT_VIA, RIGHTHAND_ASSISTANT_MODEL, RIGHTHAND_ASSISTANT_EFFORT, RIGHTHAND_ASSISTANT_PORT,
+Settings (environment): RIGHTHAND_ASSISTANT_VIA, RIGHTHAND_ASSISTANT_PORT; RIGHTHAND_ASSISTANT_MODEL and RIGHTHAND_ASSISTANT_EFFORT are read from
+machine.env for each question, so that another choice counts at once (catalog.py);
 RIGHTHAND_CLAUDE_CODE_BIN and RIGHTHAND_CLAUDE_CODE_CONFIG_DIR (which Claude Code, and which of its sign-ins where a Mac
 has several), RIGHTHAND_CODEX_BIN. Log in ~/Library/Logs/righthand/assistant.log. Standard library only.
 """
@@ -51,10 +52,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # python -I does not add the script's folder
+import catalog  # noqa: E402
+
 PORT = int(os.environ.get("RIGHTHAND_ASSISTANT_PORT", "8757"))
 VIA = os.environ.get("RIGHTHAND_ASSISTANT_VIA", "claude-code").strip().lower()
-MODEL = os.environ.get("RIGHTHAND_ASSISTANT_MODEL", "").strip() or {"claude-code": "claude-opus-5-5"}.get(VIA, "")  # "": the tool's own default
-EFFORT = os.environ.get("RIGHTHAND_ASSISTANT_EFFORT", "low")  # the assistant acts step by step, so speed matters most
+CHOSEN = catalog.Chosen(VIA)  # .now(): the model ("": the tool's own default) and the effort
 
 
 def _find(name: str, env: str) -> str:
@@ -87,6 +90,8 @@ STATS = {"requests": 0, "equivalent_usd": 0.0, "since": time.time(), "started": 
 _lock = threading.Lock()
 SESSIONS: dict[str, "Session"] = {}
 SPARE: dict = {"session": None, "key": "", "at": 0.0}
+LAST: dict = {"system": "", "tools": None}   # what the island offered last, to have a process ready with the same
+FIRST: list = []   # (model, milliseconds to the first word of an answer), the newest last
 
 
 def log(msg: str) -> None:
@@ -97,6 +102,10 @@ class BridgeError(Exception):
     def __init__(self, message: str, status: int = 502) -> None:
         super().__init__(message)
         self.status = status
+
+
+# what Claude Code says of a model that does not exist, that it is too old to know, or that the plan does not include
+NO_SUCH_MODEL = re.compile(r"issue with the selected model|model .{0,60}(not (exist|found|available|supported)|no access)|not have access to (it|the model)", re.I)
 
 
 def child_env() -> dict:
@@ -113,12 +122,13 @@ def child_env() -> dict:
 
 
 _login: dict = {"at": 0.0, "info": {}}
+_asking = threading.Lock()
 
 
-def login() -> dict:
-    """Is the tool signed in with a plan? Asked of the tool itself, at most once a minute.
-    -> {"loggedIn", "plan", "how"}"""
-    if time.time() - _login["at"] > 60:
+def ask_login() -> None:
+    with _asking:
+        if time.time() - _login["at"] < 5:
+            return  # somebody else has just asked
         info: dict = {"loggedIn": False, "plan": "", "how": ""}
         try:
             if VIA == "codex":
@@ -134,6 +144,17 @@ def login() -> dict:
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         _login.update(at=time.time(), info=info)
+
+
+def login() -> dict:
+    """Is the tool signed in with a plan? Asked of the tool itself, about once a minute. Whoever was signed in a moment ago is
+    taken to be so still, and asked behind the question: the question does not wait for it.
+    -> {"loggedIn", "plan", "how"}"""
+    if time.time() - _login["at"] > 60:
+        if _login["info"].get("loggedIn") and time.time() - _login["at"] < 86400:
+            threading.Thread(target=ask_login, daemon=True).start()
+        else:
+            ask_login()
     return _login["info"]
 
 
@@ -246,7 +267,8 @@ class Pending:
 
 
 class Session:
-    def __init__(self, system: str, tools: list[dict]) -> None:
+    def __init__(self, system: str, tools: list[dict], chosen: tuple[str, str] | None = None) -> None:
+        self.model, self.effort = chosen or CHOSEN.now()
         self.id = secrets.token_hex(16)  # also what lets the MCP server in: nobody else knows it
         self.key = hashlib.sha1(system.encode()).hexdigest()
         self.has_tools = bool(tools)
@@ -263,7 +285,7 @@ class Session:
         self.dir.mkdir(parents=True, mode=0o700)
         (self.dir / "system.txt").write_text(system or "You are a helpful assistant.")
         cmd = [BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-               "--include-partial-messages", "--model", MODEL, "--effort", EFFORT, "--tools", "",
+               "--include-partial-messages", "--model", self.model, "--effort", self.effort, "--tools", "",
                "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence",
                "--system-prompt-file", str(self.dir / "system.txt")]
         if tools:
@@ -411,10 +433,9 @@ class CodexServer:
         self.rpc("initialize", {"clientInfo": {"name": "righthand", "title": "Righthand", "version": "1"},
                                 "capabilities": {"experimentalApi": True}})  # tools declared by the client are behind this
         self.tell({"method": "initialized"})
-        self.model = MODEL
-        if not self.model:  # the model a ChatGPT plan offers by default (the one in his config.toml may be for an API key)
-            models = self.rpc("model/list", {}).get("data") or []
-            self.model = next((m.get("id") or m.get("model") for m in models if m.get("isDefault")), "") or ""
+        # the model a ChatGPT plan offers by default (the one in his config.toml may be for an API key)
+        models = self.rpc("model/list", {}).get("data") or []
+        self.usual = next((m.get("id") or m.get("model") for m in models if m.get("isDefault")), "") or ""
         STATS["started"] += 1
 
     def alive(self) -> bool:
@@ -483,6 +504,7 @@ class CodexSession:
     """One conversation as a thread in the Codex process. Same face as Session."""
 
     def __init__(self, system: str, tools: list[dict]) -> None:
+        self.model, self.effort = CHOSEN.now()
         self.id = secrets.token_hex(16)
         self.key = hashlib.sha1(system.encode()).hexdigest()
         self.has_tools = bool(tools)
@@ -506,8 +528,8 @@ class CodexSession:
                              "inputSchema": {"type": "object", "properties": {}, **schema}})
         params = {"baseInstructions": system or "You are a helpful assistant.", "dynamicTools": declared, "sandbox": "read-only",
                   "approvalPolicy": "never", "ephemeral": True, "cwd": str(self.dir)}
-        if self.server.model:
-            params["model"] = self.server.model
+        if self.model or self.server.usual:
+            params["model"] = self.model or self.server.usual
         self.thread = str((self.server.rpc("thread/start", params).get("thread") or {}).get("id") or "")
         if not self.thread:
             raise BridgeError("Codex did not open a conversation")
@@ -525,7 +547,7 @@ class CodexSession:
                 path = self.dir / f"screen-{secrets.token_hex(4)}.{b['source']['media_type'].split('/')[-1]}"
                 path.write_bytes(base64.b64decode(b["source"]["data"]))
                 items.append({"type": "localImage", "path": str(path)})
-        turn = self.server.rpc("turn/start", {"threadId": self.thread, "input": items, "effort": EFFORT}).get("turn") or {}
+        turn = self.server.rpc("turn/start", {"threadId": self.thread, "input": items, "effort": self.effort}).get("turn") or {}
         self.turn = str(turn.get("id") or "")
 
     def answer(self, results: list[dict]) -> None:
@@ -616,37 +638,84 @@ class CodexSession:
                 return "stop", [], usage, first
 
 
+def _spare_key(system: str, tools: list[dict], chosen: tuple[str, str]) -> str:
+    return hashlib.sha1((system + "\0" + json.dumps(tools, sort_keys=True) + "\0" + " ".join(chosen)).encode()).hexdigest()
+
+
+_warming = threading.Lock()
+
+
+def get_ready(system: str, tools: list[dict]) -> None:
+    """Has a process started for the next question. Starting one takes most of a second, which he would wait for."""
+    if VIA == "codex":
+        codex()
+        return
+    with _warming:
+        chosen = CHOSEN.now()
+        key = _spare_key(system, tools, chosen)
+        with _lock:
+            spare = SPARE["session"]
+            if spare is not None and SPARE["key"] == key and not spare.closed and spare.proc.poll() is None:
+                SPARE["at"] = time.time()
+                return
+        try:
+            new = Session(system, tools, chosen)
+        except OSError as e:
+            return log(f"could not start a spare process: {e}")
+        with _lock:
+            old, SPARE["session"], SPARE["key"], SPARE["at"] = SPARE["session"], new, key, time.time()
+        if old is not None:
+            old.close()
+
+
+def _behind(what, *args) -> None:
+    def run() -> None:
+        try:
+            what(*args)
+        except Exception as e:  # noqa: BLE001  the question itself will say what is wrong
+            log(f"not ready beforehand: {type(e).__name__}: {e}")
+    threading.Thread(target=run, daemon=True).start()
+
+
 def open_session(system: str, tools: list[dict]) -> "Session | CodexSession":
     """A process for a new conversation: the spare one when it was started with these instructions and tools."""
     if VIA == "codex":
         return CodexSession(system, tools)  # a thread in the running process: nothing to keep spare
-    key = hashlib.sha1((system + "\0" + json.dumps(tools, sort_keys=True)).encode()).hexdigest()
+    chosen = CHOSEN.now()
+    key = _spare_key(system, tools, chosen)
     with _lock:
         spare = SPARE["session"] if SPARE["key"] == key else None
         if spare is not None:
             SPARE.update(session=None)
     if spare is not None and (spare.closed or spare.proc.poll() is not None):
         spare = None
-    sess = spare or Session(system, tools)
+    sess = spare or Session(system, tools, chosen)
     if tools:  # the island's questions: have the next process started before he asks again
-        def warm() -> None:
-            try:
-                new = Session(system, tools)
-            except OSError as e:
-                return log(f"could not start a spare process: {e}")
-            with _lock:
-                old, SPARE["session"], SPARE["key"], SPARE["at"] = SPARE["session"], new, key, time.time()
-            if old is not None:
-                old.close()
+        LAST.update(system=system, tools=tools)
         SPARE["at"] = time.time()
-        threading.Thread(target=warm, daemon=True).start()
+        _behind(get_ready, system, tools)
     return sess
 
 
+def watch_choice() -> None:
+    """Another model was chosen in Settings: have a process ready with it, before he goes back to the island."""
+    before = CHOSEN.now()
+    while True:
+        time.sleep(1)
+        now = CHOSEN.now()
+        if now != before:
+            log(f"the model is {now[0] or 'the usual one'}, effort {now[1]}, from now on (before: {before[0] or 'the usual one'}, {before[1]})")
+            before = now
+            if LAST["tools"] and time.time() - SPARE["at"] < SPARE_S:
+                _behind(get_ready, LAST["system"], LAST["tools"])
+
+
 def find_session(key: str, fps: list[str]) -> "Session | CodexSession | None":
-    """The process that holds the conversation this request continues, if any."""
+    """The process that holds the conversation this request continues, if any. One with another model than is chosen now is
+    not gone on with: a new one is told what was said before."""
+    chosen = CHOSEN.now()
     with _lock:
-        fits = [s for s in SESSIONS.values() if not s.closed and s.key == key and s.fps and s is not SPARE["session"]
+        fits = [s for s in SESSIONS.values() if not s.closed and s.key == key and s.fps and s is not SPARE["session"] and (s.model, s.effort) == chosen
                 and len(s.fps) < len(fps) and fps[:len(s.fps)] == s.fps]
     return max(fits, key=lambda s: len(s.fps), default=None)
 
@@ -685,7 +754,14 @@ def usage_out(u: dict) -> dict:
 
 
 def model_name() -> str:
-    return MODEL or (_codex["server"].model if _codex["server"] is not None else "") or VIA
+    return CHOSEN.now()[0] or (_codex["server"].usual if _codex["server"] is not None else "") or VIA
+
+
+def first_ms() -> int:
+    """How long the first word of an answer takes with the model in use: the middle one of the last ten."""
+    name = model_name()
+    last = sorted(ms for m, ms in FIRST[-60:] if m == name)[-10:] if FIRST else []
+    return last[len(last) // 2] if last else 0
 
 
 class Call:
@@ -754,11 +830,29 @@ class Call:
         sess.busy.release()
         STATS["requests"] += 1
         u = usage_out(usage)
-        log(f"{model_name()} {EFFORT} ({self.kind} conversation {sess.id[:6]}, step {sess.turns}): {round((time.time() - self.t0) * 1000)} ms"
+        name = sess.model or model_name()
+        if first is not None:
+            FIRST.append((name, round(first * 1000)))
+            del FIRST[:-200]
+        log(f"{name} {sess.effort} ({self.kind} conversation {sess.id[:6]}, step {sess.turns}): {round((time.time() - self.t0) * 1000)} ms"
             + (f", first text {round(first * 1000)} ms" if first is not None else "")
             + f", read {u['prompt_tokens']} ({u['prompt_tokens_details']['cached_tokens']} cached), wrote {u['completion_tokens']}, {finish}"
             + (f" {[c['function']['name'] for c in calls]}" if calls else ""))
         return finish, calls, u
+
+
+def answered(payload: dict, emit) -> tuple["Call", str, list[dict], dict]:
+    """Asks, and gives back the call with what came of it. Where he follows the newest model of a kind and that one is
+    refused here (Claude Code is too old for it, or the plan does not have it), the one before it is asked."""
+    while True:
+        call = Call(payload)
+        used = call.sess.model
+        try:
+            return (call, *call.run(emit))
+        except BridgeError as e:
+            if not (NO_SUCH_MODEL.search(str(e)) and CHOSEN.refused(used)):
+                raise
+            log(f"{used} cannot be used here ({e}); {CHOSEN.now()[0]} is asked instead")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -791,7 +885,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/health", "/status"):
             info = login()
-            return self._json(200, {"status": "ok", "model": model_name(), "effort": EFFORT, "via": "subscription", "tool": VIA,
+            return self._json(200, {"status": "ok", "model": model_name(), "effort": CHOSEN.now()[1], "via": "subscription", "tool": VIA,
+                                    "first_ms": first_ms(),
                                     "key": bool(info.get("loggedIn")), "plan": str(info.get("plan") or ""),
                                     "requests": STATS["requests"], "equivalent_usd": round(STATS["equivalent_usd"], 4),
                                     "since": int(STATS["since"]), "conversations": len(SESSIONS)})
@@ -836,47 +931,59 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/session/([0-9a-f]{32})/call", path)
         if m:
             return self._tool_call(m.group(1), payload)
+        if path == "/warm":  # the island has opened: a question with these instructions and tools is about to come
+            system, _, tools = split(payload)
+            LAST.update(system=system, tools=tools)
+            _behind(get_ready, system, tools)
+            login()
+            return self._json(200, {"ok": True})
         if path != "/v1/chat/completions":
             return self._json(404, {"error": {"message": "only /v1/chat/completions is served here"}})
         info = login()
         if not info.get("loggedIn"):
             return self._error(401, SIGN_IN.get(VIA, "the tool is not signed in on this Mac"))
-        try:
-            call = Call(payload)
-        except BridgeError as e:
-            return self._error(e.status, str(e))
-        except OSError as e:
-            return self._error(502, f"could not start {VIA} ({BIN}): {e}")
-        created = int(time.time())
+        created, made = int(time.time()), f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if not payload.get("stream"):
             text: list[str] = []
             try:
-                finish, calls, usage = call.run(text.append)
+                _, finish, calls, usage = answered(payload, text.append)
             except BridgeError as e:
                 return self._error(e.status, str(e))
+            except OSError as e:
+                return self._error(502, f"could not start {VIA} ({BIN}): {e}")
             message: dict = {"role": "assistant", "content": "".join(text)}
             if calls:
                 message["tool_calls"] = calls
-            return self._json(200, {"id": call.id, "object": "chat.completion", "created": created, "model": model_name(),
+            return self._json(200, {"id": made, "object": "chat.completion", "created": created, "model": model_name(),
                                     "choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage})
 
         def chunk(delta: dict | None, finish: str | None = None, usage: dict | None = None) -> None:
-            obj: dict = {"id": call.id, "object": "chat.completion.chunk", "created": created, "model": model_name(),
+            obj: dict = {"id": made, "object": "chat.completion.chunk", "created": created, "model": model_name(),
                          "choices": [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": finish}]}
             if usage:
                 obj["usage"] = usage
             self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
             self.wfile.flush()
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
+        def begin() -> None:  # with the first word: a refusal before it is an ordinary answer that says no
+            if not open_:
+                open_.append(True)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                chunk({"role": "assistant", "content": ""})
+
+        def say(text: str) -> None:
+            begin()
+            chunk({"content": text})
+
+        open_: list = []
         try:
-            chunk({"role": "assistant", "content": ""})
-            finish, calls, usage = call.run(lambda t: chunk({"content": t}))
+            _, finish, calls, usage = answered(payload, say)
+            begin()
             if calls:
                 chunk({"tool_calls": calls})
             chunk({}, finish)
@@ -885,10 +992,13 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass  # Righthand stopped listening (the task was stopped or replaced); call.run has closed the conversation
-        except BridgeError as e:
-            log(f"error while answering: {e}")
+        except (BridgeError, OSError) as e:
+            why, status = (str(e), e.status) if isinstance(e, BridgeError) else (f"could not start {VIA} ({BIN}): {e}", 502)
             try:
-                self.wfile.write(b"data: " + json.dumps({"error": {"message": str(e), "type": "claude_bridge_error"}}).encode() + b"\n\n")
+                if not open_:
+                    return self._error(status, why)
+                log(f"error while answering: {why}")
+                self.wfile.write(b"data: " + json.dumps({"error": {"message": why, "type": "claude_bridge_error"}}).encode() + b"\n\n")
             except OSError:
                 pass
 
@@ -907,7 +1017,10 @@ if __name__ == "__main__":
     WORK.mkdir(parents=True, exist_ok=True)
     os.chmod(WORK, 0o700)
     info = login()
-    log(f"listening on 127.0.0.1:{PORT}, model {MODEL or 'the tool default'}, effort {EFFORT}, through {VIA} at {BIN}: "
+    log(f"listening on 127.0.0.1:{PORT}, model {CHOSEN.now()[0] or 'the usual one'}, effort {CHOSEN.now()[1]}, through {VIA} at {BIN}: "
         + (f"signed in ({info.get('how')}, {info.get('plan') or 'plan unknown'})" if info.get("loggedIn") else "NOT signed in"))
     threading.Thread(target=reaper, daemon=True).start()
+    threading.Thread(target=watch_choice, daemon=True).start()
+    threading.Thread(target=catalog.keep_up, kwargs={"claude": BIN if VIA == "claude-code" else "", "codex": BIN if VIA == "codex" else "",
+                                                     "env": child_env(), "log": log}, daemon=True).start()
     Server(("127.0.0.1", PORT), Handler).serve_forever()

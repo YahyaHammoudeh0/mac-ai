@@ -1,21 +1,27 @@
 // Settings > Model: which model Righthand uses, chosen here and not in Terminal.
 // The choices and what each needs come from scripts/model.py, and so does applying one: it rewrites the lines for it
-// in ~/.config/righthand/machine.env and restarts the services that use the model. Reading them goes through the
+// in ~/.config/righthand/machine.env and restarts the services that take part in it. Reading them goes through the
 // assistant service (GET /model); applying one has no address on the network and happens only when someone presses
-// Apply here.
+// Apply here. Another model of the same company is the exception: picked, it is written down here and counts from the
+// next question on, as nothing goes anywhere new and nothing has to start again for it.
 import Foundation
 import SwiftUI
 
 final class ModelChoice: ObservableObject {
     struct Tool { var path = ""; var signedIn = false; var plan = "" }
     struct Local { var name = ""; var ram = 0; var gb = 0; var downloaded = false }
+    struct Paid: Identifiable, Equatable { let id: String, name: String; var kind = "", usual = false }
 
     @Published var loaded = false
     @Published var unavailable = ""   // why nothing can be chosen here (Righthand's folder was not found)
     // as it is now
     @Published var nowLocal = ""
     @Published var nowAssistant = ""
-    @Published var nowClaude = ""
+    @Published var nowClaude = ""      // a kind ("opus": always the newest) or exactly one ("claude-opus-5-6")
+    @Published var nowCodex = "usual"  // "usual": the one the plan itself offers
+    @Published var claudeModels: [Paid] = []   // as they are today, the newest of each kind first
+    @Published var codexModels: [Paid] = []
+    @Published var switched = ""       // said for a moment after another model was picked
     @Published var localName = ""
     @Published var customNote = ""
     @Published var ramGB = 0
@@ -29,6 +35,7 @@ final class ModelChoice: ObservableObject {
     @Published var local = "keep"
     @Published var assistant = "keep"
     @Published var claudeModel = "opus"
+    @Published var codexModel = "usual"
     @Published var key = ""
     // applying it
     @Published var busy = false
@@ -56,8 +63,38 @@ final class ModelChoice: ObservableObject {
     var usesClaude: Bool { assistant == "claude-code" || assistant == "anthropic-key" }
     var paid: Bool { usesClaude || assistant == "codex" }
     var changed: Bool {
-        local != startLocal || assistant != startAssistant || (usesClaude && claudeModel != nowClaude)
+        local != startLocal || assistant != startAssistant || (usesClaude && claudeModel != nowClaude) || (assistant == "codex" && codexModel != nowCodex)
             || (assistant == "anthropic-key" && !key.isEmpty)
+    }
+
+    /// The kinds there are, each with the newest of it.
+    var kinds: [Paid] { claudeModels.reduce(into: []) { all, m in if !all.contains(where: { $0.kind == m.kind }) { all.append(m) } } }
+    /// The three newest of each kind, and the one in use if it is older.
+    var single: [Paid] { claudeModels.filter { m in m.id == claudeModel || claudeModels.filter { $0.kind == m.kind }.prefix(3).contains(m) } }
+    static let whatFor = ["opus": "for most things", "sonnet": "quicker, for simpler things", "haiku": "the smallest", "fable": "the most able, slower"]
+
+    /// He has settled on one version, and there is a newer one of its kind.
+    var newer: String? {
+        guard usesClaude, let mine = claudeModels.first(where: { $0.id == claudeModel }), let best = kinds.first(where: { $0.kind == mine.kind }), best.id != mine.id else { return nil }
+        return "\(best.name) is newer. Pick Newest \(mine.kind.capitalized), and Righthand goes along with new ones by itself."
+    }
+
+    /// Another model of the same company was picked: written down at once. The adapter reads it for the next question.
+    func picked() {
+        guard loaded, !busy, local == startLocal, assistant == startAssistant, key.isEmpty else { return }
+        let value: String
+        if usesClaude, claudeModel != nowClaude { value = claudeModel } else if assistant == "codex", codexModel != nowCodex { value = codexModel == "usual" ? "" : codexModel } else { return }
+        let file = CONFIG_DIR.appendingPathComponent("machine.env"), new = CONFIG_DIR.appendingPathComponent("machine.env.new")
+        guard let text = try? String(contentsOf: file, encoding: .utf8), !text.contains("RIGHTHAND_LLM_CLOUD_MODEL=\"claude-"),  // from before: Apply puts it right
+              FileManager.default.createFile(atPath: new.path, contents: Data(settingLine(text, "RIGHTHAND_ASSISTANT_MODEL", value).utf8), attributes: [.posixPermissions: 0o600]),
+              rename(new.path, file.path) == 0 else { return }  // it stays "not applied yet", with its button
+        if usesClaude { nowClaude = claudeModel } else { nowCodex = codexModel }
+        error = ""
+        let name = usesClaude ? (claudeModels.first { $0.id == claudeModel } ?? kinds.first { $0.kind == claudeModel })?.name ?? claudeModel
+                              : codexModels.first { codexModel == "usual" ? $0.usual : $0.id == codexModel }?.name ?? "the plan's own model"
+        switched = "\(name), from your next question on"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in if self?.switched.hasPrefix(name) == true { self?.switched = "" } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.onApplied() }
     }
 
     /// What stops this choice from being applied, in words for the person choosing.
@@ -119,14 +156,23 @@ final class ModelChoice: ObservableObject {
         if !loaded, job.running { follow(); return }  // begun by an earlier copy of the app
         guard Self.service != nil else { unavailable = "Righthand is not set up on this Mac yet: run ./install.sh in its folder."; return }
         loading = true
-        var req = URLRequest(url: AGENT.appendingPathComponent("model"))
+        ask(look: false, tries: tries)
+    }
+
+    /// First what is known already, which is there at once; then, with look, whether there are new models and whether the
+    /// tools are still signed in.
+    private func ask(look: Bool, tries: Int) {
+        var req = URLRequest(url: URL(string: AGENT.absoluteString + "/model" + (look ? "?look=1" : ""))!)
         req.timeoutInterval = 40
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
             let got = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loading = false
-                if let got, got["local"] != nil { self.take(got) }
+                if let got, got["local"] != nil {
+                    self.take(got)
+                    if !look { self.ask(look: true, tries: 1) }
+                } else if look { return }  // what is shown stays
                 else if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.load(tries: tries - 1) } }
                 else if !self.loaded { self.unavailable = (got?["error"] as? String) ?? "The assistant service is not answering, so the model cannot be shown or changed. See General." }
             }
@@ -137,6 +183,10 @@ final class ModelChoice: ObservableObject {
         nowLocal = s["local"] as? String ?? ""
         nowAssistant = s["assistant"] as? String ?? ""
         nowClaude = s["claude"] as? String ?? ""
+        let codexNow = s["codex"] as? String ?? ""
+        nowCodex = codexNow.isEmpty ? "usual" : codexNow
+        claudeModels = (s["claude_models"] as? [[String: Any]] ?? []).compactMap { m in (m["id"] as? String).map { Paid(id: $0, name: m["name"] as? String ?? $0, kind: m["kind"] as? String ?? "") } }
+        codexModels = (s["codex_models"] as? [[String: Any]] ?? []).compactMap { m in (m["id"] as? String).map { Paid(id: $0, name: m["name"] as? String ?? $0, usual: m["usual"] as? Bool ?? false) } }
         localName = s["local_name"] as? String ?? ""
         customNote = s["custom"] as? String ?? ""
         ramGB = s["ram_gb"] as? Int ?? 0
@@ -153,7 +203,7 @@ final class ModelChoice: ObservableObject {
         downloadsOff = s["downloads_off"] as? Bool ?? false
         if !loaded || !changed {  // a choice he is in the middle of making is left alone
             local = startLocal; assistant = startAssistant
-            claudeModel = nowClaude.isEmpty ? "opus" : nowClaude
+            claudeModel = nowClaude.isEmpty ? "opus" : nowClaude; codexModel = nowCodex
         }
         unavailable = (s["installed"] as? Bool ?? true) ? "" : "Righthand is not set up on this Mac yet: run ./install.sh in its folder."
         loaded = true
@@ -192,6 +242,7 @@ final class ModelChoice: ObservableObject {
         }
         var args = ["apply", "--local", local, "--assistant", assistant]
         if usesClaude { args += ["--claude-model", claudeModel] }
+        if assistant == "codex" { args += ["--codex-model", codexModel] }
         guard job.start("model.py", args) else { error = "The change could not be started."; return }
         follow()
     }
@@ -241,9 +292,21 @@ struct ModelSection: View {
                 } label: { Text("Ask Righthand uses"); Text("The assistant in the notch. Claude and ChatGPT are much more able at long tasks.") }
                 if c.usesClaude {
                     Picker("Claude model", selection: $c.claudeModel) {
-                        Text("Haiku 5.5 (fastest)").tag("haiku")
-                        Text("Sonnet 5.5").tag("sonnet")
-                        Text("Opus 5.5 (most able)").tag("opus")
+                        Section("Always the newest") {
+                            ForEach(c.kinds) { m in Text("Newest \(m.name.replacingOccurrences(of: "Claude ", with: "").replacingOccurrences(of: " ", with: " (")))\(ModelChoice.whatFor[m.kind].map { ", \($0)" } ?? "")").tag(m.kind) }
+                        }
+                        Section("Exactly this one") {
+                            ForEach(c.single) { m in Text(m.name).tag(m.id) }
+                        }
+                        if !c.kinds.contains(where: { $0.kind == c.claudeModel }), !c.claudeModels.contains(where: { $0.id == c.claudeModel }) { Text(c.claudeModel).tag(c.claudeModel) }
+                    }
+                    if let n = c.newer { note(n) }
+                }
+                if c.assistant == "codex" {
+                    Picker("ChatGPT model", selection: $c.codexModel) {
+                        Text("What your plan offers\(c.codexModels.first { $0.usual }.map { " (\($0.name))" } ?? "")").tag("usual")
+                        ForEach(c.codexModels) { m in Text(m.name).tag(m.id) }
+                        if c.codexModel != "usual", !c.codexModels.contains(where: { $0.id == c.codexModel }) { Text(c.codexModel).tag(c.codexModel) }
                     }
                 }
                 if c.assistant == "anthropic-key" {
@@ -267,11 +330,13 @@ struct ModelSection: View {
                         Button("Apply") { c.apply() }.disabled(!c.changed || c.blocker != nil)
                     }
                 } label: {
-                    Text(c.busy ? c.step : (c.changed ? "Not applied yet" : "In use"))
+                    Text(c.busy ? c.step : c.changed ? "Not applied yet" : c.switched.isEmpty ? "In use" : c.switched)
                     if c.busy { Text(c.canStop ? "A download goes on from where it was if you stop it." : "Ask Righthand is away for a moment while its services restart.") }
                 }
             }
         } header: { Text("Model") }
+        .onChange(of: c.claudeModel) { _, _ in c.picked() }
+        .onChange(of: c.codexModel) { _, _ in c.picked() }
         .onChange(of: c.local) { _, new in if new == "none" && c.assistant == "local" { c.assistant = c.claude.path.isEmpty && !c.codex.path.isEmpty ? "codex" : "claude-code" } }
     }
 }

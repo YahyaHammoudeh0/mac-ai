@@ -171,6 +171,7 @@ final class SettingsModel: ObservableObject {
                             self.assistantDetail = "\(model) · \(codex ? "Codex is not signed in (in Terminal: codex login)" : "Claude Code is not signed in (in Terminal: claude, then /login)")"
                         } else {
                             self.assistantDetail = "\(model) · on your \(plan.isEmpty ? "" : plan + " ")plan, through \(codex ? "Codex" : "Claude Code")" + (n > 0 ? " · \(n) requests since it started" : "")
+                                + ((a["first_ms"] as? Int ?? 0) > 0 ? " · first words after \(String(format: "%.1f", Double(a["first_ms"] as? Int ?? 0) / 1000)) s" : "")
                         }
                     } else if !(a["key"] as? Bool ?? true) {
                         self.assistantDetail = "\(model) · no key"

@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,14 +31,18 @@ from typing import Iterator
 
 import anthropic
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I does not add the script's folder
+import catalog  # noqa: E402
+
 PORT = int(os.environ.get("RIGHTHAND_ASSISTANT_PORT", "8757"))
-MODEL = os.environ.get("RIGHTHAND_ASSISTANT_MODEL", "claude-opus-5-5")
-EFFORT = os.environ.get("RIGHTHAND_ASSISTANT_EFFORT", "low")  # the assistant acts step by step, so speed matters most
+CHOSEN = catalog.Chosen("anthropic-key")  # .now(): the model and the effort, as machine.env has them for this question
+CLOUD_MODEL = os.environ.get("RIGHTHAND_LLM_CLOUD_MODEL", "")  # what the front door calls it (llm/proxy.py): not a wish of anybody's
 # Thinking is always on for this model and counts toward max_tokens, and Righthand asks for limits sized for a small
 # local model (16-1500), so every request gets room on top of what was asked for.
 HEADROOM = 6000
 KEY_FILES = [Path.home() / ".config" / "righthand" / "anthropic-api-key"]
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+NO_FALLBACK: set[str] = set()   # models that have said so
 
 _client: anthropic.Anthropic | None = None
 
@@ -184,10 +189,10 @@ def to_claude(payload: dict) -> dict:
         asked = int(payload.get("max_tokens") or payload.get("max_completion_tokens") or 1500)
     except (TypeError, ValueError):
         asked = 1500
-    model = str(payload.get("model") or "")
-    kw: dict = {"model": model if model.startswith("claude-") else MODEL,
+    model, (chosen, effort) = str(payload.get("model") or ""), CHOSEN.now()
+    kw: dict = {"model": model if model.startswith("claude-") and model != CLOUD_MODEL else chosen,
                 "max_tokens": min(max(asked, 256) + HEADROOM, 32000), "messages": msgs,
-                "output_config": {"effort": EFFORT},
+                "output_config": {"effort": effort},
                 # the instructions and tools are the same from step to step: read once, reused for five minutes
                 "cache_control": {"type": "ephemeral"}}
     if system:
@@ -219,13 +224,10 @@ def _refusal_text(message) -> str:
 
 
 # What has been spent, so it can be shown: dollars per million tokens (input, cache write, cache read, output).
-PRICES = {"claude-opus-5-5": (4.0, 8.0, 0.20, 20.0), "claude-sonnet-5-5": (2.0, 4.0, 0.10, 10.0),
-          "claude-haiku-5-5": (0.10, 0.20, 0.01, 0.50), "claude-fable-5-2": (8.0, 16.0, 0.20, 40.0)}  # cache writes at the one-hour rate
-SPENT = {"usd": 0.0, "requests": 0, "since": time.time()}
-
+# The prices come with the list of models (catalog.py).
 
 def _cost(model: str, u) -> float:
-    p = next((v for k, v in PRICES.items() if model.startswith(k)), PRICES["claude-opus-5-5"])
+    p = catalog.price(model)
     read = getattr(u, "cache_read_input_tokens", 0) or 0
     wrote = getattr(u, "cache_creation_input_tokens", 0) or 0
     return ((u.input_tokens or 0) * p[0] + wrote * p[1] + read * p[2] + (u.output_tokens or 0) * p[3]) / 1e6
@@ -250,11 +252,22 @@ class Call:
         # A request the safety classifiers decline is re-run by the API on a fallback model inside the same call.
         # (Tool inputs are read from the finished message, not as they stream: they are a few words long, and read
         # that way the API has validated them, so eager input streaming is left off.)
-        if self.kw["model"].startswith("claude-haiku"):  # this model has no server-side fallback
-            self._cm = client().messages.stream(**self.kw)
-        else:
-            self._cm = client().beta.messages.stream(**self.kw, betas=[FALLBACK_BETA], fallbacks="default")
-        self.stream = self._cm.__enter__()
+        name = self.kw["model"]
+        while True:
+            if name.startswith("claude-haiku") or name in NO_FALLBACK:  # these have no server-side fallback
+                self._cm = client().messages.stream(**self.kw)
+            else:
+                self._cm = client().beta.messages.stream(**self.kw, betas=[FALLBACK_BETA], fallbacks="default")
+            try:
+                self.stream = self._cm.__enter__()
+                return
+            except anthropic.BadRequestError as e:  # which model takes what is not in the list of models: it is found out once
+                if "fallback" in str(e).lower() and name not in NO_FALLBACK and not name.startswith("claude-haiku"):
+                    NO_FALLBACK.add(name)
+                elif "effort" in str(e).lower() and "output_config" in self.kw:
+                    del self.kw["output_config"]
+                else:
+                    raise
 
     def close(self) -> None:
         self._cm.__exit__(None, None, None)
@@ -263,7 +276,7 @@ class Call:
         u = _usage(msg.usage)
         SPENT["usd"] += _cost(msg.model, msg.usage)
         SPENT["requests"] += 1
-        log(f"{msg.model} {self.kw['output_config']['effort']}: {round((time.time() - self.t0) * 1000)} ms"
+        log(f"{msg.model} {(self.kw.get('output_config') or {}).get('effort', '')}: {round((time.time() - self.t0) * 1000)} ms"
             + (f", first text {round(first * 1000)} ms" if first is not None else "")
             + f", read {u['prompt_tokens']} ({u['prompt_tokens_details']['cached_tokens']} cached), wrote {u['completion_tokens']}, {msg.stop_reason}"
             + f", ${_cost(msg.model, msg.usage):.4f} (${SPENT['usd']:.3f} since start)")
@@ -338,10 +351,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": {"message": "not allowed"}})
         path = self.path.split("?")[0]
         if path in ("/health", "/status"):
-            return self._json(200, {"status": "ok", "model": MODEL, "effort": EFFORT, "key": bool(api_key()),
+            return self._json(200, {"status": "ok", "model": CHOSEN.now()[0], "effort": CHOSEN.now()[1], "key": bool(api_key()),
                                     "spent_usd": round(SPENT["usd"], 4), "requests": SPENT["requests"], "since": int(SPENT["since"])})
         if path == "/v1/models":
-            return self._json(200, {"object": "list", "data": [{"id": MODEL, "object": "model", "owned_by": "anthropic"}]})
+            return self._json(200, {"object": "list", "data": [{"id": CHOSEN.now()[0], "object": "model", "owned_by": "anthropic"}]})
         self._json(404, {"error": {"message": "not found"}})
 
     def do_POST(self) -> None:
@@ -357,7 +370,15 @@ class Handler(BaseHTTPRequestHandler):
         if not api_key():
             return self._error(401, "no Anthropic key found (expected in ~/.config/righthand/anthropic-api-key)")
         try:
-            call = Call(payload)
+            while True:
+                used = CHOSEN.now()[0]
+                try:
+                    call = Call(payload)
+                    break
+                except (anthropic.NotFoundError, anthropic.PermissionDeniedError):
+                    if not CHOSEN.refused(used):  # the newest of its kind, and this key may not use it yet: the one before it
+                        raise
+                    log(f"{used} cannot be used with this key; {CHOSEN.now()[0]} is asked instead")
         except anthropic.AuthenticationError as e:
             return self._error(401, f"Claude did not accept the key: {e}")
         except anthropic.RateLimitError as e:
@@ -401,5 +422,6 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    log(f"listening on 127.0.0.1:{PORT}, model {MODEL}, effort {EFFORT}, key {'found' if api_key() else 'MISSING'}")
+    threading.Thread(target=catalog.keep_up, kwargs={"log": log}, daemon=True).start()
+    log(f"listening on 127.0.0.1:{PORT}, model {CHOSEN.now()[0]}, effort {CHOSEN.now()[1]}, key {'found' if api_key() else 'MISSING'}")
     Server(("127.0.0.1", PORT), Handler).serve_forever()

@@ -36,7 +36,7 @@ final class Job {
     /// Passes on everything it has said and says, on the main thread, until it has ended.
     func follow(heard: @escaping ([String: Any]) -> Void, ended: @escaping () -> Void) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            var at = 0, rest = Data(), quiet = 0
+            var at = 0, rest = Data(), quiet = 0, over = false
             func read() {
                 guard let h = try? FileHandle(forReadingFrom: said) else { return }
                 defer { try? h.close() }
@@ -46,12 +46,17 @@ final class Job {
                 while let nl = rest.firstIndex(of: 10) {
                     let one = rest.subdata(in: rest.startIndex..<nl)
                     rest.removeSubrange(rest.startIndex...nl)
-                    if let obj = try? JSONSerialization.jsonObject(with: one) as? [String: Any] { DispatchQueue.main.async { heard(obj) } }
+                    if let obj = try? JSONSerialization.jsonObject(with: one) as? [String: Any] {
+                        over = over || obj["done"] != nil || obj["error"] != nil
+                        DispatchQueue.main.async { heard(obj) }
+                    }
                 }
             }
-            while quiet < 2 {  // twice not running, so that its last words are in
-                usleep(500_000); read()
-                quiet = running ? 0 : quiet + 1
+            var looks = 0
+            while quiet < 2, !over {  // twice not running, so that its last words are in; or it has said how it ended
+                usleep(100_000); read()
+                looks += 1
+                if looks % 5 == 0 { quiet = running ? 0 : quiet + 1 }
             }
             read()
             _ = LoginAgent.launchctl(["bootout", target])

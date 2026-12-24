@@ -613,14 +613,26 @@ def prewarm(system: str, groups: list[str] | None = None, actions: bool = False,
     token generated here is kept (ACK) and run() puts it back as an assistant message after the observation:
     the question then extends this very prompt and only the question itself is new (first token in about
     0.2 s instead of 0.35 s)."""
-    if os.environ.get("RIGHTHAND_LLM_CLOUD_URL") or (screen and ASSISTANT_LLM_URL):
-        return 0  # nothing to warm on someone else's server, and every token there is paid for
     t0 = time.time()
+    cloud = bool(os.environ.get("RIGHTHAND_LLM_CLOUD_URL"))
+    paid = ASSISTANT_LLM_URL if screen else ""
+    if cloud and not paid:
+        return 0  # nothing to warm on someone else's server, and every token there is paid for
     system = system or system_prompt(device, screen)
     first = screen_message(observation) if observation else {"role": "user", "content": "."}
     avail = offered(groups, actions, only)
     if screen and not only and actions and "ui_step" in TOOLS:
         avail = [t for t in avail if t.name not in ISLAND_HIDDEN and t.group != "mcpfs"]  # as run() offers them (no service named yet)
+    if paid:
+        # Nothing is asked and nothing paid for: the adapter on this Mac has the tool started that will answer, with these
+        # instructions and tools. (It took about a second, and began only when he had asked.)
+        if re.match(r"http://(127\.0\.0\.1|localhost)[:/]", paid):
+            try:
+                body = json.dumps({"messages": [{"role": "system", "content": system}], "tools": [t.schema() for t in avail]}).encode()
+                urllib.request.urlopen(urllib.request.Request(paid.split("/v1/")[0] + "/warm", data=body, headers={"Content-Type": "application/json"}), timeout=5).close()
+            except OSError:
+                pass  # an adapter that knows nothing of it, or none
+        return round((time.time() - t0) * 1000)
     msg = chat([{"role": "system", "content": system}, first], [t.schema() for t in avail], max_tokens=1, temperature=0)
     ACK.clear()
     if observation and (msg.get("content") or "").strip() and not msg.get("tool_calls"):
