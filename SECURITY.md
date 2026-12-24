@@ -77,6 +77,9 @@ person's project: expect an answer within a week or so, not within hours.
   island shows each line as it is added, and Settings > You lists them all.
 - A lookup sends its question to a search engine. The model is told to name only public things, and long texts, e-mail
   addresses, long numbers and keys are refused, but a private name in a short question is not caught.
+- The list of paid models comes from Anthropic's public pages, read twice a day while the assistant runs on Claude or
+  ChatGPT and when Settings > Model is opened; nothing about you is sent. A name from there is used only if it has the
+  form of a model's name, since it goes into a command.
 - Check for Updates takes a new version from the address in `scripts/updates.json` only if it is signed with Righthand's
   release key (`scripts/release-signers`), and only forward. The server and the way there are not trusted; whoever holds that
   key is. A server can keep a newer version from a copy that has not heard of it; one that goes back to an older version is

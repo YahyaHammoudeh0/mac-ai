@@ -68,10 +68,15 @@ def api_key() -> str:
     return ""
 
 
+_client_key = ""
+
+
 def client() -> anthropic.Anthropic:
-    global _client
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=api_key(), max_retries=1, timeout=180.0)
+    """With the key as it is now: he may have typed in another one since."""
+    global _client, _client_key
+    key = api_key()
+    if _client is None or key != _client_key:
+        _client, _client_key = anthropic.Anthropic(api_key=key, max_retries=1, timeout=180.0), key
     return _client
 
 
@@ -225,6 +230,8 @@ def _refusal_text(message) -> str:
 
 # What has been spent, so it can be shown: dollars per million tokens (input, cache write, cache read, output).
 # The prices come with the list of models (catalog.py).
+SPENT = {"usd": 0.0, "requests": 0, "since": time.time()}
+
 
 def _cost(model: str, u) -> float:
     p = catalog.price(model)
@@ -375,8 +382,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     call = Call(payload)
                     break
-                except (anthropic.NotFoundError, anthropic.PermissionDeniedError):
-                    if not CHOSEN.refused(used):  # the newest of its kind, and this key may not use it yet: the one before it
+                except (anthropic.NotFoundError, anthropic.PermissionDeniedError) as e:
+                    # the newest of its kind, and this key may not use it yet: the one before it
+                    if "model" not in str(e).lower() or to_claude(payload)["model"] != used or not CHOSEN.refused(used):
                         raise
                     log(f"{used} cannot be used with this key; {CHOSEN.now()[0]} is asked instead")
         except anthropic.AuthenticationError as e:

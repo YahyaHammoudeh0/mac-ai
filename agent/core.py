@@ -31,6 +31,7 @@ USER_TOOLS_DIR = CONFIG_DIR / "tools"
 LLM_URL = os.environ.get("RIGHTHAND_LLM_URL", "http://127.0.0.1:8750/v1/chat/completions")
 # Ask Righthand (the island) may use another model than the rest (meeting notes, the copilot, other programs on this Mac
 # keep the local one): set to the adapter's address when a paid model is chosen for it (llm/claude_bridge.py, llm/plan_bridge.py).
+LLM_CLOUD_URL = os.environ.get("RIGHTHAND_LLM_CLOUD_URL", "").strip()  # instead of a model on this Mac, for everything
 ASSISTANT_LLM_URL = os.environ.get("RIGHTHAND_ASSISTANT_URL", "").strip()
 _run_state = threading.local()  # per request thread: which model address this run uses (a meeting's requests and
                                 # the island's can be in progress at the same moment and must not mix)
@@ -615,8 +616,8 @@ def prewarm(system: str, groups: list[str] | None = None, actions: bool = False,
     0.2 s instead of 0.35 s)."""
     t0 = time.time()
     cloud = bool(os.environ.get("RIGHTHAND_LLM_CLOUD_URL"))
-    paid = ASSISTANT_LLM_URL if screen else ""
-    if cloud and not paid:
+    paid = (ASSISTANT_LLM_URL or LLM_CLOUD_URL) if screen else ""
+    if cloud and not re.match(r"http://(127\.0\.0\.1|localhost)[:/]", paid):
         return 0  # nothing to warm on someone else's server, and every token there is paid for
     system = system or system_prompt(device, screen)
     first = screen_message(observation) if observation else {"role": "user", "content": "."}
@@ -629,7 +630,7 @@ def prewarm(system: str, groups: list[str] | None = None, actions: bool = False,
         if re.match(r"http://(127\.0\.0\.1|localhost)[:/]", paid):
             try:
                 body = json.dumps({"messages": [{"role": "system", "content": system}], "tools": [t.schema() for t in avail]}).encode()
-                urllib.request.urlopen(urllib.request.Request(paid.split("/v1/")[0] + "/warm", data=body, headers={"Content-Type": "application/json"}), timeout=5).close()
+                urllib.request.urlopen(urllib.request.Request(paid.split("/v1")[0] + "/warm", data=body, headers={"Content-Type": "application/json"}), timeout=5).close()
             except OSError:
                 pass  # an adapter that knows nothing of it, or none
         return round((time.time() - t0) * 1000)

@@ -619,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
                 def warm(seen: str | None = None) -> int:
                     return core.prewarm(str(body.get("system") or ""), body.get("groups"), bool(body.get("actions")), body.get("tools"),
                                         screen=bool(body.get("screen")), device=self._device(), observation=seen)
-                paid = bool(body.get("screen") and core.ASSISTANT_LLM_URL)  # a paid model is not shown the screen ahead of the question
+                paid = bool(body.get("screen") and (core.ASSISTANT_LLM_URL or core.LLM_CLOUD_URL))  # a paid model is not shown the screen ahead of the question
                 ms = warm() if paid else 0
                 seen = look(max_age=0) if body.get("look") else None
                 return self._json(200, {"ms": ms if paid else warm(seen)})

@@ -469,8 +469,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         before.start(self)
         // Esc, anywhere: once stops whatever the assistant is doing; when it is doing nothing, it closes the island.
         NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            guard let self, e.keyCode == 53, self.island.assistantOpen,
-                  e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { return }  // not the agent's own Esc
+            guard e.cgEvent?.getIntegerValueField(.eventSourceUserData) != SYNTH_TAG else { self?.hands.keyPassed(); return }  // also not the agent's own Esc
+            guard let self, e.keyCode == 53, self.island.assistantOpen else { return }
             if self.assistant.busy { self.assistant.stop(); log("assistant stopped by Esc") } else { self.island.closeAssistant() }
         }
 

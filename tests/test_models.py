@@ -55,6 +55,7 @@ import plan_bridge as bridge  # noqa: E402
 import service  # noqa: E402
 
 LOG = []
+POPEN = bridge.subprocess.Popen
 bridge.log = LOG.append
 core.log = LOG.append
 spec = importlib.util.spec_from_file_location("model_script", REPO / "scripts" / "model.py")
@@ -133,6 +134,16 @@ class Models(unittest.TestCase):
         self.look(page="<html>another format</html>", prices="")
         self.assertEqual(catalog.known()["claude"][0]["id"], "claude-opus-6-1")
 
+    def test_claude_code_alone_takes_nothing_away(self):
+        """Without a network it still answers, and names what was the newest when it was made."""
+        self.look()
+        at = catalog.known()["at"]
+        got = self.look(page=None, prices=None, claude=str(CLAUDE))
+        self.assertEqual(got["claude"][0]["id"], "claude-opus-6-1")
+        self.assertIn("claude-opus-5-5", [m["id"] for m in got["claude"]])
+        self.assertEqual(got["at"], at, "looked again soon")
+        self.assertEqual(self.look()["claude"][0]["price"], [3.0, 6.0, 0.15, 15.0])
+
     def test_not_asked_all_the_time(self):
         self.look()
         self.assertEqual(self.look(page="", older_than=600)["claude"][0]["id"], "claude-opus-6-1")
@@ -175,6 +186,9 @@ class Models(unittest.TestCase):
         self.assertEqual(c.now()[0], "claude-opus-5-10")
         choose("claude-opus-6-1")
         self.assertFalse(c.refused("claude-opus-6-1"), "he chose exactly this one, and is told")
+        choose("fable")
+        self.assertFalse(c.refused("claude-fable-5-2"), "there is no other of its kind")
+        self.assertEqual(c.now()[0], "claude-fable-5-2", "never another kind: it may cost forty times as much")
 
     def test_another_way_is_not_for_this_adapter(self):
         choose("claude-opus-5-9")
@@ -268,6 +282,24 @@ class Asking(unittest.TestCase):
         self.assertEqual(set(self.started()), {"claude-opus-5-6", "claude-opus-5-5"})
         self.assertTrue(any("cannot be used here" in x for x in LOG))
 
+    def test_how_claude_code_says_no(self):
+        for said in ("There's an issue with the selected model (claude-opus-9). It may not exist or you may not have access to it.",
+                     "Claude Code 2.1.332 does not support this model; version 2.2.0 or newer is required", "Claude Opus is not available with the Claude Pro plan."):
+            self.assertTrue(bridge.NO_SUCH_MODEL.search(said), said)
+        for said in ("You've hit your limit. It resets at 3pm.", "API Error: 529 Overloaded", "Not logged in"):
+            self.assertFalse(bridge.NO_SUCH_MODEL.search(said), said)
+
+    def test_a_codex_that_does_not_start_well_does_not_stay(self):
+        codex = HOME / "codex"
+        codex.write_text(f"#!{sys.executable}\nimport json, sys\nfor line in sys.stdin:\n    d = json.loads(line)\n"
+                         "    if 'id' in d: print(json.dumps({'id': d['id'], 'error': {'message': 'no'}}), flush=True)\n")
+        codex.chmod(0o755)
+        procs = []
+        with mock.patch.object(bridge, "BIN", str(codex)), mock.patch.object(bridge.subprocess, "Popen", lambda *a, **k: procs.append(POPEN(*a, **k)) or procs[-1]):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.CodexServer()
+        self.assertIsNotNone(procs[0].wait(5))
+
     def test_exactly_one_is_refused(self):
         choose("claude-opus-5-6")
         REFUSES.write_text("claude-opus-5-6")
@@ -315,7 +347,7 @@ class Asking(unittest.TestCase):
 
     def test_what_it_says_of_itself(self):
         choose("opus")
-        bridge.FIRST[:] = [("claude-opus-5-5", 3000)] * 5 + [("claude-opus-5-6", ms) for ms in (700, 900, 800)]
+        bridge.FIRST[:] = [("claude-opus-5-5", 3000)] * 5 + [("claude-opus-5-6", 5000)] * 20 + [("claude-opus-5-6", ms) for ms in (700, 900, 800) * 4]
         c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=5)
         c.request("GET", "/health")
         h = json.loads(c.getresponse().read())
@@ -364,6 +396,54 @@ class WithAKey(unittest.TestCase):
             self.assertEqual(self.b.to_claude({"messages": [], "model": "claude-haiku-5-5"})["model"], "claude-haiku-5-5", "asked for by name")
         self.assertAlmostEqual(self.b._cost("claude-opus-5-6", mock.Mock(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_input_tokens=0, cache_creation_input_tokens=0)), 24.0)
 
+    def test_an_answer_to_its_end(self):
+        """Through its own address, with what it costs: this was broken once without a test saying so."""
+        text = mock.Mock(type="text", text="four")
+        usage = mock.Mock(input_tokens=1_000_000, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        msg = mock.Mock(content=[text], model="claude-opus-5-6", stop_reason="end_turn", usage=usage)
+        text.text = "four"
+
+        class Stream:
+            text_stream = ["fo", "ur"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def get_final_message(self):
+                return msg
+        ENV.write_text('RIGHTHAND_ASSISTANT_VIA="anthropic-key"\nRIGHTHAND_ASSISTANT_MODEL="opus"\n')
+        catalog.KEY_FILE.write_text("sk-ant-test\n")
+        srv = self.b.Server(("127.0.0.1", 0), self.b.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        fake = mock.Mock()
+        fake.beta.messages.stream = lambda **kw: Stream()
+
+        def ask(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+            c.request(method, path, json.dumps(body) if body else None)
+            r = c.getresponse()
+            return r.status, r.read().decode()
+        said = {"messages": [{"role": "user", "content": "2+2"}]}
+        with mock.patch.object(self.b, "client", lambda: fake):
+            self.assertEqual(json.loads(ask("POST", "/v1/chat/completions", said)[1])["choices"][0]["message"]["content"], "four")
+            stream = ask("POST", "/v1/chat/completions", {**said, "stream": True})[1]
+        self.assertTrue(stream.rstrip().endswith("data: [DONE]"), stream[-200:])
+        h = json.loads(ask("GET", "/health")[1])
+        self.assertEqual((h["model"], h["requests"], h["spent_usd"]), ("claude-opus-5-6", 2, 8.0))
+
+    def test_another_key(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+            keys = []
+            for key in ("sk-ant-one", "sk-ant-one", "sk-ant-two"):
+                catalog.KEY_FILE.write_text(key + "\n")
+                keys.append(self.b.client().api_key)
+        self.assertEqual(keys, ["sk-ant-one", "sk-ant-one", "sk-ant-two"])
+
     def test_what_a_model_does_not_take(self):
         ENV.write_text('RIGHTHAND_ASSISTANT_VIA="anthropic-key"\nRIGHTHAND_ASSISTANT_MODEL="claude-opus-5"\n')
         self.b.NO_FALLBACK.clear()
@@ -408,6 +488,15 @@ class Choosing(unittest.TestCase):
         self.assertIn('RIGHTHAND_ASSISTANT_MODEL="sonnet"', ENV.read_text())
         self.assertTrue(ENV.read_text().startswith("# his\n"))
 
+    def test_a_restart_that_fails_goes_back(self):
+        choose("claude-opus-5-5", RIGHTHAND_ASSISTANT_URL=self.PAID["RIGHTHAND_ASSISTANT_URL"], RIGHTHAND_CLAUDE_CODE_BIN=str(CLAUDE), RIGHTHAND_CODEX_BIN=str(CLAUDE))
+        before, said = ENV.read_text(), []
+        with mock.patch.object(script, "emit", lambda **k: said.append(k)), mock.patch.object(script, "recording", return_value=False), \
+                mock.patch.object(script, "start_again", side_effect=OSError("full")):
+            self.assertEqual(script.apply("keep", "codex", ""), 1)
+        self.assertEqual(ENV.read_text(), before)
+        self.assertIn("The settings are as they were before", said[-1]["error"])
+
     def test_settings_has_it_at_once(self):
         asked = []
         with mock.patch.object(service, "script", lambda *a, **k: (asked.append(a) or 200, {"claude": "opus", "n": len(asked)})), \
@@ -441,6 +530,12 @@ class Choosing(unittest.TestCase):
             core.run("What is this?", actions=True, screen=True, on_event=lambda e: None)
         self.assertEqual(seen["url"], "http://127.0.0.1:8757/warm")
         self.assertEqual(seen["body"], {"messages": [{"role": "system", "content": seen["system"]}], "tools": seen["tools"]})
+        seen.clear()
+        for url, told in (("http://127.0.0.1:8757/v1", "http://127.0.0.1:8757/warm"), ("https://ollama.example/v1", None)):  # no model on this Mac
+            with mock.patch.dict(os.environ, {"RIGHTHAND_LLM_CLOUD_URL": url}), mock.patch.object(core, "LLM_CLOUD_URL", url), mock.patch.object(core, "ASSISTANT_LLM_URL", ""), \
+                    mock.patch.object(core.urllib.request, "urlopen", post):
+                core.prewarm("", actions=True, screen=True)
+            self.assertEqual(seen.pop("url", None), told)
 
 
 if __name__ == "__main__":

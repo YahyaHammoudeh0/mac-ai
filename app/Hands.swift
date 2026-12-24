@@ -692,6 +692,22 @@ final class Hands {
         var welcome: Bool { (guest.isEmpty || Guests.isWelcome(guest)) && (run.isEmpty || AssistantModel.isCurrent(run)) }
     }
 
+    // Letters can be sent faster than macOS passes them on. Then they wait in line, thousands of them, and his Esc waits
+    // behind them: in a long text it was heard four seconds late, and all that was in the line was typed. So only a few are
+    // ever under way. (The app's own key monitor sees them go by, in the order in which it sees his.)
+    private let passLock = NSLock()
+    private var sent = 0, passed = 0, unseen = false
+    /// One of Righthand's own keys has gone by.
+    func keyPassed() { passLock.withLock { passed += 1 } }
+    private func letThemPass(most: Int = 12) {
+        if unseen { usleep(1500); return }
+        let until = Date().addingTimeInterval(0.4)
+        while passLock.withLock({ sent - passed }) > most {
+            if Date() > until { unseen = true; return }  // nobody sees them here (a password field, Righthand's own window)
+            usleep(1000)
+        }
+    }
+
     /// Once he has pressed Esc, not one more letter of it.
     private func stillWelcome(_ who: Who) throws {
         if !who.welcome { throw HandsError(code: 409, message: "the person at the Mac stopped this") }
@@ -781,9 +797,13 @@ final class Hands {
                 upEvent?.setIntegerValueField(.mouseEventClickState, value: 1); upEvent?.flags = flags
                 post(upEvent)
             case "type":
+                passLock.withLock { sent = 0; passed = 0 }
+                unseen = false
                 for ch in a["text"] as? String ?? "" {
+                    letThemPass()
                     try stillWelcome(who)
                     try yieldToUser()  // or its letters land where he has just clicked
+                    passLock.withLock { sent += 1 }
                     if ch == "\n" { key(36, []) } else {
                         let u = Array(String(ch).utf16)
                         for d in [true, false] {

@@ -43,6 +43,7 @@ final class ModelChoice: ObservableObject {
     @Published var canStop = false
     @Published var error = ""
     private var loading = false
+    private var picks = 0             // how often another model was picked: an answer asked for before that does not know of it
     private var finished = false      // it said it was done
     var onApplied: () -> Void = {}
 
@@ -89,7 +90,7 @@ final class ModelChoice: ObservableObject {
               FileManager.default.createFile(atPath: new.path, contents: Data(settingLine(text, "RIGHTHAND_ASSISTANT_MODEL", value).utf8), attributes: [.posixPermissions: 0o600]),
               rename(new.path, file.path) == 0 else { return }  // it stays "not applied yet", with its button
         if usesClaude { nowClaude = claudeModel } else { nowCodex = codexModel }
-        error = ""
+        picks += 1; error = ""
         let name = usesClaude ? (claudeModels.first { $0.id == claudeModel } ?? kinds.first { $0.kind == claudeModel })?.name ?? claudeModel
                               : codexModels.first { codexModel == "usual" ? $0.usual : $0.id == codexModel }?.name ?? "the plan's own model"
         switched = "\(name), from your next question on"
@@ -162,6 +163,7 @@ final class ModelChoice: ObservableObject {
     /// First what is known already, which is there at once; then, with look, whether there are new models and whether the
     /// tools are still signed in.
     private func ask(look: Bool, tries: Int) {
+        let picksThen = picks
         var req = URLRequest(url: URL(string: AGENT.absoluteString + "/model" + (look ? "?look=1" : ""))!)
         req.timeoutInterval = 40
         URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
@@ -170,7 +172,7 @@ final class ModelChoice: ObservableObject {
                 guard let self else { return }
                 self.loading = false
                 if let got, got["local"] != nil {
-                    self.take(got)
+                    self.take(got, late: picksThen != self.picks)
                     if !look { self.ask(look: true, tries: 1) }
                 } else if look { return }  // what is shown stays
                 else if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.load(tries: tries - 1) } }
@@ -179,12 +181,12 @@ final class ModelChoice: ObservableObject {
         }.resume()
     }
 
-    private func take(_ s: [String: Any]) {
+    private func take(_ s: [String: Any], late: Bool = false) {
         nowLocal = s["local"] as? String ?? ""
         nowAssistant = s["assistant"] as? String ?? ""
-        nowClaude = s["claude"] as? String ?? ""
+        if !late { nowClaude = s["claude"] as? String ?? "" }
         let codexNow = s["codex"] as? String ?? ""
-        nowCodex = codexNow.isEmpty ? "usual" : codexNow
+        if !late { nowCodex = codexNow.isEmpty ? "usual" : codexNow }
         claudeModels = (s["claude_models"] as? [[String: Any]] ?? []).compactMap { m in (m["id"] as? String).map { Paid(id: $0, name: m["name"] as? String ?? $0, kind: m["kind"] as? String ?? "") } }
         codexModels = (s["codex_models"] as? [[String: Any]] ?? []).compactMap { m in (m["id"] as? String).map { Paid(id: $0, name: m["name"] as? String ?? $0, usual: m["usual"] as? Bool ?? false) } }
         localName = s["local_name"] as? String ?? ""

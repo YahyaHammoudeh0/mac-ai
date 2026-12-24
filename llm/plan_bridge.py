@@ -105,7 +105,8 @@ class BridgeError(Exception):
 
 
 # what Claude Code says of a model that does not exist, that it is too old to know, or that the plan does not include
-NO_SUCH_MODEL = re.compile(r"issue with the selected model|model .{0,60}(not (exist|found|available|supported)|no access)|not have access to (it|the model)", re.I)
+NO_SUCH_MODEL = re.compile(r"issue with the selected model|model .{0,60}(not (exist|found|available|supported)|no access)|not have access to (it|the model)"
+                           r"|does not support this model|is not available with the .{0,40}plan", re.I)
 
 
 def child_env() -> dict:
@@ -430,11 +431,18 @@ class CodexServer:
         self.stderr: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_err, daemon=True).start()
-        self.rpc("initialize", {"clientInfo": {"name": "righthand", "title": "Righthand", "version": "1"},
-                                "capabilities": {"experimentalApi": True}})  # tools declared by the client are behind this
-        self.tell({"method": "initialized"})
+        try:
+            self.rpc("initialize", {"clientInfo": {"name": "righthand", "title": "Righthand", "version": "1"},
+                                    "capabilities": {"experimentalApi": True}})  # tools declared by the client are behind this
+            self.tell({"method": "initialized"})
+        except BridgeError:
+            self.proc.kill()
+            raise
         # the model a ChatGPT plan offers by default (the one in his config.toml may be for an API key)
-        models = self.rpc("model/list", {}).get("data") or []
+        try:
+            models = self.rpc("model/list", {}, timeout=15).get("data") or []
+        except BridgeError:
+            models = []  # then Codex takes the one it is set to
         self.usual = next((m.get("id") or m.get("model") for m in models if m.get("isDefault")), "") or ""
         STATS["started"] += 1
 
@@ -760,7 +768,7 @@ def model_name() -> str:
 def first_ms() -> int:
     """How long the first word of an answer takes with the model in use: the middle one of the last ten."""
     name = model_name()
-    last = sorted(ms for m, ms in FIRST[-60:] if m == name)[-10:] if FIRST else []
+    last = sorted([ms for m, ms in FIRST if m == name][-10:])
     return last[len(last) // 2] if last else 0
 
 
@@ -935,7 +943,7 @@ class Handler(BaseHTTPRequestHandler):
             system, _, tools = split(payload)
             LAST.update(system=system, tools=tools)
             _behind(get_ready, system, tools)
-            login()
+            _behind(login)
             return self._json(200, {"ok": True})
         if path != "/v1/chat/completions":
             return self._json(404, {"error": {"message": "only /v1/chat/completions is served here"}})

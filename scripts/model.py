@@ -417,7 +417,10 @@ def apply(local: str, assistant: str, claude: str, codex: str = "") -> int:
     else:
         emit(step="Starting the assistant again", cancel=False)
         code, tail, restarted = 0, [], True
-        start_again(which)
+        try:
+            start_again(which)
+        except (OSError, subprocess.SubprocessError) as e:
+            code, tail = 1, [f"the services could not be started again ({type(e).__name__})"]
     down: list = []
     if code == 0:
         emit(step="Waiting for the services to answer", cancel=False)
@@ -428,7 +431,10 @@ def apply(local: str, assistant: str, claude: str, codex: str = "") -> int:
     shutil.copy2(BACKUP, ENV_FILE)  # back to what worked
     if restarted:
         emit(step="Going back to the settings from before", cancel=False)
-        install() if which is None else start_again(which)
+        try:
+            install() if which is None else start_again(which)
+        except (OSError, subprocess.SubprocessError):
+            tail.append("nor with the settings from before: run ./install.sh")
     if down:
         why = f"With the new choice {' and '.join(down)} did not start (see ~/Library/Logs/righthand)."
     elif code in (-signal.SIGTERM, 143):

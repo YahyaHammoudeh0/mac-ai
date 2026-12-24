@@ -210,7 +210,10 @@ def look(claude: str = "", codex: str = "", env: dict | None = None, older_than:
         said = [m for m in said if (model(m["id"]) or {}).get("kind") not in VERIFIED_ONLY or m["id"] in allowed]
         if not _together(said) and not got.get("codex"):
             return before  # nobody answered
-        out = {"at": time.time(), "claude": _together(said) or before["claude"], "codex": got.get("codex") or before["codex"]}
+        # Claude Code answers without a network too, and its own list lags behind: alone it takes nothing away, and it is
+        # looked again soon.
+        whole = bool(got.get("page") or got.get("key"))
+        out = {"at": time.time() if whole else before["at"], "claude": _together(said if whole else [*before["claude"], *said]), "codex": got.get("codex") or before["codex"]}
         prices = {**{(m["kind"], tuple(m["version"])): m["price"] for m in [*built_in()["claude"], *before["claude"]] if m.get("price")}, **(got.get("prices") or {})}
         for m in out["claude"]:
             if prices.get((m["kind"], tuple(m["version"]))):
@@ -297,11 +300,16 @@ class Chosen:
         return KNOWN[0][0], effort
 
     def refused(self, mid: str) -> bool:
-        """This model cannot be used here. True: he follows the newest of its kind, and the one before it is taken for now."""
+        """This model cannot be used here. True: he follows the newest of its kind, and the one before it is taken for now.
+        Another kind never is: it may cost forty times as much."""
         if model(self.model) or self.via == "codex":
             return False   # exactly this one was chosen: he is told
         self.not_there[mid] = time.time()
-        return self.now()[0] != mid
+        now = self.now()[0]
+        if now != mid and (model(now) or {}).get("kind") == (model(mid) or {}).get("kind"):
+            return True
+        self.not_there.clear()   # there is none left of this kind, so it is not the model: he is told, and it is tried again
+        return False
 
 
 def keep_up(claude: str = "", codex: str = "", env: dict | None = None, every: float = 12 * 3600, log=lambda m: None) -> None:
