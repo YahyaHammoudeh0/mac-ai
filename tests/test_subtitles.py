@@ -5,9 +5,11 @@ packages, nothing outside a temporary folder.
 
     python3 tests/test_subtitles.py
 """
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -21,6 +23,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_")]:
     del os.environ[k]
 os.environ.update(HOME=str(HOME), RIGHTHAND_MEETINGS_DIR=str(HOME / "Meetings"))

@@ -4,10 +4,12 @@ notes and the route for a laptop use them. No models, no window, nothing outside
 
     python3 tests/test_onscreen.py
 """
+import atexit
 import importlib.util
 import json
 import os
 import random
+import shutil
 import sys
 import tempfile
 import threading
@@ -20,6 +22,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_")]:
     del os.environ[k]
 (HOME / "whisper").mkdir()
@@ -91,13 +94,13 @@ class Lines(unittest.TestCase):
         self.assertEqual(onscreen.line({"at": 1, "speaking": "Tom", "here": None}), {"at": 1.0, "speaking": [], "here": [], "blind": False, "guess": False, "others": False, "nameless": False})
 
     def test_a_window_in_which_nobody_was_named_counts_as_none(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(tempfile.mkdtemp(dir=str(HOME)))
         for e in ({"at": 0, "speaking": []}, {"at": 3, "speaking": ["?"]}, {"at": 9, "blind": True}):
             self.assertTrue(onscreen.add(d, e))
         self.assertEqual(onscreen.read(d), [])
 
     def test_a_broken_file(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(tempfile.mkdtemp(dir=str(HOME)))
         self.assertEqual(onscreen.read(d), [])
         (d / onscreen.FILE).write_bytes(b'{"at": 2, "speaking": ["Tom Berg"]}\nnot json\n\xff\xfe\n{"at": 1, "speaking": []}\n{"at": 3, "spea')
         self.assertEqual([e["at"] for e in onscreen.read(d)], [1.0, 2.0])
@@ -237,7 +240,7 @@ class Service(unittest.TestCase):
         cls.s.log = lambda m: None
 
     def test_captions(self):
-        d = Path(tempfile.mkdtemp())
+        d = Path(tempfile.mkdtemp(dir=str(HOME)))
         now = onscreen.Now(d, "Ingrid")
         self.assertEqual(now.who(0, 2), "")
         for x in ({"at": 0, "speaking": ["Tom Berg"], "here": ["Tom Berg", "Priya Nair"]}, {"at": 4, "speaking": ["Priya Nair"]}, {"at": 9, "speaking": []}):

@@ -4,6 +4,7 @@ that get edited, who may talk to the services. No model, no network, nothing out
 
     python3 tests/test_righthand.py
 """
+import atexit
 import importlib.util
 import json
 import os
@@ -21,6 +22,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 os.environ.update(HOME=str(HOME), RIGHTHAND_MEETINGS_DIR=str(HOME / "Meetings"))
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_") and k != "RIGHTHAND_MEETINGS_DIR"]:
     del os.environ[k]

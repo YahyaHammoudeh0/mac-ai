@@ -5,6 +5,7 @@ was said may be missing, come twice or be written up halfway. The service as it 
 
     .venv/bin/python tests/test_restart.py
 """
+import atexit
 import http.client
 import importlib.util
 import json
@@ -20,6 +21,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_")]:
     del os.environ[k]
 os.environ.update(HOME=str(HOME), RIGHTHAND_MEETINGS_DIR=str(HOME / "Meetings"), RIGHTHAND_SPEECH_WORKER="off", HF_HUB_OFFLINE="1")

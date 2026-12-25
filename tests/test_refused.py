@@ -5,11 +5,13 @@ keep. No model, no network, nothing outside a temporary folder.
 
     python3 tests/test_refused.py
 """
+import atexit
 import http.client
 import importlib.util
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -22,6 +24,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 os.environ["HOME"] = str(HOME)
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_")]:
     del os.environ[k]

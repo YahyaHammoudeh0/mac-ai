@@ -5,10 +5,12 @@ scipy, and are skipped where a Python has neither.
 
     .venv/bin/python tests/test_speakers.py
 """
+import atexit
 import importlib.util
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="righthand-test-"))
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 for k in [k for k in os.environ if k.startswith("RIGHTHAND_")]:
     del os.environ[k]
 (HOME / "whisper").mkdir()
