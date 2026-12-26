@@ -265,6 +265,11 @@ list names it should spell right.
   asks for your yes. That check goes by the words on the button, the key, and the app in front, so it can miss
   one (a Send button with only an icon, for instance). "Ask before acting" in Settings makes it ask before every
   step. From the command line or the phone page it cannot ask, so there such steps are refused.
+- A step is also judged by what it lands on: the button that Return would press, and the dialog that "Continue" would answer
+  ("You will be charged $49").
+- Password apps (1Password, Bitwarden, Apple's Passwords and others) and their vaults in a browser are never read or
+  photographed. The small window of a password extension in a browser is not recognised.
+- What it types is not written to its log, only how long it was.
 - It is built not to answer macOS permission or password dialogs: it reads them to you and waits.
 - Its services listen only on your Mac and refuse requests that come from a web page. The one that moves the
   mouse and types also needs a secret only your account can read.
@@ -281,6 +286,12 @@ list names it should spell right.
 
 ## What to expect
 
+- **Three ways to be faster** (Settings > Ask Righthand > Speed, each with its own switch). Plain commands ("scroll down",
+  "next tab", "open Safari") are done without asking a model. Where Ask Righthand runs on Claude or another service, short
+  orders ("click Reply") go to the model on your Mac first, and the other one takes over where it gets stuck. And a spoken
+  question is begun in the pause before you let go of the key; nothing is done until the key is up. Spoken, measured on an
+  M3 Max from letting go of the key: "scroll down" 1.1 s before and 0.05 to 0.3 s now, "open Calculator" 1.4 and 0.1 to
+  0.3 s, opening a folder 1.4 to 1.6 and 0.25 to 0.4 s. Questions that need thought take as long as the model does.
 - **Speed**: with the 35B model on an M3 Max, a simple request ("go to Documents") finishes in about half a
   second, and a step that has to look at the result of the previous one takes about half a second more. That is
   roughly half the speed reported for Skydive.
