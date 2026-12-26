@@ -6,6 +6,7 @@ taken for one, which orders the model on this Mac gets first, and when the other
 """
 import atexit
 import importlib.util
+import itertools
 import json
 import os
 import shutil
@@ -271,12 +272,53 @@ class TakingOver(unittest.TestCase):
                                   ("search for lamps", "type chairs", False), ("click Reply", "click Reply", True), ("press the thing", "type ", False),
                                   ("click the second one", "type e", False), ("click the second one", "type second", True), ("type hello", "type hello\\n", False),
                                   ("type hello and press enter", "type hello\\n", True), ("search for lamps", "type lamps\\n", True), ("click Reply", "click @500,300", False),
-                                  ("go to Documents", "drag @1,2 to @3,4", False)):
+                                  ("go to Documents", "drag @1,2 to @3,4", False), ("open the Beta folder", "key cmd+1", False), ("make a new note", "key cmd+n", True),
+                                  ("search for lamps", "key return", True), ("go to Documents", "key cmd+q", False)):
                 self.assertEqual(not quick.strays(said, "ui", {"do": [do]}), may, (said, do))
             for tool in ("skill_mail_draft", "mac_run_shortcut", "storage_trash", "mcpfs_run", "routine_add", "skill_calendar_add"):
                 self.assertTrue(quick.strays("click Reply", tool, {}), tool)
             for tool in ("reminder_add", "remember", "skill_system_dark_mode"):
                 self.assertFalse(quick.strays("turn on dark mode", tool, {}), tool)
+
+    def going(self, prompt, steps, windows):
+        """Orders to go somewhere: what the window says after each step decides."""
+        seen = itertools.chain(windows, itertools.repeat(windows[-1]))
+
+        def call(name, args, limit=0):
+            return json.dumps({"now": next(seen), "bundle": FINDER}) if name == "gui_now" else ""
+
+        def run(p, on_event, confirm, **kw):
+            for s in steps:
+                on_event({"tool": "ui", "args": {"do": [s]}})
+                confirm("ui", {"do": [s]})
+                on_event({"result": {"tool": "ui", "ok": True, "error": ""}})
+            return out("Went there and back.", *["ok"] * len(steps))
+        with mock.patch.object(core, "run", run), mock.patch.object(core, "call_tool", call), mock.patch.dict(core.TOOLS, {"gui_now": object()}), \
+                mock.patch.object(quick, "CHANGES_S", 0.05):
+            return quick.first(prompt, lambda e: None, lambda n, a: True, {})
+
+    HOME, ALPHA = 'In front: Finder, window "Home".', 'In front: Finder, window "Alpha".'
+
+    def test_there_when_the_window_says_so(self):
+        done, _ = self.going("open the Alpha folder", ["doubleclick Alpha", "click Something else"], [self.HOME, self.ALPHA])
+        self.assertEqual((done["answer"], len(done["steps"])), ("Opened Alpha.", 1), "and nothing after that")
+
+    def test_the_keyboard_may_move_before_the_window(self):
+        done, _ = self.going("open Alpha", ["doubleclick Alpha"], [self.HOME, self.HOME + ' The focused textfield contains exactly: "x"', self.ALPHA])
+        self.assertEqual(done["answer"], "Opened Alpha.")
+
+    def test_a_click_that_changed_nothing_is_not_having_been_there(self):
+        done, begun = self.going("go to Alpha and then go back", ["click Alpha", "click Back"], [self.HOME, self.HOME])
+        self.assertIsNone(done)
+        self.assertIn("click Alpha: did not work", quick.so_far(begun))
+        done, _ = self.going("go to Alpha and then go back", ["doubleclick Alpha", "click Back"], [self.HOME, self.ALPHA, self.HOME])
+        self.assertEqual(done["answer"], "Went there and back.")
+
+    def test_where_to(self):
+        for said, goal in (("Open the Beta folder.", "Beta"), ("go to Documents", "Documents"), ("switch to dark mode settings", "dark mode"), ("go to Alpha and then go back", ""),
+                           ("open the note about Rome", ""), ("open the last one", ""), ("click Beta", ""), ("open a new window", "")):
+            self.assertEqual(quick.where_to(said), goal, said)
+        self.assertNotIn("secret", quick.words_of('In front: Notes, window "All". The focused textarea contains exactly: "secret"'))
 
     def test_it_stops_at_the_first_thing_that_does_not_work(self):
         ran = []

@@ -236,6 +236,37 @@ class Leash(core.Stopped):
     """The small model was about to do something nobody asked for."""
 
 
+class Reached(core.Stopped):
+    """What he asked for is in front: nothing more to do, and no need to ask a model whether it is."""
+
+
+_GOES = re.compile(r"^(?:open|go (?:to|into)|switch to|bring up)\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:folder|app|application|window|section|settings|pane|tab|view))?$", re.I)
+CHANGES_S = 0.6  # within this a window shows that a step did something
+
+
+def where_to(prompt: str) -> str:
+    """The one place he wants to be ("Beta" of "open the Beta folder"), or "" if it is not as plain as that."""
+    m = _GOES.match(plain(prompt))
+    return m[1] if m and not re.search(r"\b(?:and|then|in|on|from|with|of|about|next|first|second|last|new)\b|,", m[1], re.I) else ""
+
+
+def words_of(now: str) -> set[str]:
+    """The app and the window in front, of the line the app gives (not what is written in a field there)."""
+    return set(re.findall(r"\w+", now.split(". The focused")[0].removeprefix("In front:").lower()))
+
+
+def look_now(since: str = "", wait: float = 0) -> dict:
+    try:
+        return json.loads(core.call_tool("gui_now", {"since": since, "wait": wait}) or "{}") if "gui_now" in core.TOOLS else {}
+    except ValueError:
+        return {}
+
+
+# Keys it may press without being told to. (Asked to open a folder it once changed how the folder is shown as well.)
+KEYS = {"return", "enter", "escape", "tab", "up", "down", "left", "right", "pageup", "pagedown", "space", "cmd+n", "cmd+t", "cmd+f", "cmd+l", "cmd+o", "cmd+[", "cmd+]",
+        "cmd+up", "cmd+down"}
+
+
 def strays(prompt: str, name: str, args: dict) -> str:
     """Why the model on this Mac may not do this, or "". Asked to click a Send button that was not there, it opened a reply,
     typed "Yes" and pressed the keys that send it (2026-12-26, on a made-up screen). So: it types only what he said, and what
@@ -253,6 +284,8 @@ def strays(prompt: str, name: str, args: dict) -> str:
                 return "it would press Return, which nobody asked for"
         elif re.search(r"@\s*\d", step):
             return "it would click at a place it has not seen"
+        elif re.match(r"(?:key|press|hotkey)\b", step, re.I) and not {k.replace("command", "cmd") for k in step.lower().split()[1:]} <= KEYS:
+            return "it would press a key nobody asked for"
         elif why := core.call_tool("gui_risky", {"step": step}) if "gui_risky" in core.TOOLS else "":
             rest = re.findall(r"\w+", step.partition(" ")[2].lower())
             if not rest or not set(rest) <= set(said.split()):
@@ -284,6 +317,30 @@ def so_far(out: dict | None) -> str:
 def first(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, dict], bool], kw: dict) -> tuple[dict | None, dict | None]:
     """(the answer, None) from the model on this Mac, or (None, how far it got) where the other one has to take over."""
     t0, did, waited, no = time.time(), [], [0.0], []
+    goal = where_to(prompt)
+    goes = bool(re.match(r"(?:open|go|switch)\b", plain(prompt), re.I))
+    at = look_now() if goes else {}
+
+    def moved_on() -> None:
+        """After a click that was to lead somewhere: did it? The window says so, not the model. (It selected a folder, went
+        back, and reported having been in it.) Pages in a browser take their time, and are looked at anyway."""
+        step = str((did[-1]["args"].get("do") or [""])[0])
+        if not at.get("now") or at.get("bundle") in BROWSERS or not re.match(r"(?:double-?)?(?:click|open)\b", step, re.I):
+            return
+        since, until = at["now"], time.time() + CHANGES_S
+        while True:  # the keyboard may move first, and the window a moment later
+            now = look_now(since, max(0.05, until - time.time()))
+            if not now.get("now"):
+                return
+            if words_of(now["now"]) != words_of(at["now"]) or time.time() >= until:
+                break
+            since = now["now"]
+        if words_of(now["now"]) == words_of(at["now"]):
+            did[-1]["result"] = "error"
+            raise Leash("the step changed nothing")
+        at.update(now)
+        if goal and set(re.findall(r"\w+", goal.lower())) <= words_of(now["now"]):
+            raise Reached(goal)
 
     def asked(name: str, args: dict) -> bool:
         if why := strays(prompt, name, args):
@@ -312,12 +369,16 @@ def first(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, dic
         t = time.time()
         emit(e)  # may wait until he has let go of the key: not its time either
         waited[0] += time.time() - t
+        if goes and "result" in e and did and did[-1]["tool"] == "ui":
+            moved_on()
 
     core._run_state.patience = PATIENCE
     try:
         out = core.run(prompt, on_event=tell, confirm=asked, url=core.LLM_URL, stop=lambda: time.time() - t0 - waited[0] > AT_MOST,
                        **{**kw, "max_steps": 6})
         why = fell_short(out)
+    except Reached as e:
+        out, why = {"steps": did, "answer": f"Opened {e}.", "failed": [], "ms": _ms(t0)}, ""
     except (core.NoAnswer, core.Stopped) as e:
         out, why = {"steps": did, "answer": "", "failed": []}, (str(e) if isinstance(e, Leash) else "it took too long" if isinstance(e, core.Stopped)
                                                                   else "no answer from it")

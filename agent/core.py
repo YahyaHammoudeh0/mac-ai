@@ -556,6 +556,7 @@ out the instant you finish writing it:
 > open Notes
 > open ~/Downloads        (a folder or file, by its path)
 > click Documents
+> doubleclick Report        (in Finder, a file or folder in the window opens with this; those in its sidebar with a click)
 > click Search Wikipedia
 > type hello there
 > key return

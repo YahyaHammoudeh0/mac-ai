@@ -1581,6 +1581,16 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     return out
 
 
+@tool(group="internal", description="One line on what is in front, as JSON: {now, bundle}; with `since`, once it differs from that or after `wait` seconds.",
+      params={"since": {"type": "string"}, "wait": {"type": "number"}})
+def gui_now(since: str = "", wait: float = 0) -> str:
+    try:
+        d = json.loads(_hands("/state", {"since": since, "wait": wait} if since else None, timeout=5)[0])
+    except (HandsDown, RuntimeError, ValueError):
+        return "{}"
+    return json.dumps({"now": d.get("now") or "", "bundle": d.get("bundle") or ""})
+
+
 @tool(group="internal", description="The app in front, as JSON: {app, bundle}.")
 def gui_front() -> str:
     return json.dumps(_front())
