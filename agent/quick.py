@@ -65,13 +65,13 @@ _SAID: list[tuple[re.Pattern, str, str, str]] = [(re.compile(rf"^(?:{said})$"), 
     (r"(?:رجوع|ارجع)(?: (?:لورا|للخلف|خطوة))?", "key cmd+[", "رجعت.", "web finder"),
     (r"(?:حد[ّ]?ث|تحديث)(?: الصفحة)?", "key cmd+r", "تم.", "web"),
 )]
-_ARABIC_SCROLL = {"down": re.compile(r"^(?:(?:انزل|مرر|سكرول)\s+(?:لتحت|تحت|للأسفل|للاسفل|لأسفل|لاسفل|داون)|انزل(?:\s+شوي)?)$"),
-                  "up": re.compile(r"^(?:(?:اطلع|مرر|سكرول|ارفع)\s+(?:لفوق|فوق|للأعلى|للاعلى|لأعلى|لاعلى|اب)|اطلع(?:\s+شوي)?)$")}
+_ARABIC_SCROLL = {"down": re.compile(r"^(?:(?:انزل|مرر|سكرول)\s+(?:لتحت|تحت|للأسفل|للاسفل|لأسفل|لاسفل|داون)|انزل\s+شوي)$"),
+                  "up": re.compile(r"^(?:(?:اطلع|مرر|سكرول|ارفع)\s+(?:لفوق|فوق|للأعلى|للاعلى|لأعلى|لاعلى|اب)|اطلع\s+شوي)$")}
 _FOLDERS = {"downloads": "~/Downloads", "documents": "~/Documents", "desktop": "~/Desktop", "pictures": "~/Pictures", "movies": "~/Movies",
             "applications": "/Applications", "home": "~"}
 # endings that are nearly always a web address when he names one. Left out on purpose: what is also the ending of a file
-# (readme.md, build.sh, main.py, movie.mov, notes.pages)
-_SITE = re.compile(r"^(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|dev|app|ai|co|edu|gov|me|tv|info|eu|uk|de|fr|jo|sa|ae|eg|us|ca|gg|xyz)"
+# (readme.md, build.sh, main.py, movie.mov, notes.pages, notes.app, logo.ai)
+_SITE = re.compile(r"^(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|dev|co|edu|gov|me|tv|info|eu|uk|de|fr|jo|sa|ae|eg|us|ca|gg|xyz)"
                    r"(?::\d{2,5})?(?:/[^\s]*)?$", re.I)
 _OPEN = re.compile(r"^(?:open|launch|start|switch to|go to|bring up|افتح|شغ[ّ]?ل)\s+(.+)$", re.I)
 
@@ -85,7 +85,7 @@ def plain(text: str) -> str:
 
 def _keys(said: str) -> str:
     """"command shift t" or "cmd+t" as the step's keys; "" unless every part is a key and just one is not a modifier."""
-    s = re.sub(r"^the\s+|\s+(?:key|keys|button)$", "", said.strip().lower())
+    s = re.sub(r"^the\s+|\s+keys?$", "", said.strip().lower())
     if s in _NAMED_KEYS:
         return _NAMED_KEYS[s]
     parts = [p for p in re.split(r"\s*\+\s*|\s+", s) if p and p != "and"]
@@ -147,7 +147,7 @@ def match(prompt: str, front: Callable[[], str], now: float | None = None) -> tu
         if _SITE.match(what):
             return f"go {what}", f"Opened {re.sub(r'^https?://', '', what)}."
         name = re.sub(r"^(?:the|my)\s+|\s+(?:app|application)$", "", what, flags=re.I)
-        app = _app(name)
+        app = "" if low.startswith("go to") and name == what.strip() else _app(name)  # "go to Messages" may be a part of what is in front
         if app:
             return f"open {app}", f"Opened {app}."
         folder = re.sub(r"\s+folder$", "", name, flags=re.I).lower()
@@ -180,8 +180,7 @@ def instant(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, d
     core.log(f"instant: > {core.unsaid(step)} -> {'did not work: ' + r[:120] if r.startswith('error') else 'done'} in {_ms(t0)} ms")
     if r.startswith("error"):
         return None
-    if step.startswith("scroll "):
-        LAST.update(step=step, at=time.time())
+    LAST.update(step=step if step.startswith("scroll ") else "", at=time.time())
     emit({"result": {"tool": "ui", "ok": True, "error": ""}})
     return {"answer": tell, "steps": [{"tool": "ui", "args": {"do": [step]}, "result": r}], "failed": [], "ms": _ms(t0)}
 
@@ -202,7 +201,9 @@ _NOTES_IT = re.compile(r"^(?:remind me\b|remember (?:that|my|the|i)\b|what(?:'s|
 # What asks for judgement, for words of its own, for the web, or for care
 _THINKS = re.compile(r"\b(?:write|writing|reply|answer|draft|compose|rewrite|fix|explain|summar\w*|translate|why|how|compare|research|find out|look up|draw|"
                      r"all|every\w*|each|until|unless|if|when|whenever|except|instead|best|better|cheapest|rename|organi[sz]e|sort|clean|code|debug|check|"
-                     r"delete|remove|erase|trash|pay|buy|order|book|send|post|publish|transfer|install|uninstall|format|chart|table)\b|\?", re.I)
+                     r"delete|remove|erase|trash|pay|buy|order|book|send|post|publish|transfer|install|uninstall|format|chart|table|"
+                     r"cancel|forward|share|merge|approve|authori[sz]e|confirm|agree|sign|log|run|push|commit|deploy|reset|restart|shut|block|report|invite|leave|"
+                     r"call|text|tell|message (?!window)|account|subscription|password|passcode|factor|security|billing|terminal|command)\b|\?", re.I)
 # "click Reply": the name of a button may be any of those words
 _NAMES_IT = re.compile(r"^(?:click|tap|press|hit)\s+(?:on\s+)?(?:the\s+)?(?!(?:cheapest|best|better|right one)\b)(?:[^\s?]+\s*){1,4}$", re.I)
 _GAVE_UP = re.compile(r"\b(?:can(?:no|')t|could(?: ?n[o']t)|unable|not able|did(?: ?n[o']t) (?:find|see|work)|do(?:es)?(?: ?n[o']t) (?:see|find|exist|appear|seem)|"
@@ -220,9 +221,15 @@ def suits(prompt: str, context: str = "", observation: str | None = None) -> boo
         return False
     if _NOTES_IT.match(said):
         return not re.search(r"\b(?:every|each|weekdays?|daily|weekly)\b", said, re.I)  # a routine is set up once and then runs unseen
+    if re.match(r"^show me where\b", said, re.I) and not re.search(r"\band\b", said, re.I):
+        return True  # it draws a ring, and touches nothing
     if _NAMES_IT.match(said) and not re.search(r"\b(?:and|then|if|all|every\w*)\b", said, re.I):
         return True
     return bool(_DOES.match(said)) and not _THINKS.search(said) and len(re.findall(r"\bthen\b|,|\band\b", said)) <= 2
+
+
+# The only tools with which it may change anything. The others write in his name, run his scripts or delete.
+MAY = {"ui", "remember", "reminder_add", "skill_system_dark_mode", "skill_music_control", "mac_set_volume", "notes_open", "meetings_open", "skill_finder_reveal"}
 
 
 class Leash(core.Stopped):
@@ -234,12 +241,18 @@ def strays(prompt: str, name: str, args: dict) -> str:
     typed "Yes" and pressed the keys that send it (2026-12-26, on a made-up screen). So: it types only what he said, and what
     sends, deletes or pays only where he has named it."""
     said = " ".join(re.findall(r"\w+", prompt.lower()))
+    if name not in MAY:
+        return f"{name} is not for it"
     for step in args.get("do") or [] if name == "ui" else []:
         typed = core.TYPES.match(step)
         if typed:
             words = re.findall(r"\w+", typed.group(2).replace("\\n", " ").lower())
-            if not words or " ".join(words) not in said:
+            if not words or f" {' '.join(words)} " not in f" {said} ":
                 return "it would type what he did not say"
+            if re.search(r"\\n|[\n\r]", typed.group(2)) and not re.search(r"\b(?:enter|return|line|search|go)\b", said):
+                return "it would press Return, which nobody asked for"
+        elif re.search(r"@\s*\d", step):
+            return "it would click at a place it has not seen"
         elif why := core.call_tool("gui_risky", {"step": step}) if "gui_risky" in core.TOOLS else "":
             rest = re.findall(r"\w+", step.partition(" ")[2].lower())
             if not rest or not set(rest) <= set(said.split()):

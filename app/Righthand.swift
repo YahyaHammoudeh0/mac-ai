@@ -728,10 +728,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// usually the end (Early.swift).
     private func listenEarly(_ press: Date) {
         let ear = EarlyEar { [weak self] pcm, done in self?.assistant.written(pcm, done) }
-        ear.onText = { [weak self] said in if self?.early === ear { self?.assistant.prepare(said) } }
+        ear.onText = { [weak self, weak ear] said in if let ear, self?.early === ear { self?.assistant.prepare(said) } }
         early = ear
         func tick() {
             guard early === ear, optionDown, assistantPress, pressAt == press else { return }
+            guard island.assistantOpen else { early = nil; assistant.unprepare(); return }  // Esc: he thought better of it
             ear.hear(mic.dictationSnapshot())
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { tick() }
         }

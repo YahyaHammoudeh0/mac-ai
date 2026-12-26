@@ -82,6 +82,25 @@ enum Vaults {
     }
     static func has(_ app: NSRunningApplication?) -> Bool { app.map { has(bundle: $0.bundleIdentifier, name: $0.localizedName) } ?? false }
     static let note = "This is a password app: Righthand does not read or photograph it"
+
+    private static let sites = try! NSRegularExpression(pattern: #"^https?://((vault|app)\.bitwarden\.(com|eu)|([\w-]+\.)?1password\.(com|eu|ca)|passwords\.google\.com|([\w-]+\.)?lastpass\.com|app\.dashlane\.com|pass\.proton\.me|keepersecurity\.(com|eu)|app\.nordpass\.com)([/:?#]|$)"#, options: .caseInsensitive)
+    private static let titles = try! NSRegularExpression(pattern: #"Bitwarden Web|LastPass Vault|Google Password Manager|^(.* [|–—-] )?(1Password|Dashlane|Proton Pass|NordPass|Keeper)( Web Vault)?( [–—-] [\w ]+)?$"#, options: .caseInsensitive)
+    static func isPage(url: String, title: String) -> Bool {
+        func hit(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        return hit(sites, url) || hit(titles, title)
+    }
+    private static let browsers = ["org.mozilla.", "com.vivaldi.", "com.operasoftware.", "company.thebrowser.", "app.zen-browser."]
+
+    /// Whether what is in front is one: such an app, or a browser with a vault open in it, as far as its window says.
+    static func inFront(_ app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) -> Bool {
+        guard let app else { return false }
+        if has(app) { return true }
+        guard let id = app.bundleIdentifier, BROWSERS[id] != nil || browsers.contains(where: id.hasPrefix) else { return false }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(el, 0.25)
+        guard let w = ax(el, kAXFocusedWindowAttribute) else { return false }
+        return isPage(url: axString(w as! AXUIElement, kAXDocumentAttribute), title: axString(w as! AXUIElement, kAXTitleAttribute))
+    }
 }
 
 /// Reads the frontmost app's context. Takes up to about half a second; call it off the main thread.
@@ -91,7 +110,7 @@ func captureContext(of app: NSRunningApplication? = NSWorkspace.shared.frontmost
     c.app = app.localizedName ?? ""
     c.bundle = app.bundleIdentifier ?? ""
     c.pid = app.processIdentifier
-    if Vaults.has(app) { return c }  // its name, and nothing that is in it
+    if Vaults.inFront(app) { return c }  // its name, and nothing that is in it
     let el = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(el, 0.25)
 
@@ -114,6 +133,11 @@ func captureContext(of app: NSRunningApplication? = NSWorkspace.shared.frontmost
             let parts = out.split(separator: "\n", maxSplits: 1).map(String.init)
             c.url = parts.first ?? ""
             c.pageTitle = parts.count > 1 ? parts[1] : ""
+            if Vaults.isPage(url: c.url, title: c.pageTitle) {
+                var bare = ScreenContext()
+                bare.app = c.app; bare.bundle = c.bundle; bare.pid = c.pid
+                return bare
+            }
         }
     }
 

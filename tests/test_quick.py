@@ -74,7 +74,7 @@ class Commands(unittest.TestCase):
             "open vscode": "open Visual Studio Code", "open music": "open Music",
             "open github.com/trending": "go github.com/trending", "go to youtube.com": "go youtube.com", "open https://example.org/a?b=1": "go https://example.org/a?b=1",
             "open my downloads folder": "open ~/Downloads", "open downloads": "open ~/Downloads", "go to the documents folder": "open ~/Documents",
-            "انزل تحت": "scroll down 6", "اطلع لفوق": "scroll up 6", "افتح Safari": "open Safari", "رجوع": "key cmd+[",
+            "انزل تحت": "scroll down 6", "انزل شوي": "scroll down 2", "go to the Notes app": "open Notes", "اطلع لفوق": "scroll up 6", "افتح Safari": "open Safari", "رجوع": "key cmd+[",
         }.items():
             self.assertEqual(step(said), want, said)
 
@@ -85,7 +85,8 @@ class Commands(unittest.TestCase):
                      "undo the last three changes in this file", "select all the photos from May", "what does scroll down mean", "back up my files", "back",
                      "delete this", "open", "press", "", "   ", "refresh my memory about the call with Tom", "zoom in on the chart", "find", "open source licences",
                      "go right", "new tab with the weather", "scroll", "copy this to my notes", "save this for later", "more", "again", "open mail from Tom",
-                     "press command", "press command and wait", "open x" * 40, "scroll down\nand up", "launch"):
+                     "press command", "press command and wait", "go to settings", "go to Messages", "go to Photos", "go to home", "press the delete button", "press the back button",
+                     "open notes.app", "open logo.ai", "اطلع", "انزل", "انزل الملف", "open x" * 40, "scroll down\nand up", "launch"):
             got = step(said)
             if said == "back":
                 self.assertEqual(got, "key cmd+[", "in a browser this can only be one thing")
@@ -113,6 +114,13 @@ class Commands(unittest.TestCase):
                          ["scroll down 20", "scroll down 20", "scroll down 20", "scroll down 2", "scroll down 20"])
         quick.LAST["at"] -= 16
         self.assertIsNone(step("more"))
+
+    def test_more_after_something_else_is_not_a_scroll(self):
+        with mock.patch.object(core, "call_tool", lambda n, a, limit=0: json.dumps({"bundle": BRAVE}) if n == "gui_front" else "Done."), mock.patch.dict(core.TOOLS, {"ui_step": object()}):
+            quick.instant("scroll down", lambda e: None, lambda n, a: True)
+            self.assertEqual(step("again"), "scroll down 6")
+            quick.instant("next tab", lambda e: None, lambda n, a: True)
+        self.assertIsNone(step("again"))
 
     def test_an_app_is_never_guessed(self):
         with mock.patch.object(sys.modules["righthand_tools_mac"], "installed_apps", lambda: ["Notes (Beta)", "Notes (Old)", "Notion"]):
@@ -177,6 +185,8 @@ class WhoAnswers(unittest.TestCase):
                      "go through all my emails and tell me what is urgent", "open the cheapest one", "every weekday at 9 brief me", "remind me every Monday to call",
                      "how do I turn this off", "close it if it is empty", "send this to Tom", "buy it", "look up the latest version of Blender", "hello", "Summarise this",
                      "type a polite answer to Tom's question about the budget", "click the first link and compare the prices",
+                     "go to billing and cancel my subscription", "turn off two factor authentication", "open the terminal and run git push",
+                     "open the last email and forward it", "go ahead and approve it", "open Messages and text Sara", "close my account", "go to security and turn it off",
                      "go to Mail, open the last one, click Reply, type yes and go back to Notes and make a new note"):
             self.assertFalse(self.suits(said), said)
 
@@ -258,8 +268,15 @@ class TakingOver(unittest.TestCase):
                 mock.patch.dict(core.TOOLS, {"gui_risky": object()}):
             for said, do, may in (("click Send", "click Send", True), ("click Reply", "click Send", False), ("click Send", "type Yes", False),
                                   ("click Send", "key cmd+shift+d", False), ("search for paper lamp", "type paper lamp", True), ("search for paper lamp", "type Paper lamp\\n", True),
-                                  ("search for lamps", "type chairs", False), ("click Reply", "click Reply", True), ("press the thing", "type ", False)):
+                                  ("search for lamps", "type chairs", False), ("click Reply", "click Reply", True), ("press the thing", "type ", False),
+                                  ("click the second one", "type e", False), ("click the second one", "type second", True), ("type hello", "type hello\\n", False),
+                                  ("type hello and press enter", "type hello\\n", True), ("search for lamps", "type lamps\\n", True), ("click Reply", "click @500,300", False),
+                                  ("go to Documents", "drag @1,2 to @3,4", False)):
                 self.assertEqual(not quick.strays(said, "ui", {"do": [do]}), may, (said, do))
+            for tool in ("skill_mail_draft", "mac_run_shortcut", "storage_trash", "mcpfs_run", "routine_add", "skill_calendar_add"):
+                self.assertTrue(quick.strays("click Reply", tool, {}), tool)
+            for tool in ("reminder_add", "remember", "skill_system_dark_mode"):
+                self.assertFalse(quick.strays("turn on dark mode", tool, {}), tool)
 
     def test_it_stops_at_the_first_thing_that_does_not_work(self):
         ran = []
@@ -352,6 +369,24 @@ class Held(unittest.TestCase):
                 self.assertEqual(service.LOOK["at"], 0.0)
                 service.LOOK.update(path=SCREEN, at=time.time())
 
+    def test_the_next_question_sees_the_screen_anew(self):
+        """However the key came up: before the first step, during it, or before the look (2026-12-26: it saw the old screen)."""
+        for wait in (0.0, 0.3):
+            with self.subTest(wait=wait):
+                service.LOOK.update(path=SCREEN, at=time.time())
+                r = self.ask("click Reply", run=f"n{wait}")
+                time.sleep(wait)
+                self.post("/ask/go", {"run": f"n{wait}"}).read()
+                self.lines(r)
+                self.assertEqual(service.LOOK["at"], 0.0)
+
+    def test_one_that_is_given_up_leaves_the_look(self):
+        r = self.ask("click Reply", run="g1")
+        time.sleep(0.15)
+        r.close()
+        time.sleep(0.2)
+        self.assertGreater(service.LOOK["at"], 0)
+
     def test_given_up_does_nothing(self):
         r = self.ask("click Reply", run="r2")
         time.sleep(0.15)
@@ -387,6 +422,9 @@ class Unsaid(unittest.TestCase):
             self.assertNotIn("hunter2", core.unsaid(s))
             self.assertIn("characters]", core.unsaid(s))
         self.assertEqual(core.unsaid("click Typewriter"), "click Typewriter")
+        for s in ("type hunter2 in the field", "put hunter2 in the password box", "my PIN is hunter2"):
+            self.assertNotIn("hunter2", core.asked_for(s))
+        self.assertEqual(core.asked_for("go to Documents"), "go to Documents")
         self.assertNotIn("hunter2", str(core.unsaid_args({"do": ["click Password", "type hunter2"], "text": "hunter2"})))
 
 

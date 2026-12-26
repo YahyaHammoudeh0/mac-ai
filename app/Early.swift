@@ -52,6 +52,7 @@ struct Pauses {
 /// The question as far as it has been written down while he still held the key.
 final class EarlyEar {
     static let pause = 0.18  // of quiet, before what he has said is written down
+    static let atMost = 1.2  // seconds of quiet after that which are still taken for quiet
     private var pauses = Pauses()
     private var upTo = 0              // the recording that is being, or has been, written down ended here
     private var text: String?         // what it said
@@ -69,8 +70,8 @@ final class EarlyEar {
         guard pauses.heard, pauses.quiet >= Self.pause, pauses.voiceEnd > upTo else { return }
         let end = pcm.count
         upTo = end; text = nil
-        write(pcm) { [weak self] said in
-            guard let self, self.upTo == end else { return }  // he went on talking: this is only its beginning
+        write(pcm) { said in  // (keeps this alive until it is written down: the island may be waiting for it)
+            guard self.upTo == end else { return }  // he went on talking: this is only its beginning
             self.text = said ?? ""
             if let w = self.waiting { self.waiting = nil; w(said) }
             else if let said, !said.isEmpty, !self.ended, self.pauses.voiceEnd <= end { self.onText?(said) }
@@ -80,7 +81,9 @@ final class EarlyEar {
     /// The key is up. `then` gets the question if it has been written down whole (or is just now), else nil: write it down anew.
     func end(_ pcm: Data, then: @escaping (String?) -> Void) {
         pauses.look(at: pcm); ended = true
-        guard upTo > 0, pauses.voiceEnd <= upTo else { upTo = -1; return then(nil) }
+        // Much more after it, though it sounded like nothing: words said too low to stand out from the room would be lost.
+        let after = Double(pcm.count - upTo) / Double(Pauses.bytesPerSecond)
+        guard upTo > 0, pauses.voiceEnd <= upTo, after < Self.atMost else { upTo = -1; return then(nil) }
         if let text { then(text.isEmpty ? nil : text) } else { waiting = then }
     }
 }

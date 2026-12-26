@@ -342,7 +342,8 @@ final class Hands {
         guard let display = content.displays.first(where: { $0.displayID == on }) ?? content.displays.first else {
             throw HandsError(code: 500, message: "no display found")
         }
-        if window, Vaults.has(NSWorkspace.shared.frontmostApplication) { throw HandsError(code: 403, message: Vaults.note) }
+        // (the whole screen neither: it would show what lies behind the vault, and clicks meant for that would land in the vault)
+        if Vaults.inFront() { throw HandsError(code: 403, message: Vaults.note) }
         let mine = content.windows.filter { $0.owningApplication?.processID == getpid()
             || Vaults.has(bundle: $0.owningApplication?.bundleIdentifier, name: $0.owningApplication?.applicationName) }
         let cfg = SCStreamConfiguration()
@@ -429,7 +430,7 @@ final class Hands {
     /// front, and what the focused field contains. The agent passes it to the model so its report can be checked.
     private func state() -> String {
         guard let app = NSWorkspace.shared.frontmostApplication else { return "" }
-        if Vaults.has(app) { return "In front: \(app.localizedName ?? "?")." }
+        if Vaults.inFront(app) { return "In front: \(app.localizedName ?? "?")." }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.3)
         var s = "In front: \(app.localizedName ?? "?")"
@@ -452,7 +453,7 @@ final class Hands {
     /// What the next Return or Space presses, and the words of the dialog it answers: {"button" (Return), "focused" (Space),
     /// "dialog", "secret"}. "Continue" says nothing about what goes on; the dialog above it does (gui.py, `risky`).
     private func lands() -> [String: Any] {
-        guard let app = NSWorkspace.shared.frontmostApplication, !Vaults.has(app) else { return [:] }
+        guard let app = NSWorkspace.shared.frontmostApplication, !Vaults.inFront(app) else { return [:] }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.3)
         func name(_ el: AXUIElement) -> String {
@@ -578,7 +579,7 @@ final class Hands {
         var exactHits: [([String: Any], Bool)] = []  // with exactAll: every control with exactly that name, and whether it is the selected one
         try trusted()
         let app = try running(name)
-        if Vaults.has(app) { throw HandsError(code: 403, message: Vaults.note) }
+        if Vaults.inFront(app) { throw HandsError(code: 403, message: Vaults.note) }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.4)
         describe(app, root)

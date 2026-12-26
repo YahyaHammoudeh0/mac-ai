@@ -611,7 +611,10 @@ class Handler(BaseHTTPRequestHandler):
                 import guests
                 return self._json(200, guests.handle(body))
             if path == "/ask/go":  # the key is up and the question is the same: what was begun may act now
-                gate(str(body.get("run") or "")).set()
+                g = gate(str(body.get("run") or ""))
+                g.set()
+                if getattr(g, "looked", False):  # the look it was begun with is used up: the next question gets one of its own
+                    LOOK["at"] = 0.0
                 return self._json(200, {"ok": True})
             if path == "/confirm":
                 return self._json(200, {"ok": answer_confirm(str(body.get("id", "")), bool(body.get("allow")))})
@@ -731,7 +734,6 @@ class Handler(BaseHTTPRequestHandler):
                 while not wait.wait(0.02):
                     if self._hung_up() or time.time() - since > HELD_S:
                         raise core.HungUp
-                LOOK["at"] = 0.0
             data = json.dumps(obj, ensure_ascii=False).encode() + b"\n"
             if self._hung_up():  # the first write after that would still succeed, and the step it announces be done
                 raise core.HungUp
@@ -771,7 +773,13 @@ class Handler(BaseHTTPRequestHandler):
                 if done:
                     LOOK["at"] = 0.0  # the screen is another one now
                     return done
-            notice = first_look(kw, keep=bool(wait)) if see else None
+            quick.LAST["step"] = ""  # "more" after this belongs to something else
+            begun_early = bool(wait) and not wait.is_set()
+            notice = first_look(kw, keep=begun_early) if see else None
+            if begun_early:
+                wait.looked = True
+                if wait.is_set():  # the key came up meanwhile
+                    LOOK["at"] = 0.0
             if notice:
                 emit({"notice": notice})
             if "quick" in fast and kw["actions"] and kw["screen"] and quick.suits(prompt, kw["context"], kw.get("observation")):

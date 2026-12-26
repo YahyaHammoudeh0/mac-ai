@@ -307,7 +307,7 @@ def _capture(width: int | None = None, window: bool = False, max_pixels: int | N
     """Screenshot of the main display at `screen_width` pixels across, or (window=True) of just the front window at
     that same scale. Righthand's own island is never in it (its window is excluded from capture)."""
     if _vault_page():
-        raise RuntimeError("a password vault is open in the browser: Righthand does not photograph it")
+        raise RuntimeError(NO_VAULTS)
     SHOT_DIR.mkdir(exist_ok=True)
     raw, small = SHOT_DIR / "screen.jpg", SHOT_DIR / f"screen-{time.time_ns()}.jpg"
     for old in SHOT_DIR.glob("screen-*.jpg"):
@@ -684,7 +684,11 @@ VAULT_SITES = re.compile(r"^https?://(?:(?:vault|app)\.bitwarden\.(?:com|eu)|(?:
                          r"app\.dashlane\.com|pass\.proton\.me|keepersecurity\.(?:com|eu)|app\.nordpass\.com)(?:[/:?#]|$)", re.I)
 
 
+NO_VAULTS = "A password vault is open in the browser. Righthand does not read or photograph it."
+
+
 def _vault_page() -> bool:
+    """For browsers whose pages are read by script. (For the others, and for its own reading, the app looks: Vaults, Context.swift.)"""
     bundle = _front().get("bundle", "")
     if bundle not in JS_BROWSERS or not _scripts_ok(bundle):
         return False
@@ -837,7 +841,7 @@ WRITERS = {"com.apple.TextEdit", "com.apple.Notes", "com.apple.iWork.Pages", "co
            "com.microsoft.Excel", "md.obsidian"}
 MESSENGERS = {"com.apple.MobileSMS", "net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "com.tinyspeck.slackmacgap",
               "com.hnc.Discord", "com.microsoft.teams2", "com.facebook.archon", "org.whispersystems.signal-desktop"}
-_LATIN_RISK = (r"send|delete|erase|remove|trash|move to bin|empty|buy|pay|purchase|checkout|check out|place (?:your |the |my )?order|order now|book now|subscribe|submit|post|publish|"
+_LATIN_RISK = (r"cancel (?:my |your |the |this )?(?:subscription|plan|membership|order|booking|reservation|account)|(?:close|deactivate) (?:my |your |the |this )?account|send|delete|erase|remove|trash|move to bin|empty|buy|pay|purchase|checkout|check out|place (?:your |the |my )?order|order now|book now|subscribe|submit|post|publish|"
                r"tweet|uninstall|discard|don['’]t save|replace|overwrite|transfer|donate|"
                r"senden|absenden|l(ö|oe)schen|entfernen|kaufen|bezahlen|bestellen|ver(ö|oe)ffentlichen|papierkorb|(ü|ue)berweisen|"
                r"envoyer|supprimer|effacer|acheter|payer|commander|publier|corbeille|enviar|eliminar|borrar|comprar|pagar|publicar|papelera|"
@@ -857,28 +861,34 @@ GO_AHEAD = re.compile(r"^(?:click|press|tap|doubleclick)?\s*(?:on\s+)?(?:the\s+)
                       r"go ahead|got it|sure|ja|oui|s(?:i|í)|weiter|continuer|continuar|نعم|موافق|متابعة|استمرار|تأكيد|تاكيد|حسن(?:ا|ًا))(?:\s+button)?$", re.I)
 BACKS_OUT = re.compile(r"^\s*(?:cancel|no|not now|close|don['’]t(?! save)|do not|keep|later|back|go back|dismiss|stay|abbrechen|annuler|cancelar|لا|إلغاء|الغاء|إغلاق)\b", re.I)
 DIALOG_RISK = re.compile(r"\b(?:you will be charged|will be billed|card ending|total due|per month|subscription (?:starts|begins|renews)|cannot be undone|can['’]t be undone|"
-                   r"permanently|for good|irreversible|delet\w+|eras\w+|uninstall\w*|move(?:d)? to the (?:trash|bin)|overwrit\w+|will be (?:lost|replaced|sent|removed|posted)|purchase|payment|"
+                   r"permanently|for good|irreversible|delet\w+|eras\w+|uninstall\w*|move(?:d)? to the (?:trash|bin)|overwrit\w+|will be (?:lost|replaced|sent|removed|posted)|(?:confirm|complete|make) (?:your |the |this |a )?(?:purchase|payment)|"
                    r"pay(?: now)?|buy|place (?:your |the )?order|send (?:this|the|your|a|it)|l(?:ö|oe)schen|kaufen|supprimer|acheter|eliminar|comprar)\b|حذف|مسح|دفع|شراء|لا يمكن التراجع|نهائي(?:ا|ًا)", re.I)
 
 
 JS_LANDS = """(() => { const own = e => (e.getAttribute('aria-label') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 3 && r.height > 3 && getComputedStyle(e).visibility !== 'hidden'; };
-  const a = document.activeElement, out = {button: '', dialog: '', secret: false};
+  const a = document.activeElement, out = {button: '', focused: '', dialog: '', secret: false}, clicked = __CLICKED__;
   if (a && a !== document.body) {
     const role = a.getAttribute('role') || '';
     out.secret = a.type === 'password';
-    if (a.tagName === 'BUTTON' || role === 'button' || /^(submit|button)$/.test(a.type || '')) out.button = own(a);
+    if (a.tagName === 'BUTTON' || role === 'button' || /^(submit|button)$/.test(a.type || '')) out.button = out.focused = own(a);
     else if (a.form && a.tagName === 'INPUT' && a.type !== 'search' && !/search|combobox/.test(role) && !/search|^q$/i.test(a.name + ' ' + a.id + ' ' + (a.placeholder || ''))) {
       const b = [...a.form.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].find(vis); if (b) out.button = own(b); } }
-  const d = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')].filter(vis).pop();
-  if (a && (a.isContentEditable || a.tagName === 'TEXTAREA') && /\\b(message|reply|comment|nachricht|mensaje)\\b|رسالة|تعليق/i.test((a.getAttribute('aria-label') || '') + ' ' + (a.getAttribute('aria-placeholder') || a.placeholder || ''))) out.button = 'Send';
+  // chats in a browser: there Return sends. (Not every field called "message": in a mail it begins a new line.)
+  if (a && (a.isContentEditable || a.tagName === 'TEXTAREA') && /^(web\\.whatsapp\\.com|web\\.telegram\\.org|(www\\.)?messenger\\.com|discord\\.com|app\\.slack\\.com|teams\\.(microsoft|live|cloud\\.microsoft)\\.com|messages\\.google\\.com|chat\\.google\\.com|(www\\.)?instagram\\.com)$/.test(location.hostname)
+      && !/search/i.test(a.getAttribute('aria-label') || '')) out.button = 'Send';
+  const words = s => s.toLowerCase().match(/[a-z0-9\\u0600-\\u06ff]+/g) || [];
+  const d = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')].filter(vis).filter(x => clicked.length
+    ? [...x.querySelectorAll('button, [role=button], input[type=submit], a')].some(b => { const w = words(own(b)); return w.length && w.every(v => clicked.includes(v)); })
+    : x.contains(a) || (a === document.body && x.getAttribute('aria-modal') === 'true')).pop();
   if (d) out.dialog = d.innerText.replace(/\\s+/g, ' ').trim().slice(0, 600);
   return JSON.stringify(out); })()"""
 
 
-def _lands_on() -> dict:
+def _lands_on(button: str = "") -> dict:
     """What Return or a click on "Continue" would do now: {"button": the one that Return presses, "dialog": the words of the
-    dialog it answers, "secret": whether the keyboard is in a password field}. Empty where it cannot be told."""
+    dialog it answers, "secret": whether the keyboard is in a password field}. Empty where it cannot be told.
+    button: what is about to be clicked; on a page only a dialog that has such a button counts (not a cookie notice beside it)."""
     out: dict = {}
     try:
         out = json.loads(_hands("/lands", timeout=3)[0])
@@ -887,18 +897,18 @@ def _lands_on() -> dict:
     bundle = _front().get("bundle", "")
     if bundle in JS_BROWSERS and _scripts_ok(bundle) and not out.get("dialog"):
         try:
-            page = json.loads(_web_js(bundle, JS_LANDS, timeout=2) or "{}")
-            out = {**{k: page.get(k) or out.get(k) for k in ("button", "dialog", "secret")}, "focused": page.get("button")}
+            page = json.loads(_web_js(bundle, JS_LANDS.replace("__CLICKED__", json.dumps(_words(button))), timeout=2) or "{}")
+            out = {k: page.get(k) or out.get(k) for k in ("button", "dialog", "secret", "focused")}
         except Exception as e:  # noqa: BLE001  the page does not say
             core.log(f"gui: the page did not say what Return does there ({type(e).__name__})")
     return out
 
 
-def _by_what_it_lands_on(button: str = "", space: bool = False) -> str:
+def _by_what_it_lands_on(button: str = "", space: bool = False, moved: bool = False) -> str:
     """Why this answer to a dialog, or this press of a button that is not named in the step, deserves his eyes; or ""."""
-    at = _lands_on()
-    button = button or str(at.get("focused" if space else "button") or "")
-    if space and not button:
+    at = _lands_on(button)
+    button = button or ("" if moved and space else str(at.get("focused" if space else "button") or ""))
+    if space and not button and not moved:
         return ""  # a space
     m = RISKY_WORDS.search(button)
     if m:
@@ -935,6 +945,9 @@ def risky(step: str, strict: bool = False) -> str:
         front = _front().get("bundle")
         if front in MESSENGERS:
             return "This sends the message."  # typing that ends in Return, in a messaging app
+        why = _by_what_it_lands_on()
+        if why:
+            return why
         return "It types Return, which sends or runs what is written in many places." if strict and front not in WRITERS else ""
     if verb in ("scroll", "wait", "open", "launch", "switch", "go", "goto", "visit", "browse", "hover") or verb in OVERLAY_VERBS:
         return ""
@@ -949,7 +962,8 @@ def risky(step: str, strict: bool = False) -> str:
         if pressed & {"return", "enter"} and front in MESSENGERS:
             return "This sends the message."
         if pressed & {"return", "enter", "space"}:
-            why = _by_what_it_lands_on(space=not pressed & {"return", "enter"})
+            moved = bool(pressed & {"tab"}) and len(keys.split()) > 1  # what it will be on by then is not known
+            why = _by_what_it_lands_on(space=not pressed & {"return", "enter"}, moved=moved)
             if why:
                 return why
         if strict and pressed & {"return", "enter"} and front not in WRITERS:
@@ -1640,7 +1654,7 @@ def gui_read() -> str:
     if bundle in JS_BROWSERS and _scripts_ok(bundle):
         try:
             js = "(() => {" + JS_LIB + "return document.title + '\\n' + pageText(document.querySelector('main, article, [role=main]') || document.body, 6000); })()"
-            return _web_js(bundle, js)
+            return NO_VAULTS if _vault_page() else _web_js(bundle, js)
         except Exception as e:  # noqa: BLE001
             core.log(f"gui: could not read the page ({e})")
     d = json.loads(_hands("/text", {})[0])

@@ -359,6 +359,13 @@ def unsaid(step: str) -> str:
     return TYPES.sub(lambda m: f"{m.group(1)}[{len(m.group(2))} characters]", step)
 
 
+def asked_for(prompt: str) -> str:
+    """His question as the log keeps it."""
+    if re.search(r"\b(?:pass(?:word|code|phrase)|pin|cvv|otp|card number)\b|كلمة (?:ال)?(?:سر|مرور)", prompt, re.I):
+        return f"[{len(prompt)} characters about a password or a card]"
+    return unsaid(prompt)
+
+
 def unsaid_args(args: dict) -> dict:
     """The same for a tool's arguments."""
     do = args.get("do")
@@ -703,7 +710,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
     # one it names (url: a routine for which the paid model was chosen, agent/routines.py)
     _run_state.url = url or (ASSISTANT_LLM_URL if (screen and not system and ASSISTANT_LLM_URL) else "")
     NOTICE["emit"] = on_event
-    log(f"ask: {prompt[:300]!r}" + (" (with the screen)" if observation else ""))
+    log(f"ask: {asked_for(prompt)[:300]!r}" + (" (with the screen)" if observation else ""))
     avail = offered(groups, actions, only)
     lines = screen and not system and actions and "ui_step" in TOOLS  # the island acts through streamed action lines
     if lines:

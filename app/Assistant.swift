@@ -194,8 +194,9 @@ final class AssistantModel: ObservableObject {
     private var preparedTimes = 0  // for this press: each one is a question to the model, and may be paid for
 
     func prepare(_ text: String) {
-        guard phase == .listening, prepared?.text != text, preparedTimes < 2 else { return }
-        unprepare()
+        guard phase == .listening, prepared?.text != text else { return }
+        prepared?.task?.cancel(); prepared = nil
+        guard preparedTimes < 2 else { return }
         preparedTimes += 1
         let p = Prepared(text)
         prepared = p

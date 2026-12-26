@@ -73,6 +73,13 @@ func mixed(_ pcm: Data, room: Double, tail: Double) -> Data {
         // the last word is said lower than the rest
         r = speak(sound(2.5, [(0.3, 1.2, -20), (1.6, 2.3, -40)]))
         check(r.end == nil || r.end!.count >= Int(2.3 * 32000), "a low last word: \(r.end?.count ?? 0)")
+        // more words, too low to stand out from a loud room: everything is written down anew rather than cut short
+        r = speak(sound(4.0, [(0.3, 1.2, -28), (1.8, 3.8, -45)], room: -42))
+        check(r.end == nil || r.end!.count >= Int(3.8 * 32000), "low words in a loud room: \(r.end?.count ?? 0)")
+        // it is there also when nobody keeps it: the island waits for its answer
+        var late: ((String?) -> Void)?, answer: String?? = nil
+        do { let e = EarlyEar { _, done in late = done }; let d = sound(1.8, [(0.3, 1.5, -22)]); e.hear(d); e.end(d) { answer = .some($0) } }
+        late?("so"); check(answer == .some("so"), "the island is left waiting")
         // a fan; silence; a click of the key
         r = speak(sound(2.2, [(0.3, 1.5, -22)], room: -45))
         check(r.end != nil, "with a fan: \(r.early)")

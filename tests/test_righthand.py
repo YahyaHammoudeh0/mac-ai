@@ -762,14 +762,17 @@ class WhatItLandsOn(unittest.TestCase):
         for step, lands in (("key return", dict(button="Delete")), ("key return", dict(button="Empty Trash")), ("key space", dict(focused="Send")),
                             ("key return", dict(button="OK", dialog=self.DELETE)), ("click Continue", dict(dialog=self.CHARGE)), ("click OK", dict(dialog=self.DELETE)),
                             ("click the Yes button", dict(dialog=self.DELETE)), ("click Confirm", dict(dialog=self.CHARGE)), ("click موافق", dict(dialog="سيتم حذف الملف")),
-                            ("type hunter2", dict(secret=True)), ("key tab return", dict(button="Pay now")), ("key return", dict(dialog=self.CHARGE))):
+                            ("type hunter2", dict(secret=True)), ("key tab return", dict(button="Pay now")), ("key return", dict(dialog=self.CHARGE)),
+                            ("type hello\\n", dict(button="Send")), ("type 5\\n", dict(dialog=self.CHARGE)), ("key tab space", dict(focused="Cancel", dialog=self.DELETE)),
+                            ("click cancel my subscription", {}), ("click Cancel subscription", {}), ("click Close account", {})):
             self.assertTrue(self.asks(step, **lands), (step, lands))
 
     def test_does_not_ask(self):
         for step, lands in (("key return", {}), ("key return", dict(button="Open")), ("key return", dict(button="Save", dialog=self.SAVE)), ("click Cancel", dict(dialog=self.DELETE)),
                             ("key return", dict(button="Cancel", dialog=self.DELETE)), ("click Continue", dict(dialog="Welcome. Choose a language.")), ("click Next", {}),
                             ("click OK", dict(dialog="The file was saved.")), ("key space", dict(button="Delete")), ("type hello", {}), ("click Documents", dict(dialog=self.DELETE)),
-                            ("key escape", dict(button="Delete")), ("click No", dict(dialog=self.DELETE)), ("click Close", dict(dialog=self.DELETE))):
+                            ("key escape", dict(button="Delete")), ("type hello\\n", dict(button="Search")), ("key space", {}), ("key tab space", dict(focused="Cancel")), ("click Cancel", {}),
+                            ("key return", dict(dialog="We use cookies to improve your purchase experience.")), ("click No", dict(dialog=self.DELETE)), ("click Close", dict(dialog=self.DELETE))):
             self.assertFalse(self.asks(step, **lands), (step, lands))
 
     def test_only_what_needs_it_is_looked_up(self):
@@ -778,6 +781,13 @@ class WhatItLandsOn(unittest.TestCase):
         with mock.patch.object(self.gui, "_front", return_value={"bundle": "com.apple.finder"}), mock.patch.object(self.gui, "_lands_on", never):
             for step in ("click Documents", "scroll down", "open Mail", "key cmd+n", "key escape", "click Reply", "go x.com", "key down down"):
                 self.assertFalse(self.gui.risky(step), step)
+
+    def test_the_page_scripts_can_be_read(self):
+        """A slip in one of them shows nowhere: the page just does not say anything."""
+        scripts = [self.gui.JS_LANDS.replace("__CLICKED__", '["ok"]'), self.gui.JS_OBSERVE, self.gui._click_js(["send"]), self.gui._click_js(["send"], locate=True)]
+        for js in scripts:
+            p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", "function run(a) { new Function('return ' + a[0]); return 'fine'; }", js], capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.stdout.strip(), "fine", p.stderr[:300])
 
     def test_vaults_in_a_browser(self):
         for url in ("https://vault.bitwarden.com/#/vault", "https://my.1password.com/home", "https://passwords.google.com/", "https://pass.proton.me/u/0", "https://lastpass.com/vault/"):
@@ -788,6 +798,7 @@ class WhatItLandsOn(unittest.TestCase):
         with mock.patch.object(self.gui, "_web_js", return_value=page):
             self.assertNotIn("hunter2", self.gui._web_observe("com.brave.Browser", ""))
         with mock.patch.object(self.gui, "_web_js", return_value="https://vault.bitwarden.com/"), mock.patch.object(self.gui, "_front", return_value={"bundle": "com.brave.Browser"}):
+            self.assertEqual(self.gui.gui_read(), self.gui.NO_VAULTS)
             with self.assertRaises(RuntimeError):
                 self.gui._capture()
 
