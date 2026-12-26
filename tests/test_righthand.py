@@ -789,6 +789,11 @@ class WhatItLandsOn(unittest.TestCase):
             p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", "function run(a) { new Function('return ' + a[0]); return 'fine'; }", js], capture_output=True, text=True, timeout=20)
             self.assertEqual(p.stdout.strip(), "fine", p.stderr[:300])
 
+    def test_the_browser_helper_ends_with_the_service(self):
+        """It did not until 2026-12-26: each restart of the service left one behind that kept a processor core busy."""
+        p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", self.gui.JXA_SERVER], stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        self.assertEqual(p.returncode, 0)
+
     def test_vaults_in_a_browser(self):
         for url in ("https://vault.bitwarden.com/#/vault", "https://my.1password.com/home", "https://passwords.google.com/", "https://pass.proton.me/u/0", "https://lastpass.com/vault/"):
             self.assertTrue(self.gui.VAULT_SITES.match(url), url)

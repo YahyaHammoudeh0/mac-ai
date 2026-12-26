@@ -596,7 +596,7 @@ const send = o => stdout.writeData($(JSON.stringify(o) + "\n").dataUsingEncoding
 let buf = '';
 while (true) {
   const data = stdin.availableData;
-  if (data.length === 0) break;
+  if (Number(data.length) === 0) break;  // the service has ended. (Here length is a string: "0" === 0 is false, and it went on for ever)
   buf += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
   let i;
   while ((i = buf.indexOf("\n")) >= 0) {
