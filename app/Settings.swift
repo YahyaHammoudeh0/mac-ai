@@ -290,6 +290,9 @@ struct SettingsView: View {
     @AppStorage("assistantStyle") var assistantStyle = "notch"
     @AppStorage("askBeforeActing") var askBeforeActing = false
     @AppStorage("reviewRisky") var reviewRisky = true
+    @AppStorage("instantCommands") private var instantCommands = true
+    @AppStorage("quickModel") private var quickModel = true
+    @AppStorage("earlyAnswer") private var earlyAnswer = true
     @AppStorage("yieldToUser") var yieldToUser = true
     @AppStorage("showHands") var showHands = true
     @AppStorage("smoothPointer") var smoothPointer = false
@@ -411,6 +414,20 @@ struct SettingsView: View {
                     Text("Move the mouse or type while it works and its hands stop; they go on when you pause. Speak or type to it to change what it does.")
                 }
         } header: { Text("Acting") } footer: { Text("Esc stops it, from any app.") }
+        Section {
+                Toggle(isOn: $instantCommands) {
+                    Text("Simple commands at once")
+                    Text("“Scroll down”, “next tab” or “open Safari” are done without asking a model.")
+                }
+                Toggle(isOn: $quickModel) {
+                    Text("Easy tasks on the model on this Mac")
+                    Text("When Ask Righthand uses Claude or another service, short orders like “click Reply” go to the model on this Mac first. The other one takes over where it gets stuck.")
+                }
+                Toggle(isOn: $earlyAnswer) {
+                    Text("Start before I let go of the key")
+                    Text("It writes down what you said when you pause, and gets the answer ready. It does nothing until the key is up.")
+                }
+        } header: { Text("Speed") } footer: { Text("Turn off whatever gets things wrong. It counts from your next question.") }
         Section("On Screen") {
                 Toggle(isOn: $showHands) {
                     Text("Show where it clicks")

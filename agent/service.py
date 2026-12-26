@@ -56,6 +56,7 @@ from urllib.parse import parse_qs, urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python -I does not add the script dir
 import core  # noqa: E402
+import quick  # noqa: E402
 
 HUB = core.ROLE == "hub"
 PORT = int(os.environ.get("RIGHTHAND_AGENT_PORT", "8753" if HUB else "8754"))
@@ -171,7 +172,7 @@ def refuse_risky(name: str, args: dict, prompt: str = "") -> bool:
     shown to him first on the island is simply not done."""
     why = risky_reason(name, args, prompt) if "gui_risky" in core.TOOLS or name != "ui" else ""
     if why:
-        core.log(f"refused without asking (this caller cannot ask him): {name} {str(args)[:120]} ({why})")
+        core.log(f"refused without asking (this caller cannot ask him): {name} {str(core.unsaid_args(args))[:120]} ({why})")
     return not why
 
 
@@ -540,14 +541,9 @@ class Handler(BaseHTTPRequestHandler):
                           temperature=float(body.get("temperature", 0.2)), only=body.get("tools"),
                           history=body.get("history"), device=device, screen=bool(body.get("screen")))
                 notice = None
-                if body.get("look"):  # start with a screenshot of his screen, so the first round can already act
-                    kw["observation"] = look(max_age=45)
-                    # the look taken as the island opened serves the first question only: a second question in
-                    # the same island comes after the first one changed the screen
-                    LOOK["at"] = 0.0
-                    if not kw["observation"]:
-                        notice = LOOK.get("error") or "Righthand cannot see the screen."
-                        kw["context"] = (kw["context"] + f"\n\n(You cannot see the screen right now: {notice})").strip()
+                see = bool(body.get("look"))
+                if see and not body.get("stream"):  # start with what is on his screen, so the first round can already act
+                    notice = first_look(kw)
                 # confirm: true or "all" = he allows every action himself; "risky" = only what sends, pays or deletes;
                 # false = he has switched the question off (Settings). A caller that says nothing cannot show him a
                 # question, so for it such steps are not done at all.
@@ -557,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
                                                       lambda name, args: refuse_risky(name, args, str(body["prompt"]))))
                 core._run_state.island = str(body.get("run") or "")
                 mode = "all" if mode is True else mode if mode in ("all", "risky") else "" if mode is False else "refuse"
-                return self._stream(str(body["prompt"]), kw, confirm=mode, notice=notice)
+                return self._stream(str(body["prompt"]), kw, confirm=mode, see=see, fast={k for k in ("instant", "quick") if body.get(k)},
+                                    held=str(body.get("run") or "") if body.get("held") else "")
             if path == "/todos":
                 import todos
                 t = todos.mark(str(body.get("id", "")), str(body.get("state") or "done"))
@@ -613,6 +610,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/guest" and self._remote_ip() is None:  # another agent on this Mac (computer_mcp.py)
                 import guests
                 return self._json(200, guests.handle(body))
+            if path == "/ask/go":  # the key is up and the question is the same: what was begun may act now
+                gate(str(body.get("run") or "")).set()
+                return self._json(200, {"ok": True})
             if path == "/confirm":
                 return self._json(200, {"ok": answer_confirm(str(body.get("id", "")), bool(body.get("allow")))})
             if path == "/prewarm":
@@ -622,6 +622,9 @@ class Handler(BaseHTTPRequestHandler):
                 paid = bool(body.get("screen") and (core.ASSISTANT_LLM_URL or core.LLM_CLOUD_URL))  # a paid model is not shown the screen ahead of the question
                 ms = warm() if paid else 0
                 seen = look(max_age=0) if body.get("look") else None
+                if paid and body.get("quick") and core.ASSISTANT_LLM_URL and not core.LLM_CLOUD_URL and seen and not core.IMAGE_MARK.search(seen):
+                    # the model on this Mac gets the easy orders first (quick.py): nothing it reads leaves the Mac
+                    core.prewarm("", None, bool(body.get("actions")), screen=True, device=self._device(), observation=seen, here=True)
                 return self._json(200, {"ms": ms if paid else warm(seen)})
             if path == "/nodes/register":
                 return self._register(body)
@@ -707,10 +710,14 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
-    def _stream(self, prompt: str, kw: dict, confirm: str = "", notice: str | None = None) -> None:
+    def _stream(self, prompt: str, kw: dict, confirm: str = "", see: bool = False, fast: set[str] = frozenset(),
+                held: str = "") -> None:
         """One JSON object per line: {"delta"}, {"tool","args"} events, then {"done": result} (or {"error"}).
         With confirm, an action tool first sends {"confirm": {"id","tool","args","summary"}} and waits for
-        POST /confirm {"id", "allow"} (refused after CONFIRM_TIMEOUT s)."""
+        POST /confirm {"id", "allow"} (refused after CONFIRM_TIMEOUT s).
+        held: the run of a question he may still be speaking (app/Early.swift). It is answered, but stops at the first thing
+        it would do until POST /ask/go; everything that acts or looks something up says so through emit() before it does."""
+        wait = gate(held) if held else None
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Transfer-Encoding", "chunked")
@@ -719,6 +726,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         def emit(obj: dict) -> None:
+            if wait and not wait.is_set() and ("tool" in obj or "confirm" in obj):
+                since = time.time()
+                while not wait.wait(0.02):
+                    if self._hung_up() or time.time() - since > HELD_S:
+                        raise core.HungUp
+                LOOK["at"] = 0.0
             data = json.dumps(obj, ensure_ascii=False).encode() + b"\n"
             if self._hung_up():  # the first write after that would still succeed, and the step it announces be done
                 raise core.HungUp
@@ -752,10 +765,27 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 PENDING.pop(cid, None)
 
-        try:
+        def answer() -> dict:
+            if "instant" in fast and kw["actions"] and kw["screen"]:
+                done = quick.instant(prompt, emit, ask)
+                if done:
+                    LOOK["at"] = 0.0  # the screen is another one now
+                    return done
+            notice = first_look(kw, keep=bool(wait)) if see else None
             if notice:
                 emit({"notice": notice})
-            emit({"done": core.run(prompt, on_event=emit, confirm=ask, **kw)})
+            if "quick" in fast and kw["actions"] and kw["screen"] and quick.suits(prompt, kw["context"], kw.get("observation")):
+                done, begun = quick.first(prompt, emit, ask, kw)
+                if done:
+                    return done
+                if begun and begun["steps"]:
+                    kw["context"] = (kw["context"] + quick.so_far(begun)).strip()
+                    kw["observation"] = look(max_age=0) or kw["observation"]
+                    LOOK["at"] = 0.0
+            return core.run(prompt, on_event=emit, confirm=ask, **kw)
+
+        try:
+            emit({"done": answer()})
         except core.HungUp:  # he stopped the run (Esc Esc) or closed the island
             core.log("ask: ended without an answer (stopped, the island closed, or a new request took its place)")
             self.close_connection = True
@@ -796,7 +826,32 @@ def look(max_age: float) -> str | None:
     return LOOK["path"]
 
 
+def first_look(kw: dict, keep: bool = False) -> str | None:
+    """What is on his screen, put with the question. Returns why there is nothing to see, if there is not.
+    keep: the look may still be used by another question (this one was begun early and may be given up)."""
+    kw["observation"] = look(max_age=45)
+    # the look taken as the island opened serves the first question only: a second question in
+    # the same island comes after the first one changed the screen
+    if not keep:
+        LOOK["at"] = 0.0
+    if kw["observation"]:
+        return None
+    why = LOOK.get("error") or "Righthand cannot see the screen."
+    kw["context"] = (kw["context"] + f"\n\n(You cannot see the screen right now: {why})").strip()
+    return why
+
+
 CONFIRM_TIMEOUT = 180
+HELD_S = 90        # he does not hold the key for longer than this without a word
+GATES: dict[str, threading.Event] = {}  # run -> set once he has let go of the key
+
+
+def gate(run: str) -> threading.Event:
+    while len(GATES) > 20:  # those of questions that were given up
+        GATES.pop(next(iter(GATES)), None)
+    return GATES.setdefault(run, threading.Event())
+
+
 PENDING: dict[str, list] = {}  # confirmation id -> [threading.Event, allowed]
 
 

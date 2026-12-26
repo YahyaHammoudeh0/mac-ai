@@ -295,7 +295,7 @@ def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temper
          on_delta: Callable[[str], None] | None = None) -> dict:
     """One LLM turn, as _chat; what keeps the model from answering comes out as NoAnswer."""
     try:
-        return _chat(messages, tools, max_tokens, temperature, timeout, on_delta)
+        return _chat(messages, tools, max_tokens, temperature, getattr(_run_state, "patience", 0) or timeout, on_delta)
     except urllib.error.HTTPError as e:
         raise NoAnswer(said_by(e)) from e
     except socket.timeout as e:  # TimeoutError by another name before Python 3.10
@@ -349,6 +349,23 @@ def _chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, tempe
         cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
         STATS.update(ttft=round((first or 0) * 1000), prompt=usage.get("prompt_tokens"), cached=cached, out=usage.get("completion_tokens"))
         return {"content": content, "tool_calls": calls}
+
+
+TYPES = re.compile(r"^(\s*>?\s*(?:type|write)\s*:?\s)(.*)$", re.I | re.S)
+
+
+def unsaid(step: str) -> str:
+    """A step as the log keeps it: of what is typed (a password, a card number) only how long it was."""
+    return TYPES.sub(lambda m: f"{m.group(1)}[{len(m.group(2))} characters]", step)
+
+
+def unsaid_args(args: dict) -> dict:
+    """The same for a tool's arguments."""
+    do = args.get("do")
+    out = {k: f"[{len(v)} characters]" if k == "text" and isinstance(v, str) else v for k, v in args.items()}
+    if isinstance(do, (list, str)):
+        out["do"] = [unsaid(str(s)) for s in ([do] if isinstance(do, str) else do)]
+    return out
 
 
 class Stopped(Exception):
@@ -606,17 +623,20 @@ def offered(groups: list[str] | None, actions: bool, only: list[str] | None = No
 
 
 def prewarm(system: str, groups: list[str] | None = None, actions: bool = False, only: list[str] | None = None,
-            screen: bool = False, device: str | None = None, observation: str | None = None) -> int:
+            screen: bool = False, device: str | None = None, observation: str | None = None, here: bool = False) -> int:
     """Have the LLM read a system prompt (and its tools) now, so the next run with the same ones answers at once.
     With observation (what is on screen as the island opens) the model reads that too, ahead of the question.
 
     The model server reuses its reading of a prompt only when the next prompt continues it exactly. So the one
     token generated here is kept (ACK) and run() puts it back as an assistant message after the observation:
     the question then extends this very prompt and only the question itself is new (first token in about
-    0.2 s instead of 0.35 s)."""
+    0.2 s instead of 0.35 s).
+
+    here: the model on this Mac, also where another one answers on the island (it gets the easy orders first, quick.py)."""
     t0 = time.time()
+    _run_state.url = ""
     cloud = bool(os.environ.get("RIGHTHAND_LLM_CLOUD_URL"))
-    paid = (ASSISTANT_LLM_URL or LLM_CLOUD_URL) if screen else ""
+    paid = (ASSISTANT_LLM_URL or LLM_CLOUD_URL) if screen and not here else ""
     if cloud and not re.match(r"http://(127\.0\.0\.1|localhost)[:/]", paid):
         return 0  # nothing to warm on someone else's server, and every token there is paid for
     system = system or system_prompt(device, screen)
@@ -705,7 +725,8 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
     ask = f"{context}\n\n{prompt}".strip() if context else prompt
     # what is on his screen goes first, in a message of its own that /prewarm has already had the model read
     seen = [screen_message(observation)] if observation and not past else []
-    if seen and ACK.get("observation") == observation and ACK.get("system") == sys_prompt:
+    here = (_run_state.url or LLM_URL) == LLM_URL
+    if seen and here and ACK.get("observation") == observation and ACK.get("system") == sys_prompt:
         seen.append({"role": "assistant", "content": ACK["text"]})  # continue the pre-read prompt exactly
     # a follow-up (or a change of course while it was working) starts from what is on screen now, after the earlier turns
     again = [screen_message(observation)] if observation and past else []
@@ -748,7 +769,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                     t2 = time.time()
                     r = call_tool("ui_step", {"step": step_text})
                     acted += 1
-                    log(f"> {step_text} -> {r[:120]!r} in {round((time.time() - t2) * 1000)} ms (at {round((time.time() - t1) * 1000)} ms of the round)")
+                    log(f"> {unsaid(step_text)} -> {r[:120]!r} in {round((time.time() - t2) * 1000)} ms (at {round((time.time() - t1) * 1000)} ms of the round)")
                 ok = not r.startswith(("error", REFUSED))
                 if not ok:
                     failed.append({"tool": "ui", "error": f"{step_text}: {r.removeprefix('error: ')[:260]}"})
@@ -852,7 +873,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 t1 = time.time()
                 result = call_tool(name, args)
                 acted += 1 if TOOLS[name].action else 0
-            log(f"tool {name}({json.dumps(args, ensure_ascii=False)[:200]}) -> {len(result)} chars in {round((time.time() - t1) * 1000)} ms")
+            log(f"tool {name}({json.dumps(unsaid_args(args), ensure_ascii=False)[:200]}) -> {len(result)} chars in {round((time.time() - t1) * 1000)} ms")
             if (lines and name in TOOLS and TOOLS[name].action and TOOLS[name].group in ("skills", "mac")
                     and not result.startswith(("error", REFUSED))):
                 # what a skill reports and what is now in front can differ: show the model the facts

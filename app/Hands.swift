@@ -244,6 +244,8 @@ final class Hands {
             do { try menu(app: args["app"] as? String ?? "", path: args["path"] as? String ?? "", inFull: args["in_full"] as? String ?? "",
                           who: Who(args)); json(c, 200, ["ok": true]) }
             catch let e as HandsError { json(c, e.code, ["error": e.message]) } catch { json(c, 500, ["error": "\(error)"]) }
+        case ("GET", "/lands"):  // what Return, Space or a click on "Continue" would answer now
+            json(c, 200, lands())
         case ("GET", "/dialog"):  // a macOS permission or password dialog on screen, in front or not
             json(c, 200, systemDialog())
         case ("POST", "/look"):  // which display positions are on from here on, in points
@@ -340,7 +342,9 @@ final class Hands {
         guard let display = content.displays.first(where: { $0.displayID == on }) ?? content.displays.first else {
             throw HandsError(code: 500, message: "no display found")
         }
-        let mine = content.windows.filter { $0.owningApplication?.processID == getpid() }
+        if window, Vaults.has(NSWorkspace.shared.frontmostApplication) { throw HandsError(code: 403, message: Vaults.note) }
+        let mine = content.windows.filter { $0.owningApplication?.processID == getpid()
+            || Vaults.has(bundle: $0.owningApplication?.bundleIdentifier, name: $0.owningApplication?.applicationName) }
         let cfg = SCStreamConfiguration()
         let w = max(640, min(width, display.width * 2))
         var scale = Double(w) / Double(display.width)
@@ -425,6 +429,7 @@ final class Hands {
     /// front, and what the focused field contains. The agent passes it to the model so its report can be checked.
     private func state() -> String {
         guard let app = NSWorkspace.shared.frontmostApplication else { return "" }
+        if Vaults.has(app) { return "In front: \(app.localizedName ?? "?")." }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.3)
         var s = "In front: \(app.localizedName ?? "?")"
@@ -442,6 +447,43 @@ final class Hands {
             }
         }
         return s + "."
+    }
+
+    /// What the next Return or Space presses, and the words of the dialog it answers: {"button" (Return), "focused" (Space),
+    /// "dialog", "secret"}. "Continue" says nothing about what goes on; the dialog above it does (gui.py, `risky`).
+    private func lands() -> [String: Any] {
+        guard let app = NSWorkspace.shared.frontmostApplication, !Vaults.has(app) else { return [:] }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.3)
+        func name(_ el: AXUIElement) -> String {
+            let t = text(el, kAXTitleAttribute)
+            return String((t.isEmpty ? text(el, kAXDescriptionAttribute) : t).prefix(80))
+        }
+        var out: [String: Any] = [:], writing = false
+        if let f = attr(root, kAXFocusedUIElementAttribute) {
+            let el = f as! AXUIElement, role = text(el, kAXRoleAttribute)
+            if text(el, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { out["secret"] = true }
+            if role == "AXButton" { out["focused"] = name(el) }
+            writing = role == "AXTextArea"  // there Return begins a new line
+        }
+        guard let w = attr(root, kAXFocusedWindowAttribute) else { return out }
+        let window = w as! AXUIElement
+        let kids = attr(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        let sheet = kids.first { text($0, kAXRoleAttribute) == "AXSheet" }
+        let box = sheet ?? window
+        if !writing, let d = attr(box, kAXDefaultButtonAttribute) { out["button"] = name(d as! AXUIElement) }
+        guard sheet != nil || ["AXDialog", "AXSystemDialog"].contains(text(window, kAXSubroleAttribute)) else { return out }
+        var queue = [box], said: [String] = [], visited = 0
+        while !queue.isEmpty, visited < 150, said.count < 12 {
+            let el = queue.removeFirst(); visited += 1
+            if text(el, kAXRoleAttribute) == "AXStaticText" {
+                let t = text(el, kAXValueAttribute)
+                if t.count > 3 { said.append(String(t.prefix(300))) }
+            }
+            queue.append(contentsOf: attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        }
+        out["dialog"] = said.joined(separator: " ")
+        return out
     }
 
     /// macOS's own "X wants access to control Y" and password dialogs. They float over everything without their
@@ -536,6 +578,7 @@ final class Hands {
         var exactHits: [([String: Any], Bool)] = []  // with exactAll: every control with exactly that name, and whether it is the selected one
         try trusted()
         let app = try running(name)
+        if Vaults.has(app) { throw HandsError(code: 403, message: Vaults.note) }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.4)
         describe(app, root)

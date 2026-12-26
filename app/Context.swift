@@ -68,6 +68,22 @@ let BROWSERS: [String: String] = ["com.brave.Browser": "Brave Browser", "com.goo
                                   "com.apple.Safari": "Safari", "company.thebrowser.Browser": "Arc",
                                   "com.microsoft.edgemac": "Microsoft Edge"]
 
+/// Apps that keep passwords. What is in them is never read, photographed or sent, whoever asks: their windows are left out
+/// of every picture, and their text is not looked at. (A vault opened in a browser: agent/tools/gui.py.)
+enum Vaults {
+    private static let bundles = ["com.1password.", "com.agilebits.onepassword", "com.bitwarden.", "org.keepassxc.", "com.dashlane.", "com.lastpass.",
+                                  "me.proton.pass", "com.apple.passwords", "com.apple.keychainaccess", "com.markmcguill.strongbox", "in.sinew.enpass",
+                                  "com.keepersecurity.", "com.nordpass.", "com.nordsec.nordpass", "com.siber.roboform"]
+    private static let names: Set<String> = ["1password", "bitwarden", "keepassxc", "keepass", "macpass", "dashlane", "lastpass", "proton pass", "passwords",
+                                             "keychain access", "strongbox", "enpass", "nordpass", "roboform", "keeper password manager"]
+    static func has(bundle: String?, name: String?) -> Bool {
+        if let b = bundle?.lowercased(), bundles.contains(where: b.hasPrefix) { return true }
+        return names.contains((name ?? "").lowercased())
+    }
+    static func has(_ app: NSRunningApplication?) -> Bool { app.map { has(bundle: $0.bundleIdentifier, name: $0.localizedName) } ?? false }
+    static let note = "This is a password app: Righthand does not read or photograph it"
+}
+
 /// Reads the frontmost app's context. Takes up to about half a second; call it off the main thread.
 func captureContext(of app: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) -> ScreenContext {
     var c = ScreenContext()
@@ -75,6 +91,7 @@ func captureContext(of app: NSRunningApplication? = NSWorkspace.shared.frontmost
     c.app = app.localizedName ?? ""
     c.bundle = app.bundleIdentifier ?? ""
     c.pid = app.processIdentifier
+    if Vaults.has(app) { return c }  // its name, and nothing that is in it
     let el = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(el, 0.25)
 

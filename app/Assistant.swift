@@ -89,7 +89,7 @@ final class AssistantModel: ObservableObject {
 
     /// A new session: read the screen of the app he is in.
     func begin() {
-        task?.cancel(); task = nil; setRun("")
+        unprepare(); task?.cancel(); task = nil; setRun("")
         question = ""; asked = ""; answer = ""; steps = []; pending = nil; phase = .idle; history = []; turns = 0; useContext = true
         allowAll = false; acting = false; failures = []; notice = nil
         conversation = Conversation(); recent = Pref.keepConversations ? Array(Conversations.all.prefix(3)) : []
@@ -109,13 +109,14 @@ final class AssistantModel: ObservableObject {
         var req = URLRequest(url: AGENT.appendingPathComponent("prewarm"))
         req.httpMethod = "POST"; req.timeoutInterval = 30
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["screen": true, "actions": true, "look": true])
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["screen": true, "actions": true, "look": true, "quick": Pref.quickModel])
         URLSession.shared.dataTask(with: req).resume()
     }
 
     /// He says something new while it is still working: what it was doing stops, and it goes on from his words,
     /// knowing what it had been asked and how far it got.
     func interrupt() {
+        unprepare()
         guard phase == .working else { return }
         setRun("")
         let did = steps.map { $0.label }.joined(separator: "; ")
@@ -156,19 +157,74 @@ final class AssistantModel: ObservableObject {
     func ask(_ text: String? = nil) {
         let q = (text ?? question).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, phase != .transcribing else { return }
+        let begun = takePrepared(q)
         interrupt()  // typing or speaking while it works steers it
         question = ""; asked = q; kept = q; answer = ""; steps = []; pending = nil; phase = .working; acting = false
         failures = []; notice = nil; paused = false
         allowAll = !Pref.askBeforeActing
+        if let begun { return goOn(with: begun) }
+        setRun(UUID().uuidString)
+        let body = request(q, run: run)
+        task = Task { [weak self] in await self?.stream(body) }
+    }
+
+    private func request(_ q: String, run id: String) -> [String: Any] {
         // "all": he allows each action. "risky": only what sends, posts, pays or deletes waits for him.
         let confirm: Any = Pref.askBeforeActing ? "all" : (Pref.reviewRisky ? "risky" : false)
         var body: [String: Any] = ["prompt": q, "stream": true, "actions": true, "confirm": confirm, "screen": true,
                                    "max_steps": 24, "max_tokens": 900, "history": history]
         if useContext, !context.isEmpty { body["context"] = context.promptBrief }
-        setRun(UUID().uuidString)
-        body["run"] = run  // its hands stop in the middle of a word once this is no longer the one (Hands.stillWelcome)
+        body["run"] = id  // its hands stop in the middle of a word once this is no longer the one (Hands.stillWelcome)
         if useContext { body["look"] = true }  // it starts with a screenshot of what he is looking at
-        task = Task { [weak self] in await self?.stream(body) }
+        if Pref.instant { body["instant"] = true }
+        if Pref.quickModel { body["quick"] = true }
+        return body
+    }
+
+    // MARK: an answer begun before he has let go of the key (Early.swift)
+
+    /// A request that is under way and held: the service does nothing before /ask/go, and what it says is kept here.
+    private final class Prepared {
+        let text: String, run = UUID().uuidString
+        var task: Task<Void, Never>?
+        var said: [[String: Any]] = [], over = false, failed = false, live = false
+        init(_ text: String) { self.text = text }
+    }
+    private var prepared: Prepared?
+    private var preparedTimes = 0  // for this press: each one is a question to the model, and may be paid for
+
+    func prepare(_ text: String) {
+        guard phase == .listening, prepared?.text != text, preparedTimes < 2 else { return }
+        unprepare()
+        preparedTimes += 1
+        let p = Prepared(text)
+        prepared = p
+        var body = request(text, run: p.run)
+        body["held"] = true
+        p.task = Task { [weak self] in await self?.stream(body, into: p) }
+    }
+
+    func unprepare() {
+        prepared?.task?.cancel(); prepared = nil; preparedTimes = 0
+    }
+
+    private func takePrepared(_ q: String) -> Prepared? {
+        guard let p = prepared, p.text == q, !p.failed else { return nil }
+        prepared = nil; preparedTimes = 0
+        return p
+    }
+
+    private func goOn(with p: Prepared) {
+        setRun(p.run); task = p.task
+        var req = URLRequest(url: AGENT.appendingPathComponent("ask/go"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["run": p.run])
+        URLSession.shared.dataTask(with: req).resume()
+        p.live = true
+        MainActor.assumeIsolated { for o in p.said { apply(o) } }
+        if p.over { finished() }
+        log("ask: it was begun before the key came up")
     }
 
     @MainActor private func apply(_ obj: [String: Any]) {
@@ -204,7 +260,16 @@ final class AssistantModel: ObservableObject {
         if let e = obj["error"] as? String { phase = .failed(e); acting = false; paused = false }
     }
 
-    private func stream(_ body: [String: Any]) async {
+    private func finished() {
+        if phase == .working { phase = .done }
+        if phase == .done {
+            history += [["role": "user", "content": kept], ["role": "assistant", "content": answer]]
+            history = Array(history.suffix(12)); turns += 1
+            if !answer.isEmpty { remember(kept, answer) }
+        }
+    }
+
+    private func stream(_ body: [String: Any], into p: Prepared? = nil) async {
         var req = URLRequest(url: AGENT.appendingPathComponent("ask"))
         req.httpMethod = "POST"; req.timeoutInterval = 600
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -212,25 +277,25 @@ final class AssistantModel: ObservableObject {
         do {
             let (bytes, resp) = try await URLSession.shared.bytes(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                await MainActor.run { phase = .failed("The assistant service answered \((resp as? HTTPURLResponse)?.statusCode ?? 0).") }
+                await MainActor.run {
+                    if let p, !p.live { p.failed = true; return }
+                    phase = .failed("The assistant service answered \((resp as? HTTPURLResponse)?.statusCode ?? 0).")
+                }
                 return
             }
             for try await line in bytes.lines {
                 if Task.isCancelled { return }
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
-                await MainActor.run { apply(obj) }
-            }
-            await MainActor.run {
-                if phase == .working { phase = .done }
-                if phase == .done {
-                    history += [["role": "user", "content": kept], ["role": "assistant", "content": answer]]
-                    history = Array(history.suffix(12)); turns += 1
-                    if !answer.isEmpty { remember(kept, answer) }
+                await MainActor.run {
+                    if let p, !p.live { p.said.append(obj); if obj["error"] != nil { p.failed = true } } else { apply(obj) }
                 }
             }
+            await MainActor.run { if let p, !p.live { p.over = true } else { finished() } }
         } catch {
             if Task.isCancelled { return }
-            await MainActor.run { phase = .failed("Can't reach the assistant (\(error.localizedDescription)). Is app.righthand.agent running?") }
+            await MainActor.run {
+                if let p, !p.live { p.failed = true; return }
+                phase = .failed("Can't reach the assistant (\(error.localizedDescription)). Is app.righthand.agent running?") }
         }
     }
 
@@ -253,7 +318,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func stop() {
-        setRun("")
+        unprepare(); setRun("")
         if pending != nil { decide(false) }
         task?.cancel(); task = nil
         acting = false; allowAll = false; paused = false
@@ -280,22 +345,30 @@ final class AssistantModel: ObservableObject {
     func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(answer, forType: .string) }
 
     /// Speech for "tap then hold Right Option": transcribe the recording, then ask.
-    func askSpoken(_ pcm: Data) {
-        interrupt()
+    func askSpoken(_ pcm: Data, early: EarlyEar? = nil) {
+        if phase == .working { interrupt() }
         phase = .transcribing
+        func asked(_ text: String) {
+            guard phase == .transcribing else { return }  // stopped, or closed, in the meantime
+            phase = .idle
+            if text.isEmpty { unprepare(); phase = .failed("Didn't catch that. Hold Right Option and try again.") } else { ask(text) }
+        }
+        guard let early else { return written(pcm) { asked($0 ?? "") } }
+        early.end(pcm) { [weak self] said in
+            if let said { asked(said) } else { self?.written(pcm) { asked($0 ?? "") } }
+        }
+    }
+
+    /// What was said in this recording (main queue); nil when the speech service does not answer.
+    func written(_ pcm: Data, _ done: @escaping (String?) -> Void) {
         var req = URLRequest(url: URL(string: "\(SPEECH.absoluteString)/dictate?clean=0")!)
         req.httpMethod = "POST"; req.timeoutInterval = 60
         req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         req.httpBody = wavData(pcm)
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            let text = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String ?? "")
+            let text = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["text"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            DispatchQueue.main.async {
-                guard self.phase == .transcribing else { return }  // stopped, or closed, in the meantime
-                self.phase = .idle
-                if text.isEmpty { self.phase = .failed("Didn't catch that. Hold Right Option and try again.") }
-                else { self.ask(text) }
-            }
+            DispatchQueue.main.async { done(text) }
         }.resume()
     }
 }

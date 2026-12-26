@@ -18,6 +18,7 @@ jobs:
           /usr/bin/python3 -m compileall -q scripts bin
           swiftc -O -swift-version 5 -parse-as-library app/SpeakerFrame.swift tests/test_frames.swift -o /tmp/frames && /tmp/frames
           swiftc -O -swift-version 5 -parse-as-library app/Sound.swift app/Rules.swift tests/test_sound.swift -o /tmp/sound && /tmp/sound
+          swiftc -O -swift-version 5 -parse-as-library app/Early.swift tests/test_early.swift -o /tmp/early && /tmp/early
           swiftc -O -swift-version 5 -parse-as-library app/TypedText.swift tests/test_typed.swift -o /tmp/typed && /tmp/typed
       - name: Shell scripts parse
         run: for f in install.sh uninstall.sh app/build.sh scripts/signing.sh bin/righthand bin/righthand-reprocess; do zsh -n "$f"; done

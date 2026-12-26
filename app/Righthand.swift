@@ -61,6 +61,10 @@ enum Pref {
     static var askBeforeActing: Bool { get { d.object(forKey: "askBeforeActing") as? Bool ?? false } set { d.set(newValue, forKey: "askBeforeActing") } }
     static var lookForUpdates: Bool { d.bool(forKey: "lookForUpdates") }
     static var reviewRisky: Bool { get { d.object(forKey: "reviewRisky") as? Bool ?? true } set { d.set(newValue, forKey: "reviewRisky") } }
+    // Three ways to be faster, each of which can be switched off by itself (Settings > Ask Righthand > Speed)
+    static var instant: Bool { d.object(forKey: "instantCommands") as? Bool ?? true }     // plain commands without a model (agent/quick.py)
+    static var quickModel: Bool { d.object(forKey: "quickModel") as? Bool ?? true }       // the model on this Mac gets easy orders first
+    static var early: Bool { d.object(forKey: "earlyAnswer") as? Bool ?? true }           // spoken questions are begun before the key is up (Early.swift)
     static var yieldToUser: Bool { get { d.object(forKey: "yieldToUser") as? Bool ?? true } set { d.set(newValue, forKey: "yieldToUser") } }
     static var showHands: Bool { get { d.object(forKey: "showHands") as? Bool ?? true } set { d.set(newValue, forKey: "showHands") } }
     static var smoothPointer: Bool { get { d.object(forKey: "smoothPointer") as? Bool ?? false } set { d.set(newValue, forKey: "smoothPointer") } }
@@ -368,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var writer = DictationWriter(hud: hud, typist: typist)  // the app's style, and what is typed and taken back (Dictation.swift)
     var optionDown = false
     var comboUsed = false
+    private var early: EarlyEar?   // what listens for the pause at the end of a spoken question
     var pressAt = Date(), releasedAt = Date()
 
     // meeting detection
@@ -672,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self, self.optionDown, self.assistantPress, !self.comboUsed else { return }
                 self.assistant.interrupt()  // speaking while it works: it stops and listens
                 self.assistant.phase = .listening
+                if Pref.early { self.listenEarly(self.pressAt) }
             }
             return
         }
@@ -679,10 +685,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             optionDown = false; assistantPress = false
             let pcm = mic.stopDictation(); setIcon()
             let held = Date().timeIntervalSince(pressAt)
+            let ear = early; early = nil
             if assistant.phase == .listening { assistant.phase = .idle }
-            if !island.assistantOpen { return }  // closed with Esc while speaking: he thought better of it
-            if comboUsed || held < 0.3 || pcm.count < 16000 { return }  // a tap: the assistant is open for typing
-            assistant.askSpoken(pcm)
+            if !island.assistantOpen { assistant.unprepare(); return }  // closed with Esc while speaking: he thought better of it
+            if comboUsed || held < 0.3 || pcm.count < 16000 { assistant.unprepare(); return }  // a tap: the assistant is open for typing
+            assistant.askSpoken(pcm, early: ear)
             return
         }
         if down && !optionDown {
@@ -715,6 +722,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 transcribeAndPaste(pcm)
             }
         }
+    }
+
+    /// While he holds the key and speaks a question: what he has said is written down in his pauses, and the last of them is
+    /// usually the end (Early.swift).
+    private func listenEarly(_ press: Date) {
+        let ear = EarlyEar { [weak self] pcm, done in self?.assistant.written(pcm, done) }
+        ear.onText = { [weak self] said in if self?.early === ear { self?.assistant.prepare(said) } }
+        early = ear
+        func tick() {
+            guard early === ear, optionDown, assistantPress, pressAt == press else { return }
+            ear.hear(mic.dictationSnapshot())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { tick() }
+        }
+        tick()
     }
 
     // Streaming dictation: while the key is held, send the new audio every fraction of a second, get back the

@@ -746,6 +746,52 @@ class Risky(unittest.TestCase):
                 self.assertFalse(self.gui.risky(s), s)
 
 
+class WhatItLandsOn(unittest.TestCase):
+    """Return and "Continue" say nothing about what goes on: the button they press and the dialog they answer do."""
+    setUpClass = classmethod(lambda cls: Risky.setUpClass.__func__(cls))
+
+    def asks(self, step, bundle="com.apple.finder", strict=False, **lands):
+        with mock.patch.object(self.gui, "_front", return_value={"bundle": bundle}), mock.patch.object(self.gui, "_lands_on", return_value=lands):
+            return bool(self.gui.risky(step, strict))
+
+    CHARGE = "Start your plan. You will be charged $49.00 today."
+    DELETE = "Are you sure you want to permanently erase the items in the Trash? You can’t undo this action."
+    SAVE = "Do you want to keep this new document “Untitled”? You can choose to save your changes, or delete this document immediately."
+
+    def test_asks(self):
+        for step, lands in (("key return", dict(button="Delete")), ("key return", dict(button="Empty Trash")), ("key space", dict(focused="Send")),
+                            ("key return", dict(button="OK", dialog=self.DELETE)), ("click Continue", dict(dialog=self.CHARGE)), ("click OK", dict(dialog=self.DELETE)),
+                            ("click the Yes button", dict(dialog=self.DELETE)), ("click Confirm", dict(dialog=self.CHARGE)), ("click موافق", dict(dialog="سيتم حذف الملف")),
+                            ("type hunter2", dict(secret=True)), ("key tab return", dict(button="Pay now")), ("key return", dict(dialog=self.CHARGE))):
+            self.assertTrue(self.asks(step, **lands), (step, lands))
+
+    def test_does_not_ask(self):
+        for step, lands in (("key return", {}), ("key return", dict(button="Open")), ("key return", dict(button="Save", dialog=self.SAVE)), ("click Cancel", dict(dialog=self.DELETE)),
+                            ("key return", dict(button="Cancel", dialog=self.DELETE)), ("click Continue", dict(dialog="Welcome. Choose a language.")), ("click Next", {}),
+                            ("click OK", dict(dialog="The file was saved.")), ("key space", dict(button="Delete")), ("type hello", {}), ("click Documents", dict(dialog=self.DELETE)),
+                            ("key escape", dict(button="Delete")), ("click No", dict(dialog=self.DELETE)), ("click Close", dict(dialog=self.DELETE))):
+            self.assertFalse(self.asks(step, **lands), (step, lands))
+
+    def test_only_what_needs_it_is_looked_up(self):
+        def never():
+            raise AssertionError("looked")
+        with mock.patch.object(self.gui, "_front", return_value={"bundle": "com.apple.finder"}), mock.patch.object(self.gui, "_lands_on", never):
+            for step in ("click Documents", "scroll down", "open Mail", "key cmd+n", "key escape", "click Reply", "go x.com", "key down down"):
+                self.assertFalse(self.gui.risky(step), step)
+
+    def test_vaults_in_a_browser(self):
+        for url in ("https://vault.bitwarden.com/#/vault", "https://my.1password.com/home", "https://passwords.google.com/", "https://pass.proton.me/u/0", "https://lastpass.com/vault/"):
+            self.assertTrue(self.gui.VAULT_SITES.match(url), url)
+        for url in ("https://bitwarden.com/pricing", "https://example.com/?u=https://vault.bitwarden.com/", "https://notlastpass.com/", "https://google.com/", "https://proton.me/mail"):
+            self.assertFalse(self.gui.VAULT_SITES.match(url), url)
+        page = json.dumps({"url": "https://vault.bitwarden.com/#/vault", "title": "Vault", "ready": "complete", "items": [["c", "hunter2"]], "text": "hunter2"})
+        with mock.patch.object(self.gui, "_web_js", return_value=page):
+            self.assertNotIn("hunter2", self.gui._web_observe("com.brave.Browser", ""))
+        with mock.patch.object(self.gui, "_web_js", return_value="https://vault.bitwarden.com/"), mock.patch.object(self.gui, "_front", return_value={"bundle": "com.brave.Browser"}):
+            with self.assertRaises(RuntimeError):
+                self.gui._capture()
+
+
 class ModelChoice(unittest.TestCase):
     LOCAL = {"RIGHTHAND_LLM_LOCAL_MODEL": "Qwen4-35B-A3B-oQ3h-mtp"}
 

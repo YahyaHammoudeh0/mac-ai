@@ -306,6 +306,8 @@ def _on_screen(x: float, y: float, which: str = "shown") -> tuple[float, float]:
 def _capture(width: int | None = None, window: bool = False, max_pixels: int | None = None, rect: tuple | None = None) -> Path:
     """Screenshot of the main display at `screen_width` pixels across, or (window=True) of just the front window at
     that same scale. Righthand's own island is never in it (its window is excluded from capture)."""
+    if _vault_page():
+        raise RuntimeError("a password vault is open in the browser: Righthand does not photograph it")
     SHOT_DIR.mkdir(exist_ok=True)
     raw, small = SHOT_DIR / "screen.jpg", SHOT_DIR / f"screen-{time.time_ns()}.jpg"
     for old in SHOT_DIR.glob("screen-*.jpg"):
@@ -677,6 +679,21 @@ def _web_js(bundle: str, js: str, timeout: int = 12, op: str = "") -> str:
     return p.stdout.strip()
 
 
+# A vault opened in a browser is one too (Context.swift, Vaults). Not covered: the small window of a password extension.
+VAULT_SITES = re.compile(r"^https?://(?:(?:vault|app)\.bitwarden\.(?:com|eu)|(?:[\w-]+\.)?1password\.(?:com|eu|ca)|passwords\.google\.com|(?:[\w-]+\.)?lastpass\.com|"
+                         r"app\.dashlane\.com|pass\.proton\.me|keepersecurity\.(?:com|eu)|app\.nordpass\.com)(?:[/:?#]|$)", re.I)
+
+
+def _vault_page() -> bool:
+    bundle = _front().get("bundle", "")
+    if bundle not in JS_BROWSERS or not _scripts_ok(bundle):
+        return False
+    try:
+        return bool(VAULT_SITES.match(_web_js(bundle, "location.href", timeout=2)))
+    except Exception:  # noqa: BLE001  no page there
+        return False
+
+
 def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
     d: dict = {}
     deadline = time.time() + 3  # a page that is still loading gets up to 3 s
@@ -686,6 +703,8 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
         if (d.get("ready") in ("interactive", "complete") and d.get("items") and (d.get("text") or d.get("canvas"))) or time.time() > deadline:
             break
         time.sleep(0.06)
+    if VAULT_SITES.match(str(d.get("url") or "")):
+        return f"In front: {JS_BROWSERS[bundle]}, with a password vault open. Righthand does not read or photograph it."
     controls = [i[1] for i in d.get("items", []) if i[0] == "c"]
     fields = [f'{i[1] or "field"}="{i[2]}"' for i in d.get("items", []) if i[0] == "field"]
     SEEN["at"] = time.time()
@@ -833,6 +852,64 @@ STRICT_WORDS = re.compile(r"\b(confirm|approve|authori[sz]e|accept|agree|sign|ca
 RISKY_KEYS = re.compile(r"\b(cmd\+(shift\+)?(delete|backspace|return|enter)|cmd\+shift\+d|cmd\+option\+(shift\+)?(delete|backspace))\b")
 
 
+# "Continue" and Return do whatever the dialog they answer is about: there its words decide, not those on the button.
+GO_AHEAD = re.compile(r"^(?:click|press|tap|doubleclick)?\s*(?:on\s+)?(?:the\s+)?(?:ok(?:ay)?|yes|continue|confirm|proceed|accept|agree|allow|apply|done|next|finish|submit|"
+                      r"go ahead|got it|sure|ja|oui|s(?:i|í)|weiter|continuer|continuar|نعم|موافق|متابعة|استمرار|تأكيد|تاكيد|حسن(?:ا|ًا))(?:\s+button)?$", re.I)
+BACKS_OUT = re.compile(r"^\s*(?:cancel|no|not now|close|don['’]t(?! save)|do not|keep|later|back|go back|dismiss|stay|abbrechen|annuler|cancelar|لا|إلغاء|الغاء|إغلاق)\b", re.I)
+DIALOG_RISK = re.compile(r"\b(?:you will be charged|will be billed|card ending|total due|per month|subscription (?:starts|begins|renews)|cannot be undone|can['’]t be undone|"
+                   r"permanently|for good|irreversible|delet\w+|eras\w+|uninstall\w*|move(?:d)? to the (?:trash|bin)|overwrit\w+|will be (?:lost|replaced|sent|removed|posted)|purchase|payment|"
+                   r"pay(?: now)?|buy|place (?:your |the )?order|send (?:this|the|your|a|it)|l(?:ö|oe)schen|kaufen|supprimer|acheter|eliminar|comprar)\b|حذف|مسح|دفع|شراء|لا يمكن التراجع|نهائي(?:ا|ًا)", re.I)
+
+
+JS_LANDS = """(() => { const own = e => (e.getAttribute('aria-label') || e.innerText || e.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 3 && r.height > 3 && getComputedStyle(e).visibility !== 'hidden'; };
+  const a = document.activeElement, out = {button: '', dialog: '', secret: false};
+  if (a && a !== document.body) {
+    const role = a.getAttribute('role') || '';
+    out.secret = a.type === 'password';
+    if (a.tagName === 'BUTTON' || role === 'button' || /^(submit|button)$/.test(a.type || '')) out.button = own(a);
+    else if (a.form && a.tagName === 'INPUT' && a.type !== 'search' && !/search|combobox/.test(role) && !/search|^q$/i.test(a.name + ' ' + a.id + ' ' + (a.placeholder || ''))) {
+      const b = [...a.form.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')].find(vis); if (b) out.button = own(b); } }
+  const d = [...document.querySelectorAll('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')].filter(vis).pop();
+  if (a && (a.isContentEditable || a.tagName === 'TEXTAREA') && /\\b(message|reply|comment|nachricht|mensaje)\\b|رسالة|تعليق/i.test((a.getAttribute('aria-label') || '') + ' ' + (a.getAttribute('aria-placeholder') || a.placeholder || ''))) out.button = 'Send';
+  if (d) out.dialog = d.innerText.replace(/\\s+/g, ' ').trim().slice(0, 600);
+  return JSON.stringify(out); })()"""
+
+
+def _lands_on() -> dict:
+    """What Return or a click on "Continue" would do now: {"button": the one that Return presses, "dialog": the words of the
+    dialog it answers, "secret": whether the keyboard is in a password field}. Empty where it cannot be told."""
+    out: dict = {}
+    try:
+        out = json.loads(_hands("/lands", timeout=3)[0])
+    except (HandsDown, RuntimeError, ValueError):
+        pass
+    bundle = _front().get("bundle", "")
+    if bundle in JS_BROWSERS and _scripts_ok(bundle) and not out.get("dialog"):
+        try:
+            page = json.loads(_web_js(bundle, JS_LANDS, timeout=2) or "{}")
+            out = {**{k: page.get(k) or out.get(k) for k in ("button", "dialog", "secret")}, "focused": page.get("button")}
+        except Exception as e:  # noqa: BLE001  the page does not say
+            core.log(f"gui: the page did not say what Return does there ({type(e).__name__})")
+    return out
+
+
+def _by_what_it_lands_on(button: str = "", space: bool = False) -> str:
+    """Why this answer to a dialog, or this press of a button that is not named in the step, deserves his eyes; or ""."""
+    at = _lands_on()
+    button = button or str(at.get("focused" if space else "button") or "")
+    if space and not button:
+        return ""  # a space
+    m = RISKY_WORDS.search(button)
+    if m:
+        return f'This presses "{_short(button, 40)}".'
+    if button and (BACKS_OUT.search(button) or not GO_AHEAD.match(button)):
+        return ""  # it says itself what it does ("Save"), whatever else the dialog speaks of
+    text = str(at.get("dialog") or "")
+    m = DIALOG_RISK.search(text)
+    return f'It answers a dialog that says: "{_short(text, 140)}"' if m else ""
+
+
 def _in_a_field() -> bool:
     """Whether the keyboard is in a field, where Delete takes back a letter and Space is a space."""
     try:
@@ -851,6 +928,8 @@ def risky(step: str, strict: bool = False) -> str:
     if verb in ("drag", "draw"):
         return "This moves something to the Trash." if re.search(r"\b(trash|bin)\b", rest, re.I) or RISKY_WORDS.search(rest) else ""
     if verb in ("type", "write"):
+        if _lands_on().get("secret"):
+            return "This types into a password field."
         if "\\n" not in typed and "\n" not in typed and "\r" not in typed:
             return ""
         front = _front().get("bundle")
@@ -869,6 +948,10 @@ def risky(step: str, strict: bool = False) -> str:
         front = _front().get("bundle")
         if pressed & {"return", "enter"} and front in MESSENGERS:
             return "This sends the message."
+        if pressed & {"return", "enter", "space"}:
+            why = _by_what_it_lands_on(space=not pressed & {"return", "enter"})
+            if why:
+                return why
         if strict and pressed & {"return", "enter"} and front not in WRITERS:
             return "Return sends, runs or confirms something in many places."
         if strict and pressed & {"delete", "backspace", "forwarddelete", "space"} and not _in_a_field():
@@ -877,6 +960,10 @@ def risky(step: str, strict: bool = False) -> str:
     m = RISKY_WORDS.search(rest)  # a click or a menu item
     if m:
         return f'This will "{m.group(0).strip().lower()}".'
+    if GO_AHEAD.match(rest):
+        why = _by_what_it_lands_on(rest)
+        if why:
+            return why
     if strict and re.match(r"@?\s*\d+(\.\d+)?\s*,", rest) and not RECT.get("canvas"):
         return "It clicks at a place it saw in a picture, on something it does not name."
     m = STRICT_WORDS.search(rest) if strict else None

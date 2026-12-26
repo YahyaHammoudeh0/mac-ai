@@ -18,7 +18,7 @@ rm -rf build && mkdir -p $OUT/Contents/MacOS
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.4 \
   -framework AppKit -framework AVFoundation -framework CoreAudio -framework SwiftUI \
   -framework ScreenCaptureKit -framework Network \
-  Righthand.swift Rules.swift Sound.swift UI.swift TypedText.swift Dictation.swift DictationSettings.swift Settings.swift ModelSettings.swift Job.swift Health.swift Todos.swift Before.swift Meetings.swift After.swift People.swift MeetingPlayer.swift Conversations.swift Routines.swift RoutineCard.swift Subtitles.swift Bar.swift Notch.swift Assistant.swift Find.swift Context.swift SpeakerFrame.swift CallWindow.swift Hands.swift Guests.swift Overlay.swift -o $OUT/Contents/MacOS/Righthand
+  Righthand.swift Rules.swift Sound.swift UI.swift TypedText.swift Dictation.swift DictationSettings.swift Settings.swift ModelSettings.swift Job.swift Health.swift Todos.swift Before.swift Meetings.swift After.swift People.swift MeetingPlayer.swift Conversations.swift Routines.swift RoutineCard.swift Subtitles.swift Bar.swift Notch.swift Assistant.swift Early.swift Find.swift Context.swift SpeakerFrame.swift CallWindow.swift Hands.swift Guests.swift Overlay.swift -o $OUT/Contents/MacOS/Righthand
 cp Info.plist $OUT/Contents/Info.plist
 if [[ ! -f AppIcon.icns ]]; then  # generated once, then kept in the repo
   swiftc -O make-icon.swift -o build/make-icon && build/make-icon build/AppIcon.iconset
