@@ -12,6 +12,7 @@ import http.client
 import importlib.util
 import json
 import os
+import queue
 import re
 import socket
 import sys
@@ -294,18 +295,61 @@ def said_by(e: urllib.error.HTTPError) -> str:
 def chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temperature: float = 0.2, timeout: int = 300,
          on_delta: Callable[[str], None] | None = None) -> dict:
     """One LLM turn, as _chat; what keeps the model from answering comes out as NoAnswer."""
+    line = Line(getattr(_run_state, "gone", None))
     try:
-        return _chat(messages, tools, max_tokens, temperature, getattr(_run_state, "patience", 0) or timeout, on_delta)
-    except urllib.error.HTTPError as e:
-        raise NoAnswer(said_by(e)) from e
-    except socket.timeout as e:  # TimeoutError by another name before Python 3.10
-        raise NoAnswer("The model took too long to answer.") from e
-    except (OSError, http.client.HTTPException) as e:
-        raise NoAnswer("The model could not be reached. It may be starting: try again in a moment.", reached=False) from e
+        return _chat(messages, tools, max_tokens, temperature, getattr(_run_state, "patience", 0) or timeout, on_delta, line)
+    except Exception as e:
+        if line.cut:
+            raise HungUp from e
+        if isinstance(e, urllib.error.HTTPError):
+            raise NoAnswer(said_by(e)) from e
+        if isinstance(e, socket.timeout):  # TimeoutError by another name before Python 3.10
+            raise NoAnswer("The model took too long to answer.") from e
+        if isinstance(e, (OSError, http.client.HTTPException)):
+            raise NoAnswer("The model could not be reached. It may be starting: try again in a moment.", reached=False) from e
+        raise
+    finally:
+        line.done.set()
+
+
+class Line:
+    """The connection to the model's server on this Mac, cut as soon as whoever asked has hung up. (That was noticed only with
+    the model's next words. While he speaks, every pause starts a question that the next one replaces, and those went on
+    thinking for up to half a minute, on his plan.)"""
+
+    def __init__(self, gone: Callable[[], bool] | None) -> None:
+        self.gone, self.cut, self.done, self.sock = gone, False, threading.Event(), None
+
+    def open(self, req: urllib.request.Request, timeout: float):
+        if not self.gone or req.type != "http":
+            return urllib.request.urlopen(req, timeout=timeout)
+        line = self
+
+        class Kept(http.client.HTTPConnection):
+            def connect(self) -> None:
+                super().connect()
+                line.sock = self.sock
+
+        class Handler(urllib.request.HTTPHandler):
+            def http_open(self, r):
+                return self.do_open(Kept, r)
+
+        threading.Thread(target=self._watch, daemon=True).start()
+        return urllib.request.build_opener(Handler).open(req, timeout=timeout)
+
+    def _watch(self) -> None:
+        while not self.done.wait(0.1):
+            if self.sock is not None and self.gone():
+                self.cut = True
+                try:
+                    self.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # it has just ended by itself
+                return
 
 
 def _chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, temperature: float = 0.2, timeout: int = 300,
-         on_delta: Callable[[str], None] | None = None) -> dict:
+         on_delta: Callable[[str], None] | None = None, line: Line | None = None) -> dict:
     """One LLM turn. With on_delta the reply is streamed and each piece of text is passed on as it is generated."""
     body = {"model": "local", "messages": messages, "max_tokens": max_tokens, "temperature": temperature,
             "chat_template_kwargs": {"enable_thinking": False}}
@@ -316,19 +360,19 @@ def _chat(messages: list[dict], tools: list[dict] | None, max_tokens: int, tempe
         body["stream_options"] = {"include_usage": True}
     req = urllib.request.Request((getattr(_run_state, "url", "") or LLM_URL), data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with (line or Line(None)).open(req, timeout) as r:
         if not on_delta:
             return json.load(r)["choices"][0]["message"]
         content, calls, first, usage, ended = "", [], None, {}, False
         for raw in r:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data:"):
+            said = raw.decode("utf-8", "replace").strip()
+            if not said.startswith("data:"):
                 continue
-            if line[5:].strip() == "[DONE]":
+            if said[5:].strip() == "[DONE]":
                 ended = True
                 continue
             try:
-                obj = json.loads(line[5:])
+                obj = json.loads(said[5:])
                 if obj.get("error"):  # it stopped in the middle, and says why
                     why = obj["error"].get("message") if isinstance(obj["error"], dict) else obj["error"]
                     raise NoAnswer(f"The model stopped answering: {str(why).strip()[:300]}")
@@ -379,6 +423,9 @@ class Stopped(Exception):
     """A run nobody waits for has made way for something else."""
 
 
+DRAWING_ON = ("(These are being drawn. Go straight on with the next five or six shapes. Once all he asked for is there, reply with one short line "
+              "for him instead; you are then shown the canvas.)")
+ONE_SHAPE_ONLY = re.compile(r"is not on the drawing area|needs (?:a position|at least two|two opposite)|has no tool called")  # the others can still be drawn
 REFUSED = "This action was not allowed: the answer was no."  # what the model is told when he presses Don't Allow
 STATS: dict = {}  # timing of the last streamed LLM turn, for the log
 QUESTION = re.compile(r"\?|\b(tell me|what|how many|how much|which|who|whose|when|where|why|is there|are there|does|do i|"
@@ -391,8 +438,8 @@ class ActionLines:
     Writing a tool call instead costs about 40 tokens (0.4 s) before anything can start. Text on other lines is
     the reply to him and is passed on as it is written."""
 
-    def __init__(self, do: Callable[[str], str], say: Callable[[str], None], hold_text: bool):
-        self.do, self.say, self.hold_text = do, say, hold_text
+    def __init__(self, do: Callable[[str], str], say: Callable[[str], None], hold_text: bool, unseen: Callable[[], bool] = lambda: False):
+        self.do, self.say, self.hold_text, self.unseen = do, say, hold_text, unseen
         self.mode = "start"          # start of a line | action | text
         self.line = ""
         self.steps: list[tuple[str, str]] = []   # (step, result)
@@ -428,7 +475,7 @@ class ActionLines:
     def _text(self, ch: str) -> None:
         self.text += ch
         hold = self.hold_text() if callable(self.hold_text) else self.hold_text
-        if not (self.steps and hold) and not self.failed:
+        if not ((self.steps or self.unseen()) and hold) and not self.failed:
             self.say(ch)
 
     VERBS = {"click", "doubleclick", "double-click", "rightclick", "right-click", "tap", "type", "write", "key", "press",
@@ -451,6 +498,52 @@ class ActionLines:
         result = self.do(step)
         self.steps.append((step, result))
         self.failed = result.startswith(("error", REFUSED))
+
+
+class Ahead:
+    """Shapes on a drawing area (tools/gui.py: "draw ..."), drawn in their order while the model already writes the next ones.
+    A shape takes about as long to draw as to write, and until 2026-12-26 each waited for the other."""
+
+    def __init__(self) -> None:
+        self.todo: queue.Queue = queue.Queue()
+        self.running = False
+        self.ended: BaseException | None = None  # he stopped it, in the middle of a shape
+        self.broken = ""    # why no further shape can be drawn (another app is in front, ...)
+        self.unseen = 0     # shapes the model has not been shown yet
+        self.bad: list[str] = []  # those of them that could not be drawn, with the reason
+
+    def add(self, draw: Callable[[], None]) -> None:
+        if self.ended:
+            raise self.ended
+        if not self.running:
+            self.running = True
+            threading.Thread(target=self._work, args=(dict(_run_state.__dict__),), daemon=True).start()
+        self.unseen += 1
+        self.todo.put(draw)
+
+    def _work(self, state: dict) -> None:
+        _run_state.__dict__.update(state)  # whose request this is
+        while True:
+            draw = self.todo.get()
+            try:
+                if draw is None:
+                    return
+                if not self.ended and not self.broken:
+                    draw()
+            except BaseException as e:  # noqa: BLE001  raised where the run itself goes on
+                self.ended = e
+            finally:
+                self.todo.task_done()
+
+    def wait(self) -> None:
+        self.todo.join()
+        if self.ended:
+            raise self.ended
+
+    def close(self) -> None:
+        self.ended = self.ended or Stopped()  # the run is over: what is still waiting is not drawn any more
+        if self.running:
+            self.todo.put(None)
 
 
 # Words that mean a mark on the screen was asked for, and words in a reply that announce more work instead of reporting it done
@@ -693,7 +786,16 @@ def screen_message(observation: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": text}, img["content"][1]] if img else text}
 
 
-def run(prompt: str, *, context: str = "", system: str | None = None, groups: list[str] | None = None,
+def run(prompt: str, **kw) -> dict:
+    """Run the tool loop: see _run."""
+    ahead = Ahead()
+    try:
+        return _run(prompt, ahead, **kw)
+    finally:
+        ahead.close()
+
+
+def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = None, groups: list[str] | None = None,
         actions: bool = False, max_steps: int = 6, max_tokens: int = 700, temperature: float = 0.2,
         on_event: Callable[[dict], None] | None = None, only: list[str] | None = None,
         history: list[dict] | None = None, device: str | None = None,
@@ -710,6 +812,12 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
     # the island's own requests go to the assistant's model when one is set; every other caller gets the local one, or the
     # one it names (url: a routine for which the paid model was chosen, agent/routines.py)
     _run_state.url = url or (ASSISTANT_LLM_URL if (screen and not system and ASSISTANT_LLM_URL) else "")
+    if on_event:
+        tell, one = on_event, threading.Lock()
+
+        def on_event(e: dict) -> None:  # shapes are drawn by a thread of their own
+            with one:
+                tell(e)
     NOTICE["emit"] = on_event
     log(f"ask: {asked_for(prompt)[:300]!r}" + (" (with the screen)" if observation else ""))
     avail = offered(groups, actions, only)
@@ -761,8 +869,32 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
         t1 = time.time()
         actor = None
         if lines and on_event and not last:
+            def draw(step_text: str, did: dict) -> None:
+                on_event({"tool": "ui", "args": did["args"]})
+                t2 = time.time()
+                did["result"] = r = call_tool("ui_step", {"step": step_text})
+                log(f"> {unsaid(step_text)} -> {r[:120]!r} in {round((time.time() - t2) * 1000)} ms (at {round((time.time() - t0) * 1000)} ms)")
+                why = ""
+                if r.startswith("error"):
+                    why = f"{step_text}: {r.removeprefix('error: ')[:260]}"
+                    failed.append({"tool": "ui", "error": why})
+                    ahead.bad.append(why)
+                    if not ONE_SHAPE_ONLY.search(r):
+                        ahead.broken = r
+                on_event({"result": {"tool": "ui", "ok": not why, "error": why}})
+
             def do(step_text: str) -> str:
                 nonlocal acted
+                if not url and "gui_shape" in TOOLS and call_tool("gui_shape", {"step": step_text}) == "yes" and not (
+                        confirm and not confirm("ui", {"do": [step_text]})):
+                    if ahead.broken:
+                        return ahead.broken
+                    did = {"tool": "ui", "args": {"do": [step_text]}, "result": ""}
+                    steps.append(did)
+                    acted += 1
+                    ahead.add(lambda: draw(step_text, did))
+                    return "being drawn"
+                ahead.wait()
                 on_event({"tool": "ui", "args": {"do": [step_text]}})
                 verb = step_text.split()[0].lower().rstrip(":")
                 if repeats.get(step_text, 0) >= 2 and ("@" in step_text or verb in ("point", "hover")):  # the same spot a third time
@@ -787,7 +919,7 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
             # what it says after its lines is a guess until it has seen the result, when he asked a question or
             # when it drew something (a drawing can only be checked by looking at it)
             drew = lambda: bool(call_tool("gui_drew", {})) if "gui_drew" in TOOLS else False  # noqa: E731
-            actor = ActionLines(do, lambda d: on_event({"delta": d}), hold_text=lambda: asks or drew())
+            actor = ActionLines(do, lambda d: on_event({"delta": d}), hold_text=lambda: asks or ahead.unseen or drew(), unseen=lambda: bool(ahead.unseen))
         msg = chat(messages, None if last else schemas, max_tokens, temperature,
                    on_delta=(actor.feed if actor else (lambda d: on_event({"delta": d}))) if on_event else None)
         if actor:
@@ -800,6 +932,25 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
         if actor:
             typed_before = {st for st, _ in actor.steps}
             repeats = {st: repeats.get(st, 0) + 1 for st in typed_before}  # how many turns running each line has been written
+        if ahead.unseen and not calls:
+            wrote = "\n".join(f"> {st}" for st, _ in actor.steps) if actor else ""
+            if actor and actor.steps and actor.steps[-1][1] == "being drawn" and not actor.failed and not actor.text.strip():
+                # the next ones can be written meanwhile. (Their places are known: a picture of these is not needed for that.)
+                messages += [{"role": "assistant", "content": wrote}, {"role": "user", "content": DRAWING_ON}]
+                continue
+            ahead.wait()  # it says that this is all: now it is shown what has become of it
+            seen_now = call_tool("ui_after", {"brief": not asks}, limit=None)
+            shots = IMAGE_MARK.findall(seen_now)
+            bad = ahead.bad + [f"{st}: {r}" for st, r in (actor.steps if actor else []) if r.startswith(("error", "not run", REFUSED))]
+            ahead.unseen, ahead.bad, ahead.broken = 0, [], ""
+            body = IMAGE_MARK.sub("", seen_now).strip() + ("\nNot drawn:\n" + "\n".join(f"> {b}" for b in bad) if bad else "")
+            messages.append({"role": "assistant", "content": wrote or answer or "Done."})
+            drop_old_images(messages) if shots else None
+            img = image_message(shots[-1]) if shots else None
+            messages.append({"role": "user", "content": [{"type": "text", "text": body}, img["content"][1]] if img else body})
+            answer = ""
+            if not last:
+                continue
         if actor and actor.steps:
             answer = actor.text.strip()
             if not calls:
@@ -835,6 +986,8 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 continue
         if not calls:
             break
+        if ahead.unseen:
+            ahead.wait()
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         round_ok, say = True, None
         repeated = 0

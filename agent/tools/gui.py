@@ -728,17 +728,7 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
             CANVAS.clear()
             CANVAS.update(client=d["canvas"], view=d["view"], win=d["win"], screen=d["screen"], bundle=bundle)
         w, h = d["canvas"][2] - d["canvas"][0], d["canvas"][3] - d["canvas"][1]
-        text += (f"\nThis page is a drawing area (a canvas, {round(w)} by {round(h)} points; nothing on it has a name). Positions on it are "
-                 "@x,y, with @0,0 its top-left corner and @1000,1000 its bottom-right: 'drag @200,300 to @450,500' "
-                 "draws with the tool that is selected, 'click @x,y' clicks there. Toolbars cover its edges: stay "
-                 "between 150 and 850. A shape is made by choosing its tool and dragging from one corner to the "
-                 "opposite corner (a click alone makes nothing), an arrow or line by dragging from its start to its "
-                 "end. The app goes back to its selection tool after every shape: choose the tool again before "
-                 "EACH shape, or a drag only selects. To write inside a shape: 'doubleclick @x,y' at its middle, 'type the words', 'key escape'. "
-                 "Never type unless a text box is open: letters are the app's shortcut keys. A shape with nothing "
-                 "inside it is picked by clicking its outline or its words, not its empty middle. After drawing you "
-                 "are shown a picture of the result to check: if it is right, say so and stop; never draw the same "
-                 "thing twice.")
+        text += (f"\nThis page is a drawing area (a canvas, {round(w)} by {round(h)} points; nothing on it has a name). " + how_to_draw(w, h))
         mapped = PAGE_MAP.get((bundle, tuple(d["view"]), tuple(d["win"])))
         if picture and mapped:  # where the page sits is known from before: show what is on the canvas now
             try:
@@ -751,6 +741,192 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
         else:
             text += " To see what is already drawn on it, call gui_look first."
     return text
+
+
+# One line per finished shape. (Until 2026-12-26 each stroke was a line of its own, after another that chose the tool, and a
+# box in perspective took 16 of them. The model worked such a drawing out in full before it wrote the first line: 53 s
+# in which nothing was to be seen.)
+HOW_TO_DRAW = """Positions on it are @x,y, with @0,0 its top-left corner and @1000,1000 its bottom-right. Toolbars cover its edges: stay between 150 and 850. Draw with one line per shape; its tool and colours are chosen for you:
+> draw rectangle @200,300 @450,500        (two opposite corners; the same for ellipse and diamond)
+> draw line #2f9e44 #b2f2bb @500,300 @600,250 @700,300 @600,350 @500,300        (straight from each position to the next, as many as you like; ending where it began closes it, and a closed shape can be filled)
+> draw curve @200,200 @260,150 @330,190        (the same, but smooth: hills, clouds, limbs)
+> draw arrow @450,400 @600,400
+> draw rectangle @200,600 @350,700: Sign up        (words inside a shape; words alone: draw text @300,560: Title)
+For anything isometric or in 3D give three numbers, @x,y,z, and Righthand works out the slant: x runs 0-100 to the lower right, y 0-100 to the lower left, z is the height above the ground. (The ground's back corner @0,0,0 lies at __BACK__, @100,0,0 at __RIGHT__, @100,100,0 at __FRONT__, @0,100,0 at __LEFT__.) All shapes take them, and there are two more:
+> draw block #1e1e1e #ffec99 @20,10,0 @45,30,18        (a box between two opposite corners, its three visible sides drawn: ground, walls, stands, trunks)
+> draw circle #2f9e44 #b2f2bb @60,20,14 6        (a round thing of that radius about that place: a treetop, a head, a ball)
+A roof or a wall is a closed line: draw line #e03131 #ffc9c9 @45,10,18 @45,30,18 @32,30,28 @32,10,28 @45,10,18. What has a larger x or y stands further to the front, so it comes later.
+A first colour is the line's, a second one fills it; without them it is black and see-through. Lines: #1e1e1e #e03131 #2f9e44 #1971c2 #f08c00. Fills: #ffc9c9 #b2f2bb #a5d8ff #ffec99 (there is no white: leave that unfilled). What is filled hides what was drawn before it, so go from the back to the front, and keep what you add later clear of what it would wrongly cover.
+He is watching the canvas. A small drawing or an addition (up to ten shapes) you write in one go, straight away and by eye, ending with one short line for him. Anything larger in stages: reply with only the first five or six shapes, the largest and furthest back, without working out the rest. You are asked for the next five or six while these are being drawn, and so on until all he asked for is there; then you are shown the canvas.
+To take something away: 'click @x,y' on its outline, or 'click Selection' and 'drag' a box around it, then 'key delete'. Everything: 'key cmd+a', 'key delete'. When most of it has to change, clearing it and drawing anew is quicker than mending. Never type unless a text box is open: letters are the app's shortcut keys."""
+
+# what he may call it -> the tool's name in the drawing app, and in Excalidraw's own page, where names depend on the language
+SHAPES = {"line": ("Line", "line"), "polyline": ("Line", "line"), "polygon": ("Line", "line"), "curve": ("Line", "line"), "rectangle": ("Rectangle", "rectangle"),
+          "rect": ("Rectangle", "rectangle"), "square": ("Rectangle", "rectangle"), "box": ("Rectangle", "rectangle"), "ellipse": ("Ellipse", "ellipse"),
+          "circle": ("Ellipse", "ellipse"), "block": ("Line", "line"), "oval": ("Ellipse", "ellipse"), "diamond": ("Diamond", "diamond"), "arrow": ("Arrow", "arrow"),
+          "freehand": ("Draw", "freedraw"), "pen": ("Draw", "freedraw"), "text": ("Text", "text")}
+PLACE = r"@\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?){1,2}"
+DRAW = re.compile(rf"^({'|'.join(SHAPES)})\b\s*((?:(?:#[0-9a-f]{{6}}|transparent)\s+)*)((?:(?:to\s+)?{PLACE}\s*)+)(\d+(?:\.\d+)?\s*)?(?::\s*(.*))?$", re.I | re.S)
+
+
+def _isometric(x: float, y: float, z: float, w: float, h: float) -> tuple[float, float]:
+    """A place in a scene (0-100 to the lower right, 0-100 to the lower left, height) -> @x,y on a drawing area of that size."""
+    half = min(0.35 * w, 0.6 * h)  # the ground is a diamond twice as wide as it is high, with its front corner near the bottom
+    return (0.5 * w + (x - y) / 100 * half) / w * 1000, (0.86 * h - half + (x + y) / 200 * half - z / 100 * half * 1.118) / h * 1000
+
+
+def how_to_draw(w: float, h: float) -> str:
+    out = HOW_TO_DRAW
+    for mark, place in (("__BACK__", (0, 0)), ("__RIGHT__", (100, 0)), ("__FRONT__", (100, 100)), ("__LEFT__", (0, 100))):
+        out = out.replace(mark, "@{:.0f},{:.0f}".format(*_isometric(*place, 0, w, h)))
+    return out
+
+
+PENS: dict = {}  # how his pens were set before Righthand drew with them: put back when it has finished
+
+# Chooses the tool, unless something lies over one of the positions (a toolbar, a panel): a press there draws nothing.
+JS_TOOL = "(() => {" + JS_LIB + r"""
+  const [name, id] = __TOOL__, pts = __POINTS__;
+  for (const [i, p] of pts.entries()) { const e = document.elementFromPoint(p[0], p[1]); if (!e || e.tagName === 'CANVAS') continue;
+    const n = e.closest('[aria-label],[title],button,label,[role]');
+    return JSON.stringify({over: ((n && (n.getAttribute('aria-label') || n.getAttribute('title') || n.innerText)) || e.tagName).trim().slice(0, 40) || 'a panel', i}); }
+  const own = document.querySelector('[data-testid="toolbar-' + id + '"]');
+  const t = own || items().find(e => label(e).toLowerCase().split(/[^a-z]/)[0] === name.toLowerCase());
+  if (!t) return JSON.stringify({none: true});
+  t.click(); return JSON.stringify({clicks: !!own}); })()
+"""
+# Sets the colours and corners of the tool in hand, where they are not so already, and says how they were.
+JS_PENS = "(() => {" + JS_LIB + r"""
+  const [line, fill, corners] = __PENS__, was = {}, rows = new Map(), wrong = [];
+  for (const b of document.querySelectorAll('button')) { const c = (b.title || b.getAttribute('aria-label') || '').trim().toLowerCase();
+    if (/^(#[0-9a-f]{6}|transparent)$/.test(c) && vis(b)) { if (!rows.has(b.parentElement)) rows.set(b.parentElement, []); rows.get(b.parentElement).push([c, b]); } }
+  const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+  const near = (row, c) => row.find(x => x[0] === (c !== 'transparent' && Math.min(...rgb(c)) > 235 ? 'transparent' : c)) || (c === 'transparent' ? null : row.filter(x => x[0] !== 'transparent')
+    .map(x => [x, rgb(x[0]).reduce((s, v, i) => s + (v - rgb(c)[i]) ** 2, 0)]).sort((a, b) => a[1] - b[1]).map(x => x[0])[0]);
+  [...rows.values()].slice(0, 2).forEach((row, i) => { const c = [line, fill][i], on = row.find(x => /(^| )active( |$)/.test(x[1].className));
+    was[i ? 'fill' : 'line'] = on ? on[0] : ''; const x = c && near(row, c); if (x && x !== on) wrong.push(x[1]); });
+  const edges = [...document.querySelectorAll('input[name=edges]')];
+  if (edges.length === 2) { was.corners = edges[1].checked ? 'round' : 'sharp'; if (corners && corners !== was.corners) wrong.push(edges[corners === 'round' ? 1 : 0]); }
+  if (wrong.length) wrong[0].click();  // one at a time: of two in one go the page keeps only the last
+  return JSON.stringify(rows.size ? {was, left: wrong.length - 1} : {}); })()
+"""
+
+
+def _pens(bundle: str, line: str, fill: str, corners: str) -> dict:
+    js = JS_PENS.replace("__PENS__", json.dumps([line, fill, corners]))
+    was: dict = {}
+    for _ in range(5):
+        got = json.loads(_web_js(bundle, js) or "{}")
+        was = was or got.get("was") or {}
+        if got.get("left", 1) < 1:
+            break
+        if not got:  # the panel comes a moment after the tool
+            time.sleep(0.02)
+    return was
+
+
+def _put_pens_back() -> None:
+    """His next rectangle is to look the way his last one did."""
+    was, bundle = dict(PENS), CANVAS.get("bundle", "")
+    PENS.clear()
+    if was and _front().get("bundle") == bundle:
+        try:
+            _web_js(bundle, JS_TOOL.replace("__TOOL__", '["Line", "line"]').replace("__POINTS__", "[]"))
+            _pens(bundle, was.get("line", ""), was.get("fill", ""), was.get("corners", ""))
+            _web_js(bundle, JS_TOOL.replace("__TOOL__", '["Selection", "selection"]').replace("__POINTS__", "[]"))
+        except Exception as e:  # noqa: BLE001
+            core.log(f"gui: the pens are not as they were ({e})")
+
+
+def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
+    """One finished shape on a drawing area."""
+    bundle = _front().get("bundle", "")
+    if not (RECT.get("canvas") and CANVAS.get("client") and bundle == CANVAS.get("bundle")):
+        raise RuntimeError("there is no drawing area in front. Open one first, and wait until you are shown it")
+    shape = shape.lower()
+    l, t, r, b = CANVAS["client"]
+    w, h = r - l, b - t
+    places = [[float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", p)] for p in re.findall(PLACE, where)][:200]
+    if len(places) < (1 if shape == "text" or size else 2):
+        raise ValueError(f"draw {shape} needs {'a position' if shape == 'text' else 'at least two positions'}: 'draw {shape} @200,300{'' if shape == 'text' else ' @450,500'}'")
+    if shape == "block":
+        if len(places) != 2 or any(len(p) != 3 for p in places):
+            raise ValueError("a block needs two opposite corners of three numbers each: 'draw block @20,10,0 @45,30,18'")
+        (x1, x2), (y1, y2), (z1, z2) = (sorted(v) for v in zip(*places))
+        for side in ([(x1, y2, z1), (x2, y2, z1), (x2, y2, z2), (x1, y2, z2)], [(x2, y1, z1), (x2, y2, z1), (x2, y2, z2), (x2, y1, z2)],
+                     [(x1, y1, z2), (x2, y1, z2), (x2, y2, z2), (x1, y2, z2)]):
+            if len({_isometric(*c, w, h) for c in side}) == 4 and (z1 != z2 or side[0][2] == z2 == side[1][2] and side[0] == (x1, y1, z2)):
+                _draw("line", ink, " ".join(f"@{x:g},{y:g},{z:g}" for x, y, z in [*side, side[0]]), "", "")
+        return "Drew the block."
+    at = [tuple(p) if len(p) == 2 else _isometric(*p, w, h) for p in places]
+    if size and len(at) == 1:  # a circle about a place. Its radius is in the scene's measure with three numbers, else in thousandths of the width
+        px = float(size) / 100 * min(0.35 * w, 0.6 * h) * 1.118 if len(places[0]) == 3 else float(size) / 1000 * w
+        at = [(at[0][0] - px / w * 1000, at[0][1] - px / h * 1000), (at[0][0] + px / w * 1000, at[0][1] + px / h * 1000)]
+    elif SHAPES[shape][1] == "ellipse" and all(len(p) == 3 for p in places) and places[0][2] == places[1][2]:
+        # lying on the ground: seen from this side a circle is an ellipse as wide as its square's diagonal, less a bit
+        (cx, cy), half = _isometric((places[0][0] + places[1][0]) / 2, (places[0][1] + places[1][1]) / 2, places[0][2], w, h), min(0.35 * w, 0.6 * h)
+        rad = (abs(places[0][0] - places[1][0]) + abs(places[0][1] - places[1][1])) / 4 / 100 * half * 2 ** 0.5
+        at = [(cx - rad / w * 1000, cy - rad / 2 / h * 1000), (cx + rad / w * 1000, cy + rad / 2 / h * 1000)]
+    on_page = [(l + x / 1000 * w, t + y / 1000 * h) for x, y in at]
+    colours = ink.lower().split() + ["", ""]
+    tool_js = JS_TOOL.replace("__TOOL__", json.dumps(SHAPES[shape]))
+
+    def take(points: list) -> dict:
+        got = json.loads(_web_js(bundle, tool_js.replace("__POINTS__", json.dumps(points))) or "{}")
+        if got.get("over"):
+            x, y = at[got["i"]] if points is on_page else at[0]
+            raise RuntimeError(f"@{x:g},{y:g} is not on the drawing area: '{got['over']}' covers that spot. Nothing was drawn; use positions further inside (toolbars sit along the edges)")
+        if got.get("none"):
+            raise RuntimeError(f"this page has no tool called {SHAPES[shape][0]}")
+        return got
+
+    got = take(on_page)
+    lines = SHAPES[shape][1] == "line"
+    corners = "round" if shape == "curve" else "sharp" if lines else PENS.get("corners", "")  # those of a box are his choice
+    was = _pens(bundle, colours[0] or "#1e1e1e", colours[1] or "transparent", corners)
+    if was and not PENS:
+        PENS.update(was)
+    screen = [_on_screen(x, y) for x, y in at]
+
+    def act(*actions: dict) -> None:
+        for i in range(0, len(actions), 12):  # as many as the app takes at once
+            if not _act(list(actions[i:i + 12])):
+                raise RuntimeError("Righthand.app is not running, and drawing needs it")
+
+    def stroke(points: list) -> None:
+        pts = [((x - r0[0]) / r0[2] * (r - l), (y - r0[1]) / r0[3] * (b - t)) for x, y in points]
+        long = sum(abs(q[0] - p[0]) + abs(q[1] - p[1]) for p, q in zip(pts, pts[1:]))
+        act({"do": "drag", "points": [list(p) for p in points], "hold": 0.02, "seconds": round(max(0.08, 0.02 * len(points), long / 8000), 3)})
+
+    r0 = _canvas_rect()
+    if shape == "text":
+        act({"do": "click", "x": screen[0][0], "y": screen[0][1]})
+    elif lines and len(at) > 2 and got.get("clicks"):
+        # a click at each corner makes one line of it. Two closer than 9 points end it, so the second of such a pair is left out
+        keep = [0]
+        for i in range(1, len(at)):
+            if max(abs(on_page[i][0] - on_page[keep[-1]][0]), abs(on_page[i][1] - on_page[keep[-1]][1])) >= 9:
+                keep.append(i)
+        closed = max(abs(on_page[-1][0] - on_page[0][0]), abs(on_page[-1][1] - on_page[0][1])) < 9 and len(keep) > 3
+        path = [screen[i] for i in keep]
+        path = path[:-1] + [path[0]] if closed else path + [path[-1]]  # back at its beginning it is closed; the last corner again ends it
+        act(*({"do": "click", "x": x, "y": y} for x, y in path))
+    elif lines and len(at) > 2:  # an app that makes one straight line at a time
+        for i in range(1, len(at)):
+            if i > 1:
+                take([])
+            stroke(screen[i - 1:i + 1])
+    else:
+        stroke(screen if shape in ("freehand", "pen") else [screen[0], screen[-1]])
+    if words.strip():
+        if shape != "text":
+            xs, ys = [p[0] for p in screen], [p[1] for p in screen]
+            if got.get("clicks"):  # Excalidraw: Return writes in the shape just drawn, whatever lies under its middle
+                act({"do": "key", "keys": "return"})
+            else:
+                act({"do": "click", "x": (min(xs) + max(xs)) / 2, "y": (min(ys) + max(ys)) / 2, "double": True})
+        act({"do": "wait", "seconds": 0.05}, {"do": "type", "text": words.strip().replace("\\n", " ")}, {"do": "key", "keys": "escape"})
+    return f"Drew the {shape}."
 
 
 class NotNamed(RuntimeError):
@@ -935,6 +1111,8 @@ def risky(step: str, strict: bool = False) -> str:
     is not clearly harmless."""
     verb, _, rest = step.lstrip().partition(" ")
     verb, typed, rest = verb.lower().rstrip(":").strip(), rest, rest.strip()
+    if verb == "draw" and DRAW.match(rest):
+        return ""  # whatever the words in the picture are
     if verb in ("drag", "draw"):
         return "This moves something to the Trash." if re.search(r"\b(trash|bin)\b", rest, re.I) or RISKY_WORDS.search(rest) else ""
     if verb in ("type", "write"):
@@ -1379,6 +1557,10 @@ def _step1(step: str) -> str:
     verb, rest = verb.lower().rstrip(":"), rest.strip()
     if verb not in ("wait", "open", "launch", "switch", "go", "goto", "visit", "browse") and verb not in OVERLAY_VERBS:
         _not_mine_to_answer()
+    shape = DRAW.match(rest) if verb == "draw" else None
+    if shape:
+        _must_have_seen()
+        return _draw(*(g or "" for g in shape.groups()))
     if verb in ("drag", "draw"):
         # "drag Report.pdf to Trash", "drag @200,300 to @450,500", or a line through many points (a freehand stroke)
         parts = [p.strip() for p in re.split(r"\s+to\s+|\s*->\s*|\s*→\s*", rest) if p.strip()]
@@ -1564,13 +1746,13 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     if DREW["n"] and RECT.get("canvas") and CANVAS.get("rect"):
         # what was drawn has no name to read: a picture of the drawing area, in which positions are the same @x,y
         DREW["n"] = 0
+        _put_pens_back()
         time.sleep(0.12)
         shot = _capture(rect=CANVAS["rect"], max_pixels=420_000)
         core.log(f"look after drawing: {round((time.time() - t) * 1000)} ms (a picture of the canvas)")
-        return ("What you drew is on the drawing area, shown in the screenshot (positions in it are the same @x,y). It is "
-                "usually right as it is: then say so in one short line and write no more action lines. Only if "
-                "something that was asked for is clearly missing, add just that one thing; never draw again what is "
-                f"already there.\n[[image:{shot}]]")
+        return ("The canvas now, in the screenshot (same @x,y). If something he asked for is still missing, reply with the next five or six shapes, "
+                "again without working out the rest. If all of it is there, say so in one short line and draw nothing: never draw again what is already there, "
+                f"and leave small flaws.\n[[image:{shot}]]")
     _page_loaded(_front().get("bundle", ""))
     before = LAST.get("state")
     if before and float(settle) <= SETTLE_S:
@@ -1578,6 +1760,15 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     else:
         time.sleep(float(settle))
         out = _observe(brief=brief)
+    if before and out == before:
+        # Nothing about the window has changed, so what did is in it: a sum on the Calculator, a counter. If it says little, that
+        # is told at once. (It was asked for with a tool, which took another round of the model: 0.9 of 3.4 s.)
+        try:
+            says = (json.loads(_hands("/text", {}, timeout=3)[0]).get("text") or "").strip()
+            if 0 < len(says) <= 300:
+                out += f"\nThe window says: {says}"
+        except (HandsDown, RuntimeError, ValueError):
+            pass
     if DROPPED:
         what, to = DROPPED["what"], DROPPED["to"]
         DROPPED.clear()
@@ -1618,6 +1809,13 @@ def gui_dialog() -> str:
 @tool(group="internal", description="Whether something was drawn or dropped that has not been looked at yet.")
 def gui_drew() -> str:
     return "yes" if DROPPED or (DREW["n"] and RECT.get("canvas")) else ""
+
+
+@tool(group="internal", description="Whether a step draws one shape on the drawing area in front: these can be drawn while the next are written.",
+      params={"step": {"type": "string"}})
+def gui_shape(step: str) -> str:
+    verb, _, rest = step.strip().partition(" ")
+    return "yes" if verb.lower() == "draw" and RECT.get("canvas") and DRAW.match(rest.strip()) else ""
 
 
 @tool(group="internal", description="Why a step should be reviewed by him first, or nothing.",

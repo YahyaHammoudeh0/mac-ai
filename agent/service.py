@@ -504,6 +504,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except ValueError:
             return self._json(400, {"error": "bad json"})
+        core._run_state.gone = None
         core._run_state.island = ""  # which of the island's requests it is; a connection may serve several one after the other
         core._run_state.remote = self._remote_ip() is not None  # for tools that are for this Mac only (agent/find.py)
         try:
@@ -792,6 +793,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOOK["at"] = 0.0
             return core.run(prompt, on_event=emit, confirm=ask, **kw)
 
+        core._run_state.gone = self._hung_up  # then the model need not finish either
         try:
             emit({"done": answer()})
         except core.HungUp:  # he stopped the run (Esc Esc) or closed the island

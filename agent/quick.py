@@ -211,6 +211,10 @@ _GAVE_UP = re.compile(r"\b(?:can(?:no|')t|could(?: ?n[o']t)|unable|not able|did(
                       r"do you mean)\b", re.I)
 
 
+# "Play the next song" is a button; "play Never Gonna Give You Up" takes knowing where that is to be found
+_PLAYS = re.compile(r"\bplay\s+(?!(?:(?:the|my|some|this|that|a)\s+)?(?:music|songs?|tracks?|videos?|playlist|it|this|that|next|previous|last|again)\b)(.+?)(?=\s+(?:and|then|in|on)\b|[.,;]|$)", re.I)
+
+
 def suits(prompt: str, context: str = "", observation: str | None = None) -> bool:
     """Whether the model on this Mac gets this first. Only where another one answers otherwise, and only what it was seen to
     get right (tests/eval_island.py)."""
@@ -219,6 +223,11 @@ def suits(prompt: str, context: str = "", observation: str | None = None) -> boo
         return False  # the only model there is; or a window it would have to judge by a picture
     if len(said.split()) > WORDS or "\n" in prompt.strip() or "Selected text:" in context or core.other_service_named(prompt):
         return False
+    named = _PLAYS.search(said)
+    if named and named[1].lower() not in observation.lower():
+        return False  # it is not on the screen. (A second went by before the other one was asked, 2026-12-26)
+    if len([x for x in re.split(r"[.;!]\s+", prompt.strip()) if x.strip(" .;!")]) > 2:
+        return False  # three sentences are three things to do
     if _NOTES_IT.match(said):
         return not re.search(r"\b(?:every|each|weekdays?|daily|weekly)\b", said, re.I)  # a routine is set up once and then runs unseen
     if re.match(r"^show me where\b", said, re.I) and not re.search(r"\band\b", said, re.I):

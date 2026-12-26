@@ -43,6 +43,7 @@ import queue
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -257,6 +258,20 @@ def as_history(history: list[dict]) -> str:
 
 # ------------------------------------------------------------------------------------------ one conversation
 
+def heard(q: queue.Queue, gone, most: float) -> dict:
+    """The next thing the tool says. ConnectionResetError once nobody waits for the answer: he spoke on, or closed the island.
+    (Until 2026-12-26 that was noticed with the first word only, and a question given up went on thinking on his plan.)"""
+    until = time.time() + most
+    while True:
+        try:
+            return q.get(timeout=max(0.01, min(0.2, until - time.time())))
+        except queue.Empty:
+            if gone and gone():
+                raise ConnectionResetError("nobody waits for this answer") from None
+            if time.time() >= until:
+                raise
+
+
 class Pending:
     """A tool call Claude Code is waiting on: Righthand has it, and answers in its next request."""
 
@@ -354,14 +369,14 @@ class Session:
         if why:
             log(f"session {self.id[:6]} closed: {why}")
 
-    def round(self, emit, tools_offered: bool) -> tuple[str, list[dict], dict, float | None]:
+    def round(self, emit, tools_offered: bool, gone=None) -> tuple[str, list[dict], dict, float | None]:
         """Read Claude Code's output until it has finished speaking or wants tools.
         -> ("stop" | "tool_calls", the calls, usage, seconds to the first text)."""
         t0, first, usage = time.time(), None, {}
         blocks: dict[int, dict] = {}
         while True:
             try:
-                d = self.q.get(timeout=600)
+                d = heard(self.q, gone, 600)
             except queue.Empty:
                 raise BridgeError("Claude Code said nothing for ten minutes") from None
             kind = d.get("type")
@@ -589,7 +604,7 @@ class CodexSession:
         if why:
             log(f"conversation {self.id[:6]} closed: {why}")
 
-    def round(self, emit, tools_offered: bool) -> tuple[str, list[dict], dict, float | None]:
+    def round(self, emit, tools_offered: bool, gone=None) -> tuple[str, list[dict], dict, float | None]:
         t0, first, usage = time.time(), None, {}
         calls: list[dict] = []
         # Codex may write several messages in one turn (a note on what it is doing, then the answer), sometimes the
@@ -599,7 +614,7 @@ class CodexSession:
         while True:
             try:
                 # once it has asked for a tool, give it a moment to ask for more before handing them to Righthand together
-                d = self.q.get(timeout=0.15 if calls else 600)
+                d = heard(self.q, gone, 0.15 if calls else 600)
             except queue.Empty:
                 if calls:
                     return "tool_calls", calls, usage, first
@@ -826,10 +841,10 @@ class Call:
         sess.turns += 1
         self.sess = sess
 
-    def run(self, emit) -> tuple[str, list[dict], dict]:
+    def run(self, emit, gone=None) -> tuple[str, list[dict], dict]:
         sess = self.sess
         try:
-            finish, calls, usage, first = sess.round(emit, self.tools_offered)
+            finish, calls, usage, first = sess.round(emit, self.tools_offered, gone)
         except BaseException:
             sess.busy.release()
             sess.close("the request did not finish")
@@ -849,14 +864,14 @@ class Call:
         return finish, calls, u
 
 
-def answered(payload: dict, emit) -> tuple["Call", str, list[dict], dict]:
+def answered(payload: dict, emit, gone=None) -> tuple["Call", str, list[dict], dict]:
     """Asks, and gives back the call with what came of it. Where he follows the newest model of a kind and that one is
     refused here (Claude Code is too old for it, or the plan does not have it), the one before it is asked."""
     while True:
         call = Call(payload)
         used = call.sess.model
         try:
-            return (call, *call.run(emit))
+            return (call, *call.run(emit, gone))
         except BridgeError as e:
             if not (NO_SUCH_MODEL.search(str(e)) and CHOSEN.refused(used)):
                 raise
@@ -901,6 +916,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             return self._json(200, {"object": "list", "data": [{"id": model_name(), "object": "model", "owned_by": VIA}]})
         self._json(404, {"error": {"message": "not found"}})
+
+    def _gone(self) -> bool:
+        """Whether whoever asked has hung up."""
+        try:
+            return not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
 
     def _tool_call(self, sid: str, body: dict) -> None:
         """The MCP server passing on a tool call of Claude Code's: wait until Righthand has answered it."""
@@ -954,7 +978,10 @@ class Handler(BaseHTTPRequestHandler):
         if not payload.get("stream"):
             text: list[str] = []
             try:
-                _, finish, calls, usage = answered(payload, text.append)
+                _, finish, calls, usage = answered(payload, text.append, self._gone)
+            except ConnectionResetError:
+                self.close_connection = True
+                return
             except BridgeError as e:
                 return self._error(e.status, str(e))
             except OSError as e:
@@ -990,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
 
         open_: list = []
         try:
-            _, finish, calls, usage = answered(payload, say)
+            _, finish, calls, usage = answered(payload, say, self._gone)
             begin()
             if calls:
                 chunk({"tool_calls": calls})

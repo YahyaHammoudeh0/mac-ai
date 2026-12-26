@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -395,6 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(e.status_code, f"Claude refused the request: {e}")
         except anthropic.APIConnectionError as e:
             return self._error(502, f"could not reach Claude: {e}")
+        over, cut = threading.Event(), threading.Event()
         try:
             if not payload.get("stream"):
                 return self._json(200, call.result())
@@ -404,6 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
+            threading.Thread(target=self._watch, args=(call, over, cut), daemon=True).start()
             for ev in call.events():
                 self.wfile.write(ev)
                 self.wfile.flush()
@@ -418,6 +421,26 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"data: " + json.dumps({"error": {"message": str(e), "type": "claude_bridge_error"}}).encode() + b"\n\n")
             except OSError:
                 pass
+        except Exception:  # noqa: BLE001  the stream was closed under its reader
+            if not cut.is_set():
+                raise
+        finally:
+            over.set()
+
+    def _watch(self, call: Call, over: threading.Event, cut: threading.Event) -> None:
+        """Once whoever asked has hung up, the answer is paid for no longer. (While the model thinks nothing is written, so
+        that was noticed only with its first word.)"""
+        while not over.wait(0.2):
+            try:
+                gone = not self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            except BlockingIOError:
+                continue
+            except OSError:
+                gone = True
+            if gone:
+                cut.set()
+                call.stream.close()
+                return
 
 
 class Server(ThreadingHTTPServer):

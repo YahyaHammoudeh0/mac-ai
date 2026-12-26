@@ -191,6 +191,16 @@ class WhoAnswers(unittest.TestCase):
                      "go to Mail, open the last one, click Reply, type yes and go back to Notes and make a new note"):
             self.assertFalse(self.suits(said), said)
 
+    def test_what_is_to_be_played_has_to_be_there(self):
+        for said in ("play the next song", "pause the music", "play it again"):
+            self.assertTrue(self.suits(said), said)
+        self.assertTrue(self.suits("play Morning Mix", seen=SCREEN + ", Morning Mix"))
+        for said in ("Open Brave. Open a new tab. Play Never Gonna Give You Up.", "open YouTube and play Morning Mix", "Play Morning Mix"):
+            self.assertFalse(self.suits(said), said)
+
+    def test_three_sentences_are_too_much(self):
+        self.assertFalse(self.suits("Go to Documents. Open the second one. Close the window."))
+
     def test_only_where_there_is_a_choice_and_a_readable_window(self):
         self.assertFalse(self.suits("click Reply", paid=""))
         self.assertFalse(self.suits("click Reply", cloud="https://x"))
