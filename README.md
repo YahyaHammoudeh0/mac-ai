@@ -291,7 +291,7 @@ list names it should spell right.
   orders ("click Reply") go to the model on your Mac first, and the other one takes over where it gets stuck. And a spoken
   question is begun in the pause before you let go of the key; nothing is done until the key is up. Spoken, measured on an
   M3 Max from letting go of the key: "scroll down" 1.1 s before and 0.05 to 0.3 s now, "open Calculator" 1.4 and 0.1 to
-  0.3 s, opening a folder 1.4 to 1.6 and 0.25 to 0.4 s. Questions that need thought take as long as the model does.
+  0.35 s, opening a folder 1.4 to 1.6 and 0.25 to 0.45 s. Questions that need thought take as long as the model does.
 - **Speed**: with the 35B model on an M3 Max, a simple request ("go to Documents") finishes in about half a
   second, and a step that has to look at the result of the previous one takes about half a second more. That is
   roughly half the speed reported for Skydive.
