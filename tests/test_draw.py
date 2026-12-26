@@ -138,6 +138,17 @@ class Shapes(unittest.TestCase):
                 self.assertEqual(p.stdout.strip(), "fine", p.stderr[:300])
 
 
+class WhichBrowser(unittest.TestCase):
+    """Two browsers of one name are running, his and an agent's: the scripts go to the one in front."""
+
+    def test_by_its_process(self):
+        gui.PIDS.clear()
+        with mock.patch.object(gui, "_front", lambda: {"bundle": "com.brave.Browser", "pid": 41}):
+            self.assertEqual(gui._browser_pid("com.brave.Browser"), 41)
+        with mock.patch.object(gui, "_front", lambda: {"bundle": "app.righthand.Righthand", "pid": 7}):  # the island is in front of it
+            self.assertEqual((gui._browser_pid("com.brave.Browser"), gui._browser_pid("com.google.Chrome")), (41, 0))
+
+
 class DrawingAhead(unittest.TestCase):
     def go(self, replies, result=lambda s: "Drew it.", on_event=lambda e: None, takes=0.05):
         """One request, with these replies of the model's. -> (the answer, in which order things happened, what the model was told)"""

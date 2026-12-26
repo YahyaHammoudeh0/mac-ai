@@ -589,8 +589,24 @@ JS_CLICK = "(() => {" + JS_LIB + r"""
 """
 
 
+# Several browsers of one name may be running: an agent's test browser is a Brave too. By name macOS picks one of them, and not always
+# his (found 2026-12-26, with four others open for two days). So the page scripts go to the process in front, by its number.
 JXA_SERVER = r"""
 ObjC.import('Foundation');
+const D = $.NSAppleEventDescriptor, code = s => [...s].reduce((n, c) => n * 256 + c.charCodeAt(0), 0);
+const object = (want, from, form, which) => { const r = D.recordDescriptor;
+  for (const [k, v] of [['want', D.descriptorWithTypeCode(code(want))], ['from', from], ['form', D.descriptorWithEnumCode(code(form))], ['seld', which]]) r.setDescriptorForKeyword(v, code(k));
+  return r.coerceToDescriptorType(code('obj ')); };
+const property = (of, name) => object('prop', of, 'prop', D.descriptorWithTypeCode(code(name)));
+const TAB = property(object('cwin', D.nullDescriptor, 'indx', D.descriptorWithInt32(1)), 'acTa');
+const tell = (pid, suite, id, params) => {
+  const e = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(code(suite), code(id), D.descriptorWithProcessIdentifier(pid), -1, 0);
+  for (const [k, v] of params) e.setParamDescriptorForKeyword(v, code(k));
+  const err = $(), r = e.sendEventWithOptionsTimeoutError(3, 10, err);
+  if (r.isNil()) throw new Error('the browser did not answer: ' + ObjC.unwrap(err.localizedDescription));
+  const no = r.paramDescriptorForKeyword(code('errn')), why = r.paramDescriptorForKeyword(code('errs'));
+  if (!no.isNil() && no.int32Value) throw new Error(why.isNil() ? 'the browser has no page open (' + no.int32Value + ')' : ObjC.unwrap(why.stringValue));
+  const out = r.paramDescriptorForKeyword(code('----')); return out.isNil() ? '' : ObjC.unwrap(out.stringValue) || ''; };
 const stdin = $.NSFileHandle.fileHandleWithStandardInput, stdout = $.NSFileHandle.fileHandleWithStandardOutput;
 const send = o => stdout.writeData($(JSON.stringify(o) + "\n").dataUsingEncoding($.NSUTF8StringEncoding));
 let buf = '';
@@ -602,7 +618,10 @@ while (true) {
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i); buf = buf.slice(i + 1);
     if (!line.trim()) continue;
-    try { const req = JSON.parse(line), tab = Application(req.app).windows[0].activeTab();
+    try { const req = JSON.parse(line);
+      if (req.pid) { send({ok: true, r: req.op === 'loading' ? tell(req.pid, 'core', 'getd', [['----', property(TAB, 'ldng')]])
+        : tell(req.pid, 'CrSu', 'ExJa', [['----', TAB], ['JvSc', D.descriptorWithString(req.js)]])}); continue; }
+      const tab = Application(req.app).windows[0].activeTab();
       if (req.op === 'loading') { send({ok: true, r: String(tab.loading())}); continue; }
       const r = tab.execute({javascript: req.js}); send({ok: true, r: r === null || r === undefined ? '' : String(r)}); }
     catch (e) { send({ok: false, e: String(e.message || e)}); }
@@ -643,17 +662,28 @@ def _page_loaded(bundle: str, limit: float = 4.0) -> None:
         core.log(f"waited {round((time.time() - t) * 1000)} ms for the page to load")
 
 
+PIDS: dict = {}  # the process of a browser that was last in front
+
+
+def _browser_pid(bundle: str) -> int:
+    d = _front()
+    if d.get("bundle") == bundle and d.get("pid"):
+        PIDS[bundle] = int(d["pid"])
+    return PIDS.get(bundle, 0)  # 0: a Righthand.app of before 2026-12-26 does not say; then it goes by name
+
+
 def _web_js(bundle: str, js: str, timeout: int = 12, op: str = "") -> str:
     """Run JavaScript in the browser's active tab. A helper process is kept running, because starting osascript
     costs about 0.12 s each time; if it cannot be used the script is run the slow way."""
     import select
+    pid = _browser_pid(bundle)
     with JXA_LOCK:
         try:
             p = JXA_PROC["p"]
             if p is None or p.poll() is not None:
                 p = JXA_PROC["p"] = subprocess.Popen(["/usr/bin/osascript", "-l", "JavaScript", "-e", JXA_SERVER],
                                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            p.stdin.write((json.dumps({"app": JS_BROWSERS[bundle], "js": js, "op": op}) + "\n").encode())
+            p.stdin.write((json.dumps({"app": JS_BROWSERS[bundle], "pid": pid, "js": js, "op": op}) + "\n").encode())
             p.stdin.flush()
             if not select.select([p.stdout], [], [], timeout)[0]:
                 raise TimeoutError("the page did not answer")
@@ -896,7 +926,7 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
     def stroke(points: list) -> None:
         pts = [((x - r0[0]) / r0[2] * (r - l), (y - r0[1]) / r0[3] * (b - t)) for x, y in points]
         long = sum(abs(q[0] - p[0]) + abs(q[1] - p[1]) for p, q in zip(pts, pts[1:]))
-        act({"do": "drag", "points": [list(p) for p in points], "hold": 0.02, "seconds": round(max(0.08, 0.02 * len(points), long / 8000), 3)})
+        act({"do": "drag", "points": [list(p) for p in points], "hold": 0.02, "seconds": round(max(0.03, 0.018 * len(points) if len(points) > 2 else 0, long / 8000 if len(points) > 2 else 0), 3), "quick": True})
 
     r0 = _canvas_rect()
     if shape == "text":
@@ -910,7 +940,7 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
         closed = max(abs(on_page[-1][0] - on_page[0][0]), abs(on_page[-1][1] - on_page[0][1])) < 9 and len(keep) > 3
         path = [screen[i] for i in keep]
         path = path[:-1] + [path[0]] if closed else path + [path[-1]]  # back at its beginning it is closed; the last corner again ends it
-        act(*({"do": "click", "x": x, "y": y} for x, y in path))
+        act(*({"do": "click", "x": x, "y": y, "quick": True} for x, y in path))
     elif lines and len(at) > 2:  # an app that makes one straight line at a time
         for i in range(1, len(at)):
             if i > 1:

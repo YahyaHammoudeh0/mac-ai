@@ -9,7 +9,7 @@
 //        {"do":"click","x":0-1000,"y":0-1000,"double"?,"right"?}   {"do":"type","text":"..."}
 //        {"do":"key","keys":"cmd+shift+t"}   {"do":"scroll","direction":"down","amount":5,"x"?,"y"?}   {"do":"wait","seconds":1}
 //        {"do":"click", ..., "count": 3, "mods": "shift+cmd"}   {"do":"move","x","y"}  (hover)
-//        {"do":"drag","points":[[x,y],[x,y],...],"seconds"?,"hold"?,"mods"?}  (press at the first, release at the last)
+//        {"do":"drag","points":[[x,y],[x,y],...],"seconds"?,"hold"?,"mods"?}  (press at the first, release at the last; clicks and drags take "quick": true for drawing)
 //   POST /annotate {"items":[{"kind":"ring","x","y","r"?,"text"?},{"kind":"stroke","points":[[x,y],...]},
 //                   {"kind":"note","x","y","text"},{"kind":"box","x","y","w","h"} or {"kind":"box","x1","y1","x2","y2"},
 //                   {"kind":"arrow","x1","y1","x2","y2","text"?}], "seconds"?: 8, "clear"?: true}   drawn over the
@@ -161,7 +161,7 @@ final class Hands {
         switch (method, path) {
         case ("GET", "/front"):  // cheap: no Accessibility calls
             let front = NSWorkspace.shared.frontmostApplication
-            json(c, 200, ["app": front?.localizedName ?? "", "bundle": front?.bundleIdentifier ?? ""])
+            json(c, 200, ["app": front?.localizedName ?? "", "bundle": front?.bundleIdentifier ?? "", "pid": Int(front?.processIdentifier ?? 0)])
         case ("POST", "/state"):  // with {"since", "wait"}: once the facts differ from `since` (or after `wait` s)
             if let since = args["since"] as? String { awaitChange(since: since, limit: (args["wait"] as? NSNumber)?.doubleValue ?? 0.15) }
             let front = NSWorkspace.shared.frontmostApplication
@@ -782,6 +782,8 @@ final class Hands {
         for a in actions.prefix(12) {
             try yieldToUser()
             try stillWelcome(who)
+            // a stroke on a drawing area: the page takes them as fast as they come. (A file or a slider needs the pauses.)
+            let quick = a["quick"] as? Bool == true
             switch (a["do"] as? String ?? "").lowercased() {
             case "click":
                 let p = try point(a)
@@ -789,18 +791,18 @@ final class Hands {
                 let (down, up, button): (CGEventType, CGEventType, CGMouseButton) = right
                     ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
                 let flags = try mods(a["mods"] as? String)
-                glide(to: p)
+                if !quick { glide(to: p) }
                 post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
-                usleep(10_000)
+                usleep(quick ? 4_000 : 10_000)
                 let presses = a["double"] as? Bool == true ? 2 : max(1, min((a["count"] as? NSNumber)?.intValue ?? 1, 3))
-                if Pref.showHands { overlay.ripple(at: p) }
+                if Pref.showHands && !quick { overlay.ripple(at: p) }
                 for n in 1...presses {
                     for type in [down, up] {
                         let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button)
                         e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
                         e?.flags = flags
                         post(e)
-                        if !(type == up && n == presses) { usleep(12_000) }  // between events only: nothing waits on the last one
+                        if !(type == up && n == presses) { usleep(quick ? 5_000 : 12_000) }  // between events only: nothing waits on the last one
                     }
                 }
             case "move":  // hover: menus that open and tooltips that show when the pointer rests on something
@@ -817,11 +819,11 @@ final class Hands {
                 let flags = try mods(a["mods"] as? String)
                 var length = 0.0
                 for i in 1..<pts.count { length += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) }
-                let seconds = max(0.08, min((a["seconds"] as? NSNumber)?.doubleValue ?? (0.12 + length / 3500), 5))
-                let hold = max(0.02, min((a["hold"] as? NSNumber)?.doubleValue ?? 0.06, 1.5))
-                glide(to: pts[0])
+                let seconds = max(quick ? 0.03 : 0.08, min((a["seconds"] as? NSNumber)?.doubleValue ?? (0.12 + length / 3500), 5))
+                let hold = quick ? 0.006 : max(0.02, min((a["hold"] as? NSNumber)?.doubleValue ?? 0.06, 1.5))
+                if !quick { glide(to: pts[0]) }
                 post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: pts[0], mouseButton: .left))
-                usleep(20_000)
+                usleep(quick ? 5_000 : 20_000)
                 if Pref.showHands { overlay.trail(pts) }
                 let downEvent = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: pts[0], mouseButton: .left)
                 downEvent?.setIntegerValueField(.mouseEventClickState, value: 1); downEvent?.flags = flags
@@ -850,7 +852,7 @@ final class Hands {
                     if !who.welcome { break }  // the button comes up below
                     usleep(UInt32(seconds / Double(steps) * 1_000_000))
                 }
-                usleep(25_000)  // the app must see the pointer at rest at the end before the button comes up
+                usleep(quick ? 9_000 : 25_000)  // the app must see the pointer at rest at the end before the button comes up
                 let upEvent = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: pts[pts.count - 1], mouseButton: .left)
                 upEvent?.setIntegerValueField(.mouseEventClickState, value: 1); upEvent?.flags = flags
                 post(upEvent)
@@ -900,7 +902,7 @@ final class Hands {
                 throw HandsError(code: 400, message: "unknown action '\(a["do"] ?? "")' (after \(done) done)")
             }
             done += 1
-            if done < min(actions.count, 12) { usleep(15_000) }
+            if done < min(actions.count, 12) { usleep(quick ? 4_000 : 15_000) }
         }
         return done
     }
