@@ -506,7 +506,8 @@ class Ahead:
 
     def __init__(self) -> None:
         self.todo: queue.Queue = queue.Queue()
-        self.running = False
+        self.thread: threading.Thread | None = None
+        self.closed = False
         self.ended: BaseException | None = None  # he stopped it, in the middle of a shape
         self.broken = ""    # why no further shape can be drawn (another app is in front, ...)
         self.unseen = 0     # shapes the model has not been shown yet
@@ -515,9 +516,9 @@ class Ahead:
     def add(self, draw: Callable[[], None]) -> None:
         if self.ended:
             raise self.ended
-        if not self.running:
-            self.running = True
-            threading.Thread(target=self._work, args=(dict(_run_state.__dict__),), daemon=True).start()
+        if not self.thread:
+            self.thread = threading.Thread(target=self._work, args=(dict(_run_state.__dict__),), daemon=True)
+            self.thread.start()
         self.unseen += 1
         self.todo.put(draw)
 
@@ -528,7 +529,7 @@ class Ahead:
             try:
                 if draw is None:
                     return
-                if not self.ended and not self.broken:
+                if not self.ended:
                     draw()
             except BaseException as e:  # noqa: BLE001  raised where the run itself goes on
                 self.ended = e
@@ -540,10 +541,17 @@ class Ahead:
         if self.ended:
             raise self.ended
 
+    def seen(self) -> list[str]:
+        """The model is told now what has become of them. -> those that could not be drawn"""
+        bad, self.unseen, self.bad, self.broken = self.bad, 0, [], ""
+        return bad
+
     def close(self) -> None:
         self.ended = self.ended or Stopped()  # the run is over: what is still waiting is not drawn any more
-        if self.running:
+        if self.thread:
             self.todo.put(None)
+            self.thread.join(5)  # the shape in hand is finished, or its last word would come after the end of the reply
+        self.closed = True
 
 
 # Words that mean a mark on the screen was asked for, and words in a reply that announce more work instead of reporting it done
@@ -655,7 +663,7 @@ out the instant you finish writing it:
 > key return
 > key cmd+n        (a new document, window or note; cmd+t a new tab)
 > menu File > New
-> go wikipedia.org
+> go wikipedia.org        (opens in a tab of its own: no cmd+t before it)
 > scroll down
 > drag Report.pdf to Trash        (pick something up and drop it somewhere; also sliders and window edges)
 > drag @200,300 to @450,500        (on a drawing area or a picture: press, move, release. More points draw a line through them)
@@ -789,10 +797,17 @@ def screen_message(observation: str) -> dict:
 def run(prompt: str, **kw) -> dict:
     """Run the tool loop: see _run."""
     ahead = Ahead()
+    own = not getattr(_run_state, "began", 0)  # when this request began: the service says so, before anything is looked at
+    if own:
+        _run_state.began = time.time()
     try:
         return _run(prompt, ahead, **kw)
     finally:
         ahead.close()
+        if ahead.thread and "gui_drawn" in TOOLS:
+            call_tool("gui_drawn", {})  # also when he has stopped it: what was drawn can still be taken back
+        if own:
+            _run_state.began = 0
 
 
 def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = None, groups: list[str] | None = None,
@@ -817,7 +832,8 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
 
         def on_event(e: dict) -> None:  # shapes are drawn by a thread of their own
             with one:
-                tell(e)
+                if not ahead.closed:
+                    tell(e)
     NOTICE["emit"] = on_event
     log(f"ask: {asked_for(prompt)[:300]!r}" + (" (with the screen)" if observation else ""))
     avail = offered(groups, actions, only)
@@ -839,6 +855,8 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
     past = [{"role": h["role"], "content": str(h.get("content", ""))} for h in (history or [])
             if h.get("role") in ("user", "assistant") and h.get("content")]
     ask = f"{context}\n\n{prompt}".strip() if context else prompt
+    if lines and observation and "gui_hint" in TOOLS:
+        ask = f"{ask}\n\n{call_tool('gui_hint', {'prompt': prompt})}".strip()
     # what is on his screen goes first, in a message of its own that /prewarm has already had the model read
     seen = [screen_message(observation)] if observation and not past else []
     here = (_run_state.url or LLM_URL) == LLM_URL
@@ -869,7 +887,13 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
         t1 = time.time()
         actor = None
         if lines and on_event and not last:
+            drawn: list[dict] = []  # by this reply
+
             def draw(step_text: str, did: dict) -> None:
+                if ahead.broken:
+                    did["result"] = "not drawn: the one before it could not be"
+                    ahead.bad.append(f"{step_text}: {did['result']}")
+                    return
                 on_event({"tool": "ui", "args": did["args"]})
                 t2 = time.time()
                 did["result"] = r = call_tool("ui_step", {"step": step_text})
@@ -885,16 +909,22 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
 
             def do(step_text: str) -> str:
                 nonlocal acted
-                if not url and "gui_shape" in TOOLS and call_tool("gui_shape", {"step": step_text}) == "yes" and not (
-                        confirm and not confirm("ui", {"do": [step_text]})):
+                refused = False
+                # (where he is asked before every step, nothing is done behind the question)
+                if not url and not getattr(confirm, "every", False) and "gui_shape" in TOOLS and call_tool("gui_shape", {"step": step_text}) == "yes":
                     if ahead.broken:
                         return ahead.broken
-                    did = {"tool": "ui", "args": {"do": [step_text]}, "result": ""}
-                    steps.append(did)
-                    acted += 1
-                    ahead.add(lambda: draw(step_text, did))
-                    return "being drawn"
+                    refused = bool(confirm) and not confirm("ui", {"do": [step_text]})
+                    if not refused:
+                        did = {"tool": "ui", "args": {"do": [step_text]}, "result": ""}
+                        steps.append(did)
+                        drawn.append(did)
+                        acted += 1
+                        ahead.add(lambda: draw(step_text, did))
+                        return "being drawn"
                 ahead.wait()
+                if ahead.broken:  # what comes next was meant for the drawing: "cmd+a, delete" once went on to another app
+                    return ahead.broken
                 on_event({"tool": "ui", "args": {"do": [step_text]}})
                 verb = step_text.split()[0].lower().rstrip(":")
                 if repeats.get(step_text, 0) >= 2 and ("@" in step_text or verb in ("point", "hover")):  # the same spot a third time
@@ -903,7 +933,7 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
                 elif step_text.lower().startswith(("type ", "write ")) and step_text in typed_before:
                     r = ("error: you typed exactly this in your last turn. Typing it again would duplicate it: read what "
                          "the field contains now and continue from there.")
-                elif confirm and not confirm("ui", {"do": [step_text]}):
+                elif refused or (confirm and not confirm("ui", {"do": [step_text]})):
                     r = REFUSED
                 else:
                     t2 = time.time()
@@ -941,15 +971,14 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
             ahead.wait()  # it says that this is all: now it is shown what has become of it
             seen_now = call_tool("ui_after", {"brief": not asks}, limit=None)
             shots = IMAGE_MARK.findall(seen_now)
-            bad = ahead.bad + [f"{st}: {r}" for st, r in (actor.steps if actor else []) if r.startswith(("error", "not run", REFUSED))]
-            ahead.unseen, ahead.bad, ahead.broken = 0, [], ""
+            bad = ahead.seen() + [f"{st}: {r}" for st, r in (actor.steps if actor else []) if r.startswith(("error", "not run", REFUSED))]
             body = IMAGE_MARK.sub("", seen_now).strip() + ("\nNot drawn:\n" + "\n".join(f"> {b}" for b in bad) if bad else "")
             messages.append({"role": "assistant", "content": wrote or answer or "Done."})
             drop_old_images(messages) if shots else None
             img = image_message(shots[-1]) if shots else None
             messages.append({"role": "user", "content": [{"type": "text", "text": body}, img["content"][1]] if img else body})
-            answer = ""
             if not last:
+                answer = ""
                 continue
         if actor and actor.steps:
             answer = actor.text.strip()
@@ -988,6 +1017,10 @@ def _run(prompt: str, ahead: Ahead, *, context: str = "", system: str | None = N
             break
         if ahead.unseen:
             ahead.wait()
+            ahead.seen()
+            done = iter(drawn if actor else [])
+            if actor:
+                actor.steps = [(st, next(done)["result"] if r == "being drawn" else r) for st, r in actor.steps]
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         round_ok, say = True, None
         repeated = 0

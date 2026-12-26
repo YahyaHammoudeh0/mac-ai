@@ -505,6 +505,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self._json(400, {"error": "bad json"})
         core._run_state.gone = None
+        core._run_state.began = time.time()  # what is noted for one request (tools/gui.py) is not taken for the next one's
         core._run_state.island = ""  # which of the island's requests it is; a connection may serve several one after the other
         core._run_state.remote = self._remote_ip() is not None  # for tools that are for this Mac only (agent/find.py)
         try:
@@ -729,12 +730,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
+        me, over = threading.get_ident(), threading.Event()
+
         def emit(obj: dict) -> None:
             if wait and not wait.is_set() and ("tool" in obj or "confirm" in obj):
                 since = time.time()
                 while not wait.wait(0.02):
-                    if self._hung_up() or time.time() - since > HELD_S:
+                    if self._hung_up() or over.is_set() or time.time() - since > HELD_S:
                         raise core.HungUp
+            if over.is_set() and threading.get_ident() != me:  # a shape still in hand (core.Ahead) after the last word of the reply
+                raise core.HungUp
             data = json.dumps(obj, ensure_ascii=False).encode() + b"\n"
             if self._hung_up():  # the first write after that would still succeed, and the step it announces be done
                 raise core.HungUp
@@ -768,6 +773,8 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 PENDING.pop(cid, None)
 
+        ask.every = confirm not in ("", "risky", "refuse")  # a card before each step
+
         def answer() -> dict:
             if "instant" in fast and kw["actions"] and kw["screen"]:
                 done = quick.instant(prompt, emit, ask)
@@ -795,12 +802,15 @@ class Handler(BaseHTTPRequestHandler):
 
         core._run_state.gone = self._hung_up  # then the model need not finish either
         try:
-            emit({"done": answer()})
+            done = answer()
+            over.set()
+            emit({"done": done})
         except core.HungUp:  # he stopped the run (Esc Esc) or closed the island
             core.log("ask: ended without an answer (stopped, the island closed, or a new request took its place)")
             self.close_connection = True
             return
         except Exception as e:  # noqa: BLE001
+            over.set()
             core.log(f"ask: {e}" if isinstance(e, core.NoAnswer) else f"/ask stream failed:\n{traceback.format_exc()}")
             try:
                 emit({"error": str(e) or type(e).__name__})

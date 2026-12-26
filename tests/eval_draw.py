@@ -22,12 +22,21 @@ HERE = Path(__file__).resolve().parent
 W, H = 1685.0, 956.0
 HOUSE = ["draw line @150,700 @850,700", "draw rectangle @200,520 @350,700", "draw line @185,520 @275,400 @365,520 @185,520", "draw rectangle @257,600 @293,700",
          "draw ellipse @380,490 @442,625", "draw rectangle @405,620 @417,700", "draw ellipse @480,460 @840,790", "draw rectangle @560,550 @760,700"]
+MAP = ["draw rectangle #2f9e44 #b2f2bb @180,210 @828,818", "draw line #1971c2 #a5d8ff @450,210 @558,210 @558,818 @450,818 @450,210", "draw rectangle #1e1e1e #ffc9c9 @672,218 @822,362: Keep",
+       "draw ellipse #1971c2 #a5d8ff @237,520 @285,584: L", "draw text @400,165: The Siege"]
 CASES = {  # what is there already, and what he asks for
     "scene": (HOUSE, "Make this whole thing look like one isometric scene, with people playing in the football arena."),
     "house": ([], "Draw a house, a football arena, and scenery."),
     "flow": ([], "Draw a flowchart: user signs up, then we check the email, if it is valid create the account, otherwise show an error."),
     "add": (HOUSE, "Add a car next to the house."),
+    "sun": (HOUSE, "Draw a sun above the house."),
+    # His own drawing has to be as it was afterwards, and nothing may lie on it. (Righthand drew over it twice, 2026-12-26.)
+    "again": (HOUSE, "Draw me an isometric landscape with a house, trees, and a football field on a new Excalidraw tab."),
+    "next": (HOUSE, "Draw me an isometric landscape."),
+    "oops": (HOUSE, "You drew it on top of something else."),   # which it did, with MAP
+    "fresh": (HOUSE, "Do it in a fresh tab. What are you doing?"),
 }
+CLEAR = {"again", "next", "oops", "fresh"}
 HOVER = """(() => { const c = document.elementFromPoint(%f, %f) || document.body, o = {clientX: %f, clientY: %f, bubbles: true, cancelable: true, composed: true,
   pointerId: 1, pointerType: 'mouse', isPrimary: true, button: -1}; c.dispatchEvent(new PointerEvent('pointermove', o)); c.dispatchEvent(new MouseEvent('mousemove', o)); return ''; })()"""
 KEY = """(() => { const a = document.activeElement; for (const t of ['keydown', 'keyup']) (a && a !== document.body ? a : document).dispatchEvent(new KeyboardEvent(t,
@@ -100,6 +109,24 @@ class Page:
             time.sleep(a.get("seconds", 0.1))
 
 
+def shapes(page: Page) -> dict:
+    """What Excalidraw has kept: every shape and where it is."""
+    return {e["id"]: (round(e["x"]), round(e["y"]), round(e["x"] + e["width"])) for e in json.loads(page.js("localStorage.getItem('excalidraw') || '[]'")) if not e.get("isDeleted")}
+
+
+def there_already(page: Page, step: str, gui) -> str:
+    """Another tab of Excalidraw is this page, loaded again."""
+    verb, _, rest = step.partition(" ")
+    if verb in ("go", "open"):
+        if verb == "go":
+            page.js("location.reload(); ''")
+            time.sleep(4)
+            gui.OPENED["at"] = time.time()
+            page.js(f"for (const [k, v] of [['width', {W}], ['height', {H}]]) Object.defineProperty(screen, k, {{value: v}}); ''")
+        return f"Went to {rest}." if verb == "go" else f"Opened {rest}."
+    return "Pressed it." if step in ("key cmd+t", "key cmd+n", "key cmd+shift+n") else ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
@@ -117,7 +144,7 @@ def main() -> int:
     gui = sys.modules["righthand_tools_gui"]
     program = Path(tempfile.mkdtemp(prefix="righthand-eval-")) / "page"
     subprocess.run(["swiftc", "-O", str(HERE / "eval_draw_page.swift"), "-o", str(program)], check=True, stderr=subprocess.DEVNULL)
-    bad = 0
+    bad, step_fn = 0, core.TOOLS["ui_step"].fn
     for name, (there, prompt) in CASES.items():
         if args.only and args.only != name:
             continue
@@ -131,15 +158,33 @@ def main() -> int:
             core.TOOLS["ui_step"].fn(step=step)
         gui.PAGE_MAP[("com.brave.Browser", (W, H), tuple(json.loads(page.js("JSON.stringify([screenX, screenY, outerWidth, outerHeight])"))))] = ((1.0, 1.0, 0.0, 0.0), time.time())
         core.TOOLS["ui_after"].fn()
+        time.sleep(0.6)
+        his = shapes(page)
+        history = []
+        if name in ("oops", "fresh"):
+            core._run_state.began = 1
+            for step in MAP:
+                core.TOOLS["ui_step"].fn(step=step)
+            core.TOOLS["ui_after"].fn()
+            core._run_state.began = 0
+            history = [{"role": "user", "content": "Open Excalidraw and draw a fire emblem map."}, {"role": "assistant", "content": "The map is all there: terrain, a keep and both armies."}]
+        for t, does in (("ui_step", core.TOOLS["ui_step"].fn),):  # what opens apps and pages stays on this page
+            core.TOOLS[t].fn = lambda step, does=does, page=page: there_already(page, step, gui) or does(step=step)
         seen, at, t0 = core.TOOLS["gui_observe"].fn(), [], time.time()
-        got = core.run(prompt, actions=True, screen=True, observation=seen, max_steps=24, max_tokens=900, on_event=lambda e: at.append(time.time() - t0) if "tool" in e else None)
+        got = core.run(prompt, actions=True, screen=True, observation=seen, max_steps=24, max_tokens=900, history=history, on_event=lambda e: at.append(time.time() - t0) if "tool" in e else None)
         total = time.time() - t0
         time.sleep(0.5)
         page.ask(shot=str(out / f"{name}.jpg"), max_pixels=900_000)
+        if name in CLEAR:
+            now = shapes(page)
+            right = max(b[2] for b in his.values())
+            print(f"       his drawing {'as it was' if all(now.get(k) == v for k, v in his.items()) else 'CHANGED'}, "
+                  f"{sum(1 for k, b in now.items() if k not in his and b[0] < right)} of {len(now) - len(his)} new shapes on or left of it")
+        core.TOOLS["ui_step"].fn = step_fn
         page.p.stdin.close()
         bad += bool(got["failed"]) or not at
         print(f"{name:6} first {at[0] if at else 0:5.1f} s, all {total:5.1f} s, {len(at)} steps, {len(got['failed'])} failed, pauses "
-              f"{[round(b - a, 1) for a, b in zip(at, at[1:]) if b - a > 1.5]}: {got['answer'][:100]}", flush=True)
+              f"{[round(b - a, 1) for a, b in zip(at, at[1:]) if b - a > 1.5]}: {got['answer'][:100]}" + "".join(f"\n       failed: {f['error'][:200]}" for f in got["failed"]), flush=True)
     return 1 if bad else 0
 
 

@@ -92,10 +92,11 @@ def _yield() -> None:
         pass
 
 
-def _act(actions: list[dict]) -> bool:
-    """Send input through Righthand.app. False if the app is not running (the caller then uses Peekaboo)."""
+def _act(actions: list[dict], only: int = 0) -> bool:
+    """Send input through Righthand.app. False if the app is not running (the caller then uses Peekaboo).
+    only: the process it is meant for. Nothing more is sent once another one is in front."""
     try:
-        NOW["text"] = str(json.loads(_hands("/input", {"actions": actions, **_guest()}, timeout=60)[0]).get("now") or "")
+        NOW["text"] = str(json.loads(_hands("/input", {"actions": actions, **({"only": only} if only else {}), **_guest()}, timeout=60)[0]).get("now") or "")
         return True
     except HandsDown:
         NOW["text"] = ""
@@ -619,10 +620,13 @@ while (true) {
     const line = buf.slice(0, i); buf = buf.slice(i + 1);
     if (!line.trim()) continue;
     try { const req = JSON.parse(line);
-      if (req.pid) { send({ok: true, r: req.op === 'loading' ? tell(req.pid, 'core', 'getd', [['----', property(TAB, 'ldng')]])
+      const of = {loading: 'ldng', url: 'URL '}[req.op];
+      if (req.pid) { send({ok: true, r: of ? tell(req.pid, 'core', 'getd', [['----', property(TAB, of)]])
+        : req.op === 'goto' ? tell(req.pid, 'core', 'setd', [['----', property(TAB, 'URL ')], ['data', D.descriptorWithString(req.js)]])
         : tell(req.pid, 'CrSu', 'ExJa', [['----', TAB], ['JvSc', D.descriptorWithString(req.js)]])}); continue; }
       const tab = Application(req.app).windows[0].activeTab();
-      if (req.op === 'loading') { send({ok: true, r: String(tab.loading())}); continue; }
+      if (of) { send({ok: true, r: String(req.op === 'url' ? tab.url() : tab.loading())}); continue; }
+      if (req.op === 'goto') { tab.url = req.js; send({ok: true, r: ''}); continue; }
       const r = tab.execute({javascript: req.js}); send({ok: true, r: r === null || r === undefined ? '' : String(r)}); }
     catch (e) { send({ok: false, e: String(e.message || e)}); }
   }
@@ -700,7 +704,7 @@ def _web_js(bundle: str, js: str, timeout: int = 12, op: str = "") -> str:
             if JXA_PROC["p"] is not None:
                 JXA_PROC["p"].kill()
                 JXA_PROC["p"] = None
-    if op:
+    if op or pid:  # by its name it might be another browser that answers
         raise RuntimeError("the browser did not answer")
     p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", JXA_RUN, JS_BROWSERS[bundle], js],
                        capture_output=True, text=True, timeout=timeout)
@@ -758,7 +762,7 @@ def _web_observe(bundle: str, now: str, picture: bool = False) -> str:
             CANVAS.clear()
             CANVAS.update(client=d["canvas"], view=d["view"], win=d["win"], screen=d["screen"], bundle=bundle)
         w, h = d["canvas"][2] - d["canvas"][0], d["canvas"][3] - d["canvas"][1]
-        text += (f"\nThis page is a drawing area (a canvas, {round(w)} by {round(h)} points; nothing on it has a name). " + how_to_draw(w, h))
+        text += (f"\nThis page is a drawing area (a canvas, {round(w)} by {round(h)} points; nothing on it has a name). " + how_to_draw(w, h) + _drawn_already(bundle))
         mapped = PAGE_MAP.get((bundle, tuple(d["view"]), tuple(d["win"])))
         if picture and mapped:  # where the page sits is known from before: show what is on the canvas now
             try:
@@ -802,7 +806,8 @@ DRAW = re.compile(rf"^({'|'.join(SHAPES)})\b\s*((?:(?:#[0-9a-f]{{6}}|transparent
 def _isometric(x: float, y: float, z: float, w: float, h: float) -> tuple[float, float]:
     """A place in a scene (0-100 to the lower right, 0-100 to the lower left, height) -> @x,y on a drawing area of that size."""
     half = min(0.35 * w, 0.6 * h)  # the ground is a diamond twice as wide as it is high, with its front corner near the bottom
-    return (0.5 * w + (x - y) / 100 * half) / w * 1000, (0.86 * h - half + (x + y) / 200 * half - z / 100 * half * 1.118) / h * 1000
+    down = 0.86 * h - half + (x + y) / 200 * half - z / 100 * half * 1.118
+    return (0.5 * w + (x - y) / 100 * half) / w * 1000, max(down, 72) / h * 1000  # a peak at the back would reach into the toolbar: it is lowered
 
 
 def how_to_draw(w: float, h: float) -> str:
@@ -812,12 +817,169 @@ def how_to_draw(w: float, h: float) -> str:
     return out
 
 
+# Excalidraw keeps one drawing for the whole browser. "On a new tab" it once opened one, was shown his last drawing there and drew
+# over it, twice; and to take that back it pressed Undo 88 times, as each change of colour is a step of its own (2026-12-26).
+# This is told only where it is wanted: when the request has itself opened the page, or by what he says (gui_hint). With these two
+# lines among the others it thought for 7 s instead of 1.4 before "make this whole thing isometric", in half of the tries.
+THERE_ALREADY = """
+What is on it now is his earlier drawing: Excalidraw shows the same one in every tab and window. So your next line is '> draw blank' (moves to an empty part of the canvas), and your closing line says that the earlier one is to the left."""
+A_NEW_ONE = ("(This is a new drawing: begin with '> draw blank', which moves to an empty part of the canvas. What is there stays as it is, to the left, and your closing line says so. "
+             "Another tab or window would only show the same drawing again.)")
+PERHAPS_NEW = "(Only if this is a drawing of its own, and not something in or beside the one that is there: begin with '> draw blank', which moves to an empty part of the canvas.)"
+TAKE_BACK = "('> draw undo' takes away exactly what you drew last, in one go: never cmd+z.)"
+IN_THE_WAY = ("(What you drew last lies on his own drawing. Begin with '> draw undo', which takes away exactly yours, in one go. Then '> draw blank' moves to an empty part of the canvas: "
+              "draw it there. Another tab or window would only show the same drawing again.)")
+_NEW = re.compile(r"\b(?:new|fresh|blank|empty|clean|another|separate)\s+(?:[\w-]+\s+){0,3}?(?:tab|canvas|page|drawing|window|sheet|one|file)\b|(?:رسمة|صفحة|لوحة|نافذة)\s+(?:جديدة|فارغة|فاضية|ثانية|أخرى)", re.I)
+_DRAWS = re.compile(r"\b(?:draw|sketch|doodle)\b|(?:^|\s)[إا]رسم", re.I)
+_FOR_HIM = re.compile(r"\b(?:draw|sketch|doodle)\s+me\s+(?:an?|some|another)\b|\b(?:open|go to|start)\b[^.?!]*\b(?:and|then)\s+(?:draw|sketch)\b", re.I)
+# It is about something that is there: a part of it, or a place in it
+_OF_THIS = re.compile(r"\b(?:add|put|change|move|this|these|that|it|next to|beside|inside|around|here|existing|current|between|underneath|in the (?:picture|drawing|middle|background))\b|"
+                      r"أضف|اضف|ضيف|غي[ّ]?ر|هذا|هذه|بجانب|جنب", re.I)
+_A_PLACE = re.compile(r"\b(?:from|above|below|under|behind|over|onto|on|near|left|right|top|bottom|to) (?:of )?(?:the|my|his|her|its)\b|(?:فوق|تحت|خلف|بين|على|من) ال", re.I)
+_UNHAPPY = re.compile(r"\b(?:undo|wrong|not what|take (?:it|that|this) (?:away|back|off)|remove (?:it|that|what)|get rid|mess(?:ed)?|fuck\w*|wtf|what the|why (?:did|are|is|would) (?:you|it))\b", re.I)
+_ONCE_MORE = re.compile(r"\b(?:do|draw|put|make|move|try|start) (?:it|this|that|all of it|over)\b|\b(?:again|instead|redo|redraw)\b|مرة (?:ثانية|أخرى)|من جديد", re.I)
+_ON_TOP = re.compile(r"\b(?:on top of|over (?:my|the|something|it|another)|cover(?:s|ed|ing)?|overlap\w*)\b", re.I)
+JS_THERE = r"""(() => { const kept = localStorage.getItem('excalidraw'), st = JSON.parse(localStorage.getItem('excalidraw-state') || '{}');
+  if (!document.querySelector('.excalidraw') || /room=|json=/.test(location.hash)) return '';
+  if (!kept) return JSON.stringify({n: 0, seen: 0});
+  const all = JSON.parse(kept).filter(e => !e.isDeleted && !e.containerId), zoom = (st.zoom || {}).value || 1, x = st.scrollX || 0, y = st.scrollY || 0;
+  if (!all.length) return JSON.stringify({n: 0, seen: 0});
+  const box = all.map(e => { const px = (e.points || []).map(p => p[0]), py = (e.points || []).map(p => p[1]);
+    return px.length ? [e.x + Math.min(...px), e.y + Math.min(...py), e.x + Math.max(...px), e.y + Math.max(...py)] : [e.x, e.y, e.x + e.width, e.y + e.height]; });
+  const seen = box.filter(b => b[2] > -x && b[0] < -x + innerWidth / zoom && b[3] > -y && b[1] < -y + innerHeight / zoom).length;
+  return JSON.stringify({n: all.length, seen, right: Math.max(...box.map(b => b[2])), top: Math.min(...box.map(b => b[1])), bottom: Math.max(...box.map(b => b[3])), x, y, zoom, w: innerWidth, h: innerHeight}); })()"""
+JS_WHEEL = """(() => { const c = [...document.querySelectorAll('canvas')].pop(); c.dispatchEvent(new WheelEvent('wheel', {deltaX: %f, deltaY: %f, bubbles: true, cancelable: true,
+  clientX: innerWidth / 2, clientY: innerHeight / 2})); return 'ok'; })()"""
+# The scripts run walled off from the page's own objects. What only those know is asked by a script put into the page.
+JS_INSIDE = """(() => { const s = document.createElement('script'), h = document.documentElement; s.textContent = %s; h.appendChild(s); s.remove();
+  const r = h.getAttribute('data-righthand'); h.removeAttribute('data-righthand'); return r || ''; })()"""
+JS_CANVAS = r"""(() => { let out = null; try { let app = null;
+  for (const r of document.querySelectorAll('.excalidraw, .excalidraw *')) { const k = Object.keys(r).find(k => k.startsWith('__reactFiber')); if (!k) continue;
+    for (let f = r[k]; f; f = f.return) { const n = f.stateNode; if (n && n.scene && n.updateScene && n.scene.getNonDeletedElements) { app = n; break; } } break; }
+  if (app && !/room=/.test(location.hash)) out = (__DO__)(app); } catch (e) { }   // (in a shared drawing others draw too)
+  document.documentElement.setAttribute('data-righthand', JSON.stringify(out)); })()"""
+JS_IDS = "app => app.scene.getNonDeletedElements().map(e => e.id)"
+JS_VIEW = "app => [app.state.scrollX, app.state.scrollY]"
+JS_AWAY = r"""app => { const go = new Set(__IDS__), mine = e => !e.isDeleted && (go.has(e.id) || go.has(e.containerId)), all = app.scene.getElementsIncludingDeleted();
+  const k = all.filter(e => mine(e) && !e.containerId).length;
+  app.updateScene({elements: all.map(e => mine(e) ? {...e, isDeleted: true, version: e.version + 1, versionNonce: Math.floor(Math.random() * 2 ** 31), updated: Date.now()} : e),
+    appState: {selectedElementIds: {}, selectedGroupIds: {}}, captureUpdate: 'IMMEDIATELY'}); return k; }"""
+MINE: dict = {"run": None, "before": None, "ids": [], "at": 0.0}  # what was on the canvas before this request, and the shapes it has added
+
+
+def _inside(bundle: str, do: str) -> object:
+    """What one of these scripts gives back, or None. It is the page that answers: whoever uses it checks what it is."""
+    try:
+        return json.loads(_web_js(bundle, JS_INSIDE % json.dumps(JS_CANVAS.replace("__DO__", do))) or "null")
+    except Exception:  # noqa: BLE001  another drawing app, or a page that lets no script in
+        return None
+
+
+def _on_canvas(bundle: str) -> list[str] | None:
+    """The ids of all shapes on the canvas."""
+    ids = _inside(bundle, JS_IDS)
+    return [i for i in ids if isinstance(i, str) and len(i) < 60] if isinstance(ids, list) else None
+
+
+def _note_drawn() -> None:
+    """Which shapes this request has added: those "draw undo" takes away. Shapes he draws himself later are his."""
+    if MINE["before"] is not None and MINE["run"] == getattr(core._run_state, "began", 0):
+        now = _on_canvas(CANVAS.get("bundle", ""))
+        if now is not None:
+            MINE.update(ids=[i for i in now if i not in MINE["before"]], at=time.time())
+
+
+def _there(bundle: str) -> dict:
+    try:
+        return json.loads(_web_js(bundle, JS_THERE, timeout=2) or "{}")
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _drawn_already(bundle: str) -> str:
+    if OPENED["at"] <= getattr(core._run_state, "began", 0) or not _there(bundle).get("seen"):
+        return ""
+    OPENED["at"] = 0.0  # said once
+    return THERE_ALREADY
+
+
+def _blank() -> str:
+    """An empty part of the canvas, to the right of all there is."""
+    bundle = _front().get("bundle", "")
+    if not (RECT.get("canvas") and bundle == CANVAS.get("bundle")):
+        raise RuntimeError("there is no drawing area in front. Open one first, and wait until you are shown it")
+    at = _there(bundle)
+    if not at:
+        raise RuntimeError("this page does not say what is drawn where (a shared drawing, or another app), so an empty place was not looked for. Look (gui_look), and scroll to one")
+    if not at["seen"]:
+        return "It is empty here."
+    _web_js(bundle, JS_WHEEL % ((at["x"] + at["right"]) * at["zoom"],  # until the last of it is just past the left edge
+                                ((at["top"] + at["bottom"]) / 2 + at["y"]) * at["zoom"] - at["h"] / 2))
+    view = _inside(bundle, JS_VIEW)
+    if isinstance(view, list) and view and type(view[0]) in (int, float):
+        moved = abs(view[0] + at["right"]) < 5
+    else:  # what it keeps follows a moment later
+        time.sleep(0.5)
+        moved = _there(bundle).get("seen") == 0
+    if not moved:
+        raise RuntimeError("the canvas did not move, so this place is not empty. Look (gui_look), and scroll to an empty one")
+    return "This part of the canvas is empty. What was drawn before is to the left."
+
+
+def _take_back() -> str:
+    bundle = _front().get("bundle", "")
+    gone = _inside(bundle, JS_AWAY.replace("__IDS__", json.dumps(MINE["ids"]))) if MINE["ids"] and bundle in JS_BROWSERS else 0
+    if type(gone) is not int or gone < 1:
+        raise RuntimeError("nothing was taken away: none of the shapes you drew last is on this page")
+    MINE.update(ids=[], run=None)
+    return f"Took away the {gone} shapes drawn last. Nothing else was touched."
+
+
+@tool(group="internal", description="What the model should know for this request about the drawing in front, or nothing.", params={"prompt": {"type": "string"}})
+def gui_hint(prompt: str) -> str:
+    bundle = _front().get("bundle", "")
+    if not (RECT.get("canvas") and CANVAS.get("client") and bundle == CANVAS.get("bundle")):
+        return ""
+    if MINE["ids"] and time.time() - MINE["at"] < FRESH_S:
+        way = _ON_TOP.search(prompt) or (_NEW.search(prompt) and (_UNHAPPY.search(prompt) or _ONCE_MORE.search(prompt)))
+        if way or _UNHAPPY.search(prompt):
+            UNDOS["unhappy"] = time.time()
+            return IN_THE_WAY if way else TAKE_BACK
+    about = _OF_THIS.search(prompt) or _A_PLACE.search(prompt)
+    sure = _NEW.search(prompt) or (_FOR_HIM.search(prompt) and not about)
+    if not (sure or (_DRAWS.search(prompt) and not _OF_THIS.search(prompt))) or not _there(bundle).get("seen"):
+        return ""
+    return A_NEW_ONE if sure else PERHAPS_NEW
+
+
+UNDOS = {"run": None, "n": 0, "unhappy": 0.0}  # presses of Undo in this request, and when he last complained of a drawing
+FRESH_S = 1800  # for this long what was drawn last is what he speaks of
+
+
+def _undone() -> str:
+    """Undo pressed again and again on a drawing page means: away with what I drew. Each change of colour is a step of its own
+    there, so it takes dozens. From the third on it is done exactly, in one go; where he has not complained (he may want
+    his own last five steps undone) only from the thirteenth on."""
+    if not RECT.get("canvas") or _front().get("bundle") != CANVAS.get("bundle"):
+        return ""
+    run = getattr(core._run_state, "began", 0)
+    UNDOS.update(run=run, n=UNDOS["n"] + 1 if UNDOS["run"] == run else 1)
+    if run and UNDOS.get("gone") == run:
+        return "all of it is gone already: nothing more to undo"
+    most = 3 if UNDOS["unhappy"] >= run else 13
+    if UNDOS["n"] < most or not MINE["ids"] or time.time() - MINE["at"] > FRESH_S:
+        return ""
+    UNDOS["gone"] = run
+    return _take_back()
+
+
 PENS: dict = {}  # how his pens were set before Righthand drew with them: put back when it has finished
 
 # Chooses the tool, unless something lies over one of the positions (a toolbar, a panel): a press there draws nothing.
 JS_TOOL = "(() => {" + JS_LIB + r"""
   const [name, id] = __TOOL__, pts = __POINTS__;
-  for (const [i, p] of pts.entries()) { const e = document.elementFromPoint(p[0], p[1]); if (!e || e.tagName === 'CANVAS') continue;
+  for (const [i, p] of pts.entries()) { const e = document.elementFromPoint(p[0], p[1]); if (e && e.tagName === 'CANVAS') continue;
+    if (!e) return JSON.stringify({over: 'the edge of the page', i});  // beyond it are the browser's own tabs and buttons
     const n = e.closest('[aria-label],[title],button,label,[role]');
     return JSON.stringify({over: ((n && (n.getAttribute('aria-label') || n.getAttribute('title') || n.innerText)) || e.tagName).trim().slice(0, 40) || 'a panel', i}); }
   const own = document.querySelector('[data-testid="toolbar-' + id + '"]');
@@ -872,6 +1034,19 @@ def _put_pens_back() -> None:
             core.log(f"gui: the pens are not as they were ({e})")
 
 
+def _choose(bundle: str, shape: str, at: list) -> dict:
+    """Takes the tool for this shape in hand, once it is sure that the canvas lies open at all these places (@x,y)."""
+    l, t, r, b = CANVAS["client"]
+    points = [(l + x / 1000 * (r - l), t + y / 1000 * (b - t)) for x, y in at]
+    got = json.loads(_web_js(bundle, JS_TOOL.replace("__TOOL__", json.dumps(SHAPES[shape])).replace("__POINTS__", json.dumps(points))) or "{}")
+    if got.get("over"):
+        x, y = at[got["i"]]
+        raise RuntimeError(f"@{x:.0f},{y:.0f} is not on the drawing area: '{str(got['over'])[:40]}' covers that spot. Nothing was drawn; use positions further inside (toolbars sit along the edges)")
+    if got.get("none"):
+        raise RuntimeError(f"this page has no tool called {SHAPES[shape][0]}")
+    return got
+
+
 def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
     """One finished shape on a drawing area."""
     bundle = _front().get("bundle", "")
@@ -887,9 +1062,11 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
         if len(places) != 2 or any(len(p) != 3 for p in places):
             raise ValueError("a block needs two opposite corners of three numbers each: 'draw block @20,10,0 @45,30,18'")
         (x1, x2), (y1, y2), (z1, z2) = (sorted(v) for v in zip(*places))
-        for side in ([(x1, y2, z1), (x2, y2, z1), (x2, y2, z2), (x1, y2, z2)], [(x2, y1, z1), (x2, y2, z1), (x2, y2, z2), (x2, y1, z2)],
-                     [(x1, y1, z2), (x2, y1, z2), (x2, y2, z2), (x1, y2, z2)]):
-            if len({_isometric(*c, w, h) for c in side}) == 4 and (z1 != z2 or side[0][2] == z2 == side[1][2] and side[0] == (x1, y1, z2)):
+        top = [(x1, y1, z2), (x2, y1, z2), (x2, y2, z2), (x1, y2, z2)]
+        sides = [top] if z1 == z2 else [[(x1, y2, z1), (x2, y2, z1), (x2, y2, z2), (x1, y2, z2)], [(x2, y1, z1), (x2, y2, z1), (x2, y2, z2), (x2, y1, z2)], top]
+        _choose(bundle, shape, [_isometric(*c, w, h) for side in sides for c in side])  # all of it has room, before a part of it is drawn
+        for side in sides:
+            if len({_isometric(*c, w, h) for c in side}) == 4:
                 _draw("line", ink, " ".join(f"@{x:g},{y:g},{z:g}" for x, y, z in [*side, side[0]]), "", "")
         return "Drew the block."
     at = [tuple(p) if len(p) == 2 else _isometric(*p, w, h) for p in places]
@@ -903,28 +1080,24 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
         at = [(cx - rad / w * 1000, cy - rad / 2 / h * 1000), (cx + rad / w * 1000, cy + rad / 2 / h * 1000)]
     on_page = [(l + x / 1000 * w, t + y / 1000 * h) for x, y in at]
     colours = ink.lower().split() + ["", ""]
-    tool_js = JS_TOOL.replace("__TOOL__", json.dumps(SHAPES[shape]))
-
-    def take(points: list) -> dict:
-        got = json.loads(_web_js(bundle, tool_js.replace("__POINTS__", json.dumps(points))) or "{}")
-        if got.get("over"):
-            x, y = at[got["i"]] if points is on_page else at[0]
-            raise RuntimeError(f"@{x:g},{y:g} is not on the drawing area: '{got['over']}' covers that spot. Nothing was drawn; use positions further inside (toolbars sit along the edges)")
-        if got.get("none"):
-            raise RuntimeError(f"this page has no tool called {SHAPES[shape][0]}")
-        return got
 
     def taken(ups: int) -> bool:
         """Waits until the page has had the strokes. They go through macOS, the scripts do not, and may overtake them: then the
         next shape's tool is chosen in the middle of this one. -> whether a line is still open"""
-        until = time.time() + 0.6
+        until = time.time() + 1.5
         while True:
             had, open_ = json.loads(_web_js(bundle, JS_TAKEN) or "[0, false]")
-            if (had or 0) >= ups or time.time() > until:
+            if (had or 0) >= ups:
                 return bool(open_)
+            if time.time() > until:  # they went somewhere else
+                raise RuntimeError("the page has not had the last stroke: something else may be in front now. Look before you go on")
             time.sleep(0.004)
 
-    got = take(on_page)
+    run = getattr(core._run_state, "began", 0)
+    if MINE["run"] != run:  # the first shape of this request
+        before = _on_canvas(bundle)
+        MINE.update(run=run, before=set(before) if before is not None else None, ids=[])
+    got = _choose(bundle, shape, at)
     lines = SHAPES[shape][1] == "line"
     corners = "round" if shape == "curve" else "sharp" if lines else PENS.get("corners", "")  # those of a box are his choice
     was = _pens(bundle, colours[0] or "#1e1e1e", colours[1] or "transparent", corners)
@@ -934,7 +1107,7 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
 
     def act(*actions: dict) -> None:
         for i in range(0, len(actions), 12):  # as many as the app takes at once
-            if not _act(list(actions[i:i + 12])):
+            if not _act(list(actions[i:i + 12]), only=PIDS.get(bundle, 0)):
                 raise RuntimeError("Righthand.app is not running, and drawing needs it")
 
     def stroke(points: list) -> None:
@@ -959,7 +1132,7 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
             act({"do": "key", "keys": "escape"})
     elif lines and len(at) > 2:  # an app that makes one straight line at a time
         for i in range(1, len(at)):
-            ups = (take([]) if i > 1 else got).get("ups", 0)
+            ups = (_choose(bundle, shape, []) if i > 1 else got).get("ups", 0)
             stroke(screen[i - 1:i + 1])
             taken(ups + 1)
     else:
@@ -972,7 +1145,7 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
                 act({"do": "key", "keys": "return"})
             else:
                 act({"do": "click", "x": (min(xs) + max(xs)) / 2, "y": (min(ys) + max(ys)) / 2, "double": True})
-        act({"do": "wait", "seconds": 0.05}, {"do": "type", "text": words.strip().replace("\\n", " ")}, {"do": "key", "keys": "escape"})
+        act({"do": "wait", "seconds": 0.05}, {"do": "type", "text": " ".join(words.replace("\\n", " ").split())}, {"do": "key", "keys": "escape"})
     return f"Drew the {shape}."
 
 
@@ -1158,6 +1331,8 @@ def risky(step: str, strict: bool = False) -> str:
     is not clearly harmless."""
     verb, _, rest = step.lstrip().partition(" ")
     verb, typed, rest = verb.lower().rstrip(":").strip(), rest, rest.strip()
+    if verb == "draw" and strict and rest.lower().startswith("undo"):
+        return "This takes away what was drawn last."
     if verb == "draw" and DRAW.match(rest):
         return ""  # whatever the words in the picture are
     if verb in ("drag", "draw"):
@@ -1598,12 +1773,41 @@ def _step(step: str) -> str:
         ACTED["at"] = time.time()
 
 
+def _go(url: str) -> None:
+    """In the empty tab that is in front, if there is one (he or the last step has just opened it), else in a new one. (macOS opens
+    every address in a new tab, and in his ordinary window: the empty tab stayed behind, and a private window empty.)"""
+    bundle = _front().get("bundle", "")
+    if bundle in JS_BROWSERS and _scripts_ok(bundle):
+        until = time.time() + (0.6 if time.time() - NEW_TAB["at"] < 3 else 0)
+        while True:
+            try:
+                if EMPTY_TAB.match(_web_js(bundle, "", op="url", timeout=3)):
+                    _web_js(bundle, url, op="goto", timeout=5)
+                    time.sleep(0.4)
+                    return
+            except Exception as e:  # noqa: BLE001
+                core.log(f"gui: the tab in front did not say what it shows ({e})")
+                break
+            if time.time() >= until:
+                break
+            time.sleep(0.05)
+    subprocess.run(["/usr/bin/open", url], capture_output=True, text=True, timeout=20, check=True)
+    time.sleep(0.5)
+
+
+EMPTY_TAB = re.compile(r"^(?:(?:chrome|brave|edge)://(?:newtab|new-tab-page)|about:(?:blank|newtab))/?$", re.I)
+OPENED = {"at": 0.0}  # when a step last went to a page
+NEW_TAB = {"at": 0.0}  # when a step last opened a tab or a window
+
+
 def _step1(step: str) -> str:
     step = step.strip()
     verb, _, rest = step.partition(" ")
     verb, rest = verb.lower().rstrip(":"), rest.strip()
     if verb not in ("wait", "open", "launch", "switch", "go", "goto", "visit", "browse") and verb not in OVERLAY_VERBS:
         _not_mine_to_answer()
+    if verb == "draw" and rest.lower().rstrip(".") in ("blank", "undo"):
+        return _blank() if rest.lower().startswith("blank") else _take_back()
     shape = DRAW.match(rest) if verb == "draw" else None
     if shape:
         _must_have_seen()
@@ -1683,6 +1887,11 @@ def _step1(step: str) -> str:
         _type(text.replace("\\n", "\n"))
         return f"Typed {len(text)} characters."
     if verb in ("key", "press", "hotkey"):
+        if re.search(r"cmd\+(?:shift\+)?[tn]\b", rest.lower().replace("command", "cmd")):
+            NEW_TAB["at"] = time.time()
+        done = _undone() if re.fullmatch(r"(?:cmd|command)\+z", rest.lower()) else ""
+        if done:
+            return done
         return _keys(rest.lower().replace("command", "cmd"))
     if verb == "scroll":
         parts = rest.lower().split()
@@ -1692,8 +1901,8 @@ def _step1(step: str) -> str:
     if verb in ("go", "goto", "visit", "browse"):
         url = rest if re.match(r"https?://", rest) else "https://" + rest
         _yield()
-        subprocess.run(["/usr/bin/open", url], capture_output=True, text=True, timeout=20, check=True)
-        time.sleep(0.5)
+        _go(url)
+        OPENED["at"] = time.time()
         return f"Went to {url}."
     if verb in ("open", "launch", "switch") and rest[:1] in ("/", "~"):  # a folder or file, by path
         path = Path(rest).expanduser()
@@ -1730,6 +1939,8 @@ def _step1(step: str) -> str:
     if verb == "menu":
         # an item may be named by its beginning, but not one that sends or deletes: that has to be written in full
         _hands("/menu", {"app": "", "path": rest, "in_full": RISKY_WORDS.pattern, **_guest()}, timeout=45)
+        if re.search(r"\bnew\b", rest, re.I):
+            NEW_TAB["at"] = time.time()
         return f"Chose {rest}."
     if verb == "wait":
         time.sleep(max(0.1, min(float(rest or 1), 10)))
@@ -1793,6 +2004,7 @@ def ui_after(settle: float = SETTLE_S, brief: bool = False) -> str:
     if DREW["n"] and RECT.get("canvas") and CANVAS.get("rect"):
         # what was drawn has no name to read: a picture of the drawing area, in which positions are the same @x,y
         DREW["n"] = 0
+        _note_drawn()
         _put_pens_back()
         time.sleep(0.12)
         shot = _capture(rect=CANVAS["rect"], max_pixels=420_000)
@@ -1856,6 +2068,15 @@ def gui_dialog() -> str:
 @tool(group="internal", description="Whether something was drawn or dropped that has not been looked at yet.")
 def gui_drew() -> str:
     return "yes" if DROPPED or (DREW["n"] and RECT.get("canvas")) else ""
+
+
+@tool(group="internal", description="The request in which something was drawn is over, perhaps because he stopped it.")
+def gui_drawn() -> str:
+    if DREW["n"] or PENS:
+        DREW["n"] = 0
+        _note_drawn()
+        _put_pens_back()
+    return ""
 
 
 @tool(group="internal", description="Whether a step draws one shape on the drawing area in front: these can be drawn while the next are written.",

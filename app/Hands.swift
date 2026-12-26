@@ -278,7 +278,7 @@ final class Hands {
             Guests.shared.handle(args) { self.json(c, 200, $0) }
         case ("POST", "/input"):
             do {
-                let n = try input(args["actions"] as? [[String: Any]] ?? [], who: Who(args))
+                let n = try input(args["actions"] as? [[String: Any]] ?? [], who: Who(args), only: (args["only"] as? NSNumber)?.int32Value)
                 json(c, 200, ["ok": true, "done": n])
             } catch let e as HandsError { json(c, e.code, ["error": e.message])
             } catch { json(c, 500, ["error": "\(error)"]) }
@@ -771,7 +771,8 @@ final class Hands {
         if !who.welcome { throw HandsError(code: 409, message: "the person at the Mac stopped this") }
     }
 
-    private func input(_ actions: [[String: Any]], who: Who) throws -> Int {
+    /// only: the process this is meant for. A drawing goes on for many seconds, and he may turn to another app meanwhile.
+    private func input(_ actions: [[String: Any]], who: Who, only: Int32? = nil) throws -> Int {
         guard AXIsProcessTrusted() else {
             throw HandsError(code: 403, message: "Righthand is not allowed to control the Mac. In System Settings > Privacy & Security > "
                              + "Accessibility, turn on Righthand.")
@@ -782,6 +783,9 @@ final class Hands {
         for a in actions.prefix(12) {
             try yieldToUser()
             try stillWelcome(who)
+            if let only, let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != only {
+                throw HandsError(code: 409, message: "\(front.localizedName ?? "another app") is in front now, so this step was not done")
+            }
             // a stroke on a drawing area: the page takes them as fast as they come. (A file or a slider needs the pauses.)
             let quick = a["quick"] as? Bool == true
             switch (a["do"] as? String ?? "").lowercased() {
