@@ -823,8 +823,12 @@ JS_TOOL = "(() => {" + JS_LIB + r"""
   const own = document.querySelector('[data-testid="toolbar-' + id + '"]');
   const t = own || items().find(e => label(e).toLowerCase().split(/[^a-z]/)[0] === name.toLowerCase());
   if (!t) return JSON.stringify({none: true});
-  t.click(); return JSON.stringify({clicks: !!own}); })()
+  if (window.__righthand_ups === undefined) { window.__righthand_ups = 0; addEventListener('pointerup', () => { window.__righthand_ups++; }, true); }
+  t.click(); return JSON.stringify({clicks: !!own, ups: window.__righthand_ups}); })()
 """
+# How often the button has come up on the page, and whether the line tool is still in hand (then a line is not finished).
+JS_TAKEN = """(() => { const t = document.querySelector('[data-testid="toolbar-line"]');
+  return JSON.stringify([window.__righthand_ups, !!t && (t.matches('[aria-pressed=true],[aria-checked=true],.active') || !!t.querySelector('input:checked'))]); })()"""
 # Sets the colours and corners of the tool in hand, where they are not so already, and says how they were.
 JS_PENS = "(() => {" + JS_LIB + r"""
   const [line, fill, corners] = __PENS__, was = {}, rows = new Map(), wrong = [];
@@ -910,6 +914,16 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
             raise RuntimeError(f"this page has no tool called {SHAPES[shape][0]}")
         return got
 
+    def taken(ups: int) -> bool:
+        """Waits until the page has had the strokes. They go through macOS, the scripts do not, and may overtake them: then the
+        next shape's tool is chosen in the middle of this one. -> whether a line is still open"""
+        until = time.time() + 0.6
+        while True:
+            had, open_ = json.loads(_web_js(bundle, JS_TAKEN) or "[0, false]")
+            if (had or 0) >= ups or time.time() > until:
+                return bool(open_)
+            time.sleep(0.004)
+
     got = take(on_page)
     lines = SHAPES[shape][1] == "line"
     corners = "round" if shape == "curve" else "sharp" if lines else PENS.get("corners", "")  # those of a box are his choice
@@ -941,13 +955,16 @@ def _draw(shape: str, ink: str, where: str, size: str, words: str) -> str:
         path = [screen[i] for i in keep]
         path = path[:-1] + [path[0]] if closed else path + [path[-1]]  # back at its beginning it is closed; the last corner again ends it
         act(*({"do": "click", "x": x, "y": y, "quick": True} for x, y in path))
+        if taken(got.get("ups", 0) + len(path)):
+            act({"do": "key", "keys": "escape"})
     elif lines and len(at) > 2:  # an app that makes one straight line at a time
         for i in range(1, len(at)):
-            if i > 1:
-                take([])
+            ups = (take([]) if i > 1 else got).get("ups", 0)
             stroke(screen[i - 1:i + 1])
+            taken(ups + 1)
     else:
         stroke(screen if shape in ("freehand", "pen") else [screen[0], screen[-1]])
+        taken(got.get("ups", 0) + 1)
     if words.strip():
         if shape != "text":
             xs, ys = [p[0] for p in screen], [p[1] for p in screen]

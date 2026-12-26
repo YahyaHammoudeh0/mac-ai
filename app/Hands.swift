@@ -793,7 +793,7 @@ final class Hands {
                 let flags = try mods(a["mods"] as? String)
                 if !quick { glide(to: p) }
                 post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
-                usleep(quick ? 4_000 : 10_000)
+                usleep(quick ? 9_000 : 10_000)  // a page looks at where the pointer is once a frame
                 let presses = a["double"] as? Bool == true ? 2 : max(1, min((a["count"] as? NSNumber)?.intValue ?? 1, 3))
                 if Pref.showHands && !quick { overlay.ripple(at: p) }
                 for n in 1...presses {

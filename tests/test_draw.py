@@ -45,7 +45,7 @@ class Shapes(unittest.TestCase):
         gui.CANVAS.update(client=[0, 0, W, H], view=[W, H], win=[0, 0, W, H], screen=[W, H], bundle="com.brave.Browser", rect=(0.0, 0.0, 1000.0, 1000.0), at=time.time())
         gui.PENS.clear()
         gui.SEEN["at"] = time.time()
-        self.over = None
+        self.over, self.late, self.open_, self.asked = None, False, False, 0
         for name, stand_in in (("_front", lambda: {"bundle": "com.brave.Browser"}), ("_web_js", self.page), ("_act", lambda a: self.did.extend(a) or True), ("_dialog", lambda: "")):
             p = mock.patch.object(gui, name, stand_in)
             p.start()
@@ -53,8 +53,11 @@ class Shapes(unittest.TestCase):
         self.addCleanup(lambda: (gui.CANVAS.clear(), gui.RECT.update(canvas=False)))
 
     def page(self, bundle, js, timeout=12, op=""):
+        if js == gui.JS_TAKEN:
+            self.asked += 1
+            return json.dumps([self.asked if self.late else 99, self.open_])
         if "toolbar-" in js:
-            return json.dumps({"over": self.over, "i": 0} if self.over else {"clicks": True})
+            return json.dumps({"over": self.over, "i": 0} if self.over else {"clicks": True, "ups": 0})
         self.pens.append(json.loads(js.split("corners] = ")[1].split(", was")[0]))
         return json.dumps({"was": {"line": "#1e1e1e", "fill": "transparent", "corners": "round"}, "left": 0})
 
@@ -82,6 +85,15 @@ class Shapes(unittest.TestCase):
             self.did.clear()
             gui._step1("draw line " + " ".join(f"@{100 + 20 * i},{300 + 40 * (i % 2)}" for i in range(30)))
         self.assertEqual((max(self.did), sum(self.did)), (12, 31))
+
+    def test_it_waits_until_the_page_has_had_every_click(self):
+        self.late = True   # they arrive one by one. (The next shape's tool was chosen before the last had come, and sides were missing.)
+        self.draw("draw line @500,300 @600,250 @700,300 @500,300")
+        self.assertEqual(self.asked, 4)
+
+    def test_a_line_left_open_is_ended(self):
+        self.open_ = True
+        self.assertEqual(self.draw("draw line @500,300 @600,250 @700,300 @500,300")[-1], "key")
 
     def test_words_in_a_shape(self):
         self.assertEqual(self.draw("draw rectangle @200,300 @450,500: Pay now"), ["drag", "key", "wait", "type", "key"])
@@ -133,7 +145,7 @@ class Shapes(unittest.TestCase):
     def test_the_instructions_are_complete_and_the_scripts_can_be_read(self):
         self.assertNotIn("__", gui.how_to_draw(W, H))
         if sys.platform == "darwin":
-            for js in (gui.JS_TOOL.replace("__TOOL__", '["Line","line"]').replace("__POINTS__", "[[1,2]]"), gui.JS_PENS.replace("__PENS__", '["#1e1e1e","transparent",""]')):
+            for js in (gui.JS_TAKEN, gui.JS_TOOL.replace("__TOOL__", '["Line","line"]').replace("__POINTS__", "[[1,2]]"), gui.JS_PENS.replace("__PENS__", '["#1e1e1e","transparent",""]')):
                 p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", "function run(a) { new Function('return ' + a[0]); return 'fine'; }", js], capture_output=True, text=True, timeout=20)
                 self.assertEqual(p.stdout.strip(), "fine", p.stderr[:300])
 
