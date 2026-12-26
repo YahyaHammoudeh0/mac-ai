@@ -1221,9 +1221,11 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
             e = max(hits, key=lambda e: (e["role"] in FIELDS, e["role"] in CLICKABLE))
             FOUND["label"] = "" if e["role"] in FIELDS else e["label"]
             return float(e["x"]), float(e["y"]), ""
-    for attempt in range(3):  # in a list of steps the window a step needs may still be opening: two short retries
+    for attempt in range(4):  # in a list of steps the window a step needs may still be opening: short retries, the last one a thorough look
         try:
-            els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(words), "exact": target})[0])["elements"]
+            els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(words), "exact": target} if attempt < 3 else
+                                    {"app": "", "budget": 1.0})[0])["elements"]
+            els = els if attempt < 3 else [e for e in els if _words(e["label"]) and set(_words(e["label"])) <= words]
         except (HandsDown, RuntimeError):
             els = []
         best = None
@@ -1238,8 +1240,8 @@ def _target(target: str, page: bool = True) -> tuple[float, float, str]:
         if best:
             FOUND["label"] = "" if best[1]["role"] in FIELDS else best[1]["label"]
             return float(best[1]["x"]), float(best[1]["y"]), ""
-        if attempt < 2 and LAST.get("key"):  # only where windows describe themselves; elsewhere words are read off the screen
-            time.sleep(0.15)
+        if attempt < 3 and LAST.get("key"):  # only where windows describe themselves; elsewhere words are read off the screen
+            time.sleep(0.15 if attempt < 2 else 0)
         else:
             break
     front = _front().get("bundle", "")
@@ -1464,7 +1466,17 @@ def _step1(step: str) -> str:
     if verb in ("open", "launch", "switch"):
         mac = sys.modules.get("righthand_tools_mac")
         if mac is not None:
-            rest = mac.resolve_app(rest)  # "T three code" -> "T3 Code (Nightly)"; raises with the nearest names
+            try:
+                rest = mac.resolve_app(rest)  # "T three code" -> "T3 Code (Nightly)"; raises with the nearest names
+            except RuntimeError:
+                if _front().get("bundle") != "com.apple.finder":
+                    raise
+                els = json.loads(_hands("/elements", {"app": "", "budget": 0.35, "words": sorted(set(_words(rest))), "exact": rest})[0])["elements"]
+                hit = next((e for e in els if e["label"].strip().lower() == rest.strip().lower()), None)
+                if not hit:
+                    raise
+                _act([{"do": "click", "x": hit["x"], "y": hit["y"], "double": True}])  # a folder or file that is there to see
+                return f"Opened {hit['label']}."
         _yield()
         subprocess.run(["/usr/bin/open", "-a", rest], capture_output=True, text=True, timeout=20, check=True)
         for _ in range(20):  # until it is in front (at most 2 s)

@@ -391,7 +391,14 @@ final class Hands {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = fast ? .fast : .accurate
         request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch {
+            // The better reading can fail for as long as the app runs (seen 2026-12-24 to 26: CRImageReaderError 1, each time,
+            // while another program could). The quick one reads Latin letters well enough to find a word.
+            guard !fast else { throw error }
+            log("hands: the better text recognition does not work (\(error.localizedDescription)); using the quick one")
+            request.recognitionLevel = .fast
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        }
         var out: [[String: Any]] = []
         for o in request.results ?? [] {
             guard let best = o.topCandidates(1).first, best.confidence > 0.3 else { continue }
