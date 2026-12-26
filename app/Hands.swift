@@ -476,19 +476,26 @@ final class Hands {
         }
         guard let w = attr(root, kAXFocusedWindowAttribute) else { return out }
         let window = w as! AXUIElement
+        // A sheet can be a part of the window or, as a save dialog is, the focused window itself.
         let kids = attr(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        let sheet = kids.first { text($0, kAXRoleAttribute) == "AXSheet" }
-        let box = sheet ?? window
+        let box = text(window, kAXRoleAttribute) == "AXSheet" ? window : kids.first { text($0, kAXRoleAttribute) == "AXSheet" } ?? window
         if !writing, let d = attr(box, kAXDefaultButtonAttribute) { out["button"] = name(d as! AXUIElement) }
-        guard sheet != nil || ["AXDialog", "AXSystemDialog"].contains(text(window, kAXSubroleAttribute)) else { return out }
-        var queue = [box], said: [String] = [], visited = 0
+        guard text(box, kAXRoleAttribute) == "AXSheet" || ["AXDialog", "AXSystemDialog"].contains(text(box, kAXSubroleAttribute)) else { return out }
+        var queue = [box], said: [String] = [], buttons: [(String, CGRect)] = [], visited = 0
         while !queue.isEmpty, visited < 150, said.count < 12 {
             let el = queue.removeFirst(); visited += 1
-            if text(el, kAXRoleAttribute) == "AXStaticText" {
+            let role = text(el, kAXRoleAttribute)
+            if role == "AXStaticText" {
                 let t = text(el, kAXValueAttribute)
                 if t.count > 3 { said.append(String(t.prefix(300))) }
             }
+            if role == "AXButton", let f = frame(of: el), f.width > 40, !name(el).isEmpty { buttons.append((name(el), f)) }
             queue.append(contentsOf: attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        }
+        // Not every dialog says which button Return presses. macOS puts it at the right, or on top where they are stacked.
+        if out["button"] == nil, !writing, let low = buttons.map({ $0.1.midY }).max() {
+            let row = buttons.filter { abs($0.1.midY - low) < 12 }
+            out["button"] = (row.count > 1 || buttons.count == 1 ? row.max { $0.1.midX < $1.1.midX } : buttons.min { $0.1.midY < $1.1.midY })?.0
         }
         out["dialog"] = said.joined(separator: " ")
         return out
