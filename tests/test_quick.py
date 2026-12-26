@@ -217,12 +217,12 @@ class TakingOver(unittest.TestCase):
         told = []
         with mock.patch.object(core, "run", run):
             got = quick.first(prompt, told.append, lambda n, a: yes, {"actions": True, "screen": True, "max_steps": 24})
-        self.assertEqual(getattr(core._run_state, "patience", None), 0)
+        self.assertEqual((getattr(core._run_state, "patience", None), getattr(core._run_state, "alone", None)), (0, False))
         return (*got, told)
 
     def test_it_answers(self):
         def run(prompt, on_event, confirm, url, stop, **kw):
-            self.assertEqual((url, kw["max_steps"], core._run_state.patience), (core.LLM_URL, 6, quick.PATIENCE))
+            self.assertEqual((url, kw["max_steps"], core._run_state.patience, core._run_state.alone), (core.LLM_URL, 6, quick.PATIENCE, True))
             on_event({"delta": "Ope"})
             on_event({"tool": "ui", "args": {"do": ["click Reply"]}})
             on_event({"result": {"tool": "ui", "ok": True, "error": ""}})

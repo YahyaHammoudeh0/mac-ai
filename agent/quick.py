@@ -385,6 +385,9 @@ def first(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, dic
             moved_on()
 
     core._run_state.patience = PATIENCE
+    # Nothing that could make macOS ask him something: it once reached for a script to open a folder it had in front of it, and
+    # "Righthand wants access to control Finder" then lay over everything.
+    core._run_state.alone = True
     try:
         out = core.run(prompt, on_event=tell, confirm=asked, url=core.LLM_URL, stop=lambda: time.time() - t0 - waited[0] > AT_MOST,
                        **{**kw, "max_steps": 6})
@@ -398,6 +401,7 @@ def first(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, dic
             did.pop()  # announced, and then not done
     finally:
         core._run_state.patience = 0
+        core._run_state.alone = False
     if no and why:  # he said no: nobody tries again
         out, why = {**out, "answer": out["answer"] or "I left it alone.", "ms": _ms(t0)}, ""
     core.log(f"quick: {'the other model takes over: ' + why if why else 'answered here'} ({_ms(t0)} ms, {len(out['steps'])} steps)")
