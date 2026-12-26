@@ -267,6 +267,16 @@ KEYS = {"return", "enter", "escape", "tab", "up", "down", "left", "right", "page
         "cmd+up", "cmd+down"}
 
 
+_EMPTY = {"the", "a", "an", "in", "of", "on", "at", "to", "and", "for", "with", "my", "show", "open", "button", "link", "tab", "window", "menu", "file", "view", "edit"}
+
+
+def _named(what: str, said: str) -> bool:
+    """Whether he spoke of this: one of its words is one of his, or begins like it ("budget.xlsx" for "the budget")."""
+    his = [w for w in said.split() if w not in _EMPTY]
+    its = [w for w in re.findall(r"\w+", what.split(":")[0].lower()) if w not in _EMPTY] or re.findall(r"\w+", what.lower())
+    return any(a == b or min(len(a), len(b)) >= 4 and (a.startswith(b[:5]) or b.startswith(a[:5])) for a in its for b in his or said.split())
+
+
 def strays(prompt: str, name: str, args: dict) -> str:
     """Why the model on this Mac may not do this, or "". Asked to click a Send button that was not there, it opened a reply,
     typed "Yes" and pressed the keys that send it (2026-12-26, on a made-up screen). So: it types only what he said, and what
@@ -290,6 +300,8 @@ def strays(prompt: str, name: str, args: dict) -> str:
             rest = re.findall(r"\w+", step.partition(" ")[2].lower())
             if not rest or not set(rest) <= set(said.split()):
                 return f"nobody asked for this step ({why})"
+        elif not re.match(r"(?:key|press|hotkey|scroll|wait)\b", step, re.I) and not _named(step.partition(" ")[2], said):
+            return "nobody spoke of what it would click"
     return ""
 
 

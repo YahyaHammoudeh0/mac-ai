@@ -1434,9 +1434,20 @@ def _step1(step: str) -> str:
                 core.log(f"gui: page click failed ({e}); trying the window's own controls")
         x, y, how = _target(rest, page=verb not in ("click", "tap"))
         _called(FOUND["label"], rest)
+        before = ""
+        if verb.startswith("double") and bundle not in JS_BROWSERS:
+            try:
+                before = str(json.loads(_hands("/state", timeout=5)[0]).get("now") or "")
+            except (HandsDown, RuntimeError, ValueError):
+                pass
         if not _act([{"do": "click", "x": x, "y": y, "double": verb.startswith("double"), "right": verb.startswith("right")}]):
             px, py = _point(x, y)
             _peek(["click", "--at", f"{px},{py}", "--global", "--foreground"])
+        if before:  # it opens something: what comes next is meant for that ("go into Alpha and back" went back too early)
+            try:
+                _hands("/state", {"since": before, "wait": 0.6}, timeout=5)
+            except (HandsDown, RuntimeError):
+                pass
         return f"Clicked {rest}{how}."
     if verb in ("type", "write"):
         text = rest[1:-1] if len(rest) > 1 and rest[0] == rest[-1] and rest[0] in "\"'" else rest

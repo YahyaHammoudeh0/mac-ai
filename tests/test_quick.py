@@ -213,10 +213,10 @@ class TakingOver(unittest.TestCase):
         self.assertTrue(quick.fell_short({"answer": "Opened it.", "steps": [], "failed": []}), "said so, did nothing")
         self.assertEqual(quick.fell_short(out("I left it.", core.REFUSED)), "", "he said no")
 
-    def first(self, run, yes=True):
+    def first(self, run, yes=True, prompt="click Reply"):
         told = []
         with mock.patch.object(core, "run", run):
-            got = quick.first("click Reply", told.append, lambda n, a: yes, {"actions": True, "screen": True, "max_steps": 24})
+            got = quick.first(prompt, told.append, lambda n, a: yes, {"actions": True, "screen": True, "max_steps": 24})
         self.assertEqual(getattr(core._run_state, "patience", None), 0)
         return (*got, told)
 
@@ -252,7 +252,7 @@ class TakingOver(unittest.TestCase):
         def run(prompt, on_event, confirm, **kw):
             confirm("ui", {"do": ["click Send"]})
             raise core.Stopped
-        done, begun, _ = self.first(run, yes=False)
+        done, begun, _ = self.first(run, yes=False, prompt="click Send")
         self.assertEqual((done["answer"], begun), ("I left it alone.", None))
 
     def test_his_thinking_is_not_its_time(self):
@@ -273,7 +273,11 @@ class TakingOver(unittest.TestCase):
                                   ("click the second one", "type e", False), ("click the second one", "type second", True), ("type hello", "type hello\\n", False),
                                   ("type hello and press enter", "type hello\\n", True), ("search for lamps", "type lamps\\n", True), ("click Reply", "click @500,300", False),
                                   ("go to Documents", "drag @1,2 to @3,4", False), ("open the Beta folder", "key cmd+1", False), ("make a new note", "key cmd+n", True),
-                                  ("search for lamps", "key return", True), ("go to Documents", "key cmd+q", False)):
+                                  ("search for lamps", "key return", True), ("go to Documents", "key cmd+q", False), ("go to Alpha and then go back", "click Show Sidebar", False),
+                                  ("go to Alpha and then go back", "click Back", True), ("open the budget", "doubleclick budget.xlsx", True), ("search for paper lamp", "click Search products", True),
+                                  ("make a new message", "click New Message", True), ("go to chairs", "click Chair", True), ("open wikipedia", "go wikipedia.org", True),
+                                  ("make a new note", "menu File > New Note", True), ("show me where the share button is", "point Share: Click here", True),
+                                  ("click the third one", "click Delete account", False), ("go to the next page", "click Next page", True), ("open Alpha", "wait 1", True)):
                 self.assertEqual(not quick.strays(said, "ui", {"do": [do]}), may, (said, do))
             for tool in ("skill_mail_draft", "mac_run_shortcut", "storage_trash", "mcpfs_run", "routine_add", "skill_calendar_add"):
                 self.assertTrue(quick.strays("click Reply", tool, {}), tool)
@@ -329,7 +333,7 @@ class TakingOver(unittest.TestCase):
                 confirm("ui", {"do": [s]})
                 ran.append(s)
                 on_event({"result": {"tool": "ui", "ok": ok, "error": ""}})
-        done, begun, _ = self.first(run)
+        done, begun, _ = self.first(run, prompt="click Send")
         self.assertEqual((done, ran), (None, ["click Send"]))
         self.assertIn("click Send: did not work", quick.so_far(begun))
 
