@@ -846,6 +846,16 @@ def run(prompt: str, *, context: str = "", system: str | None = None, groups: li
                 args = json.loads(args) if isinstance(args, str) else args
             except ValueError:
                 args = {}
+            if actor and name in ActionLines.VERBS and name not in allowed and isinstance(args, dict) and len(args) == 1:
+                # an action line written as if it were a tool, doubleclick({"Beta": ""}): what is meant is plain
+                word, value = next(iter(args.items()))
+                result = do(f"{name} {value if isinstance(value, str) and value else word}")
+                if not result.startswith(("error", REFUSED)):
+                    result += "\n" + IMAGE_MARK.sub("", call_tool("ui_after", {"brief": not asks}, limit=None))
+                else:
+                    round_ok = False
+                messages.append({"role": "tool", "tool_call_id": c.get("id", ""), "name": name, "content": result})
+                continue
             if on_event:
                 on_event({"tool": name, "args": args})
             key = name + json.dumps(args, sort_keys=True, ensure_ascii=False)

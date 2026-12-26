@@ -370,6 +370,8 @@ def first(prompt: str, emit: Callable[[dict], None], confirm: Callable[[str, dic
     def tell(e: dict) -> None:
         if "delta" in e:
             return  # its words are shown once it is known that they are the answer
+        if "tool" in e and goes and e["tool"] in ("gui_look", "gui_read", "gui_see"):
+            raise Leash("it looks around instead of going there")  # what is in front it has been told
         if "tool" in e:
             did.append({"tool": e["tool"], "args": e.get("args") or {}, "result": ""})
         if "result" in e:

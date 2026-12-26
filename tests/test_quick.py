@@ -318,6 +318,26 @@ class TakingOver(unittest.TestCase):
         done, _ = self.going("go to Alpha and then go back", ["doubleclick Alpha", "click Back"], [self.HOME, self.ALPHA, self.HOME])
         self.assertEqual(done["answer"], "Went there and back.")
 
+    def test_looking_around_is_not_going_there(self):
+        def run(p, on_event, **kw):
+            on_event({"tool": "gui_read", "args": {}})
+            self.fail("went on")
+        with mock.patch.object(core, "run", run):
+            done, begun = quick.first("open the Beta folder", lambda e: None, lambda n, a: True, {})
+        self.assertEqual((done, begun["steps"]), (None, []))
+
+    def test_an_action_written_as_a_tool(self):
+        replies = iter([{"content": "", "tool_calls": [{"id": "1", "function": {"name": "doubleclick", "arguments": '{"Beta": ""}'}}]}, {"content": "Opened Beta."}])
+        ran = []
+
+        def call(name, args, limit=0):
+            ran.append(args["step"]) if name == "ui_step" else None
+            return "Clicked Beta." if name == "ui_step" else 'In front: Finder, window "Beta".' if name == "ui_after" else ""
+        with mock.patch.object(core, "_chat", lambda *a, **k: next(replies)), mock.patch.object(core, "call_tool", call), \
+                mock.patch.dict(core.TOOLS, {"ui_step": mock.Mock(group="internal"), "gui_drew": mock.Mock(group="internal"), "ui_after": mock.Mock(group="internal")}, clear=True):
+            got = core.run("open the Beta folder", actions=True, screen=True, on_event=lambda e: None, confirm=lambda n, a: True)
+        self.assertEqual((ran, got["answer"], got["failed"]), (["doubleclick Beta"], "Opened Beta.", []))
+
     def test_where_to(self):
         for said, goal in (("Open the Beta folder.", "Beta"), ("go to Documents", "Documents"), ("switch to dark mode settings", "dark mode"), ("go to Alpha and then go back", ""),
                            ("open the note about Rome", ""), ("open the last one", ""), ("click Beta", ""), ("open a new window", "")):
